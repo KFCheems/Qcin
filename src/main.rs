@@ -13,7 +13,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use input::{key_event_to_vt_bytes, DraftInput};
+use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
 use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
@@ -172,6 +172,8 @@ struct App {
     dragging_sidebar: bool,
     sidebar_scroll: usize,
     draft: DraftInput,
+    draft_history: DraftHistory,
+    draft_hover_btn: Option<u8>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -186,6 +188,7 @@ impl App {
         let config = QcinConfig::load_or_create();
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
+        let draft_history = DraftHistory::load(&QcinConfig::history_path());
         let draft_harness = harness_override
             .filter(|h| config.harnesses.contains_key(h))
             .unwrap_or_else(|| config.default_harness.clone());
@@ -202,6 +205,8 @@ impl App {
             dragging_sidebar: false,
             sidebar_scroll: 0,
             draft: DraftInput::default(),
+            draft_history,
+            draft_hover_btn: None,
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -367,6 +372,8 @@ impl App {
             .unwrap_or(0);
         save_sessions(&self.sessions);
 
+        self.draft_history.push(&prompt);
+        self.draft_history.save(&QcinConfig::history_path());
         self.draft.clear();
         self.search_active = false;
         self.search_query.clear();
@@ -866,12 +873,34 @@ impl App {
                     self.jump_to_visible_slot(slot);
                     return;
                 }
-                KeyCode::Char('j') | KeyCode::Char('J') | KeyCode::Down => {
+                KeyCode::Char('j') | KeyCode::Char('J') => {
                     self.switch_relative(1);
                     return;
                 }
-                KeyCode::Char('k') | KeyCode::Char('K') | KeyCode::Up => {
+                KeyCode::Char('k') | KeyCode::Char('K') => {
                     self.switch_relative(-1);
+                    return;
+                }
+                KeyCode::Down => {
+                    if self.active_view == ActiveView::Draft
+                        && self.focus == FocusPane::Main
+                        && !self.search_active
+                    {
+                        self.draft_history.browse_next(&mut self.draft);
+                    } else {
+                        self.switch_relative(1);
+                    }
+                    return;
+                }
+                KeyCode::Up => {
+                    if self.active_view == ActiveView::Draft
+                        && self.focus == FocusPane::Main
+                        && !self.search_active
+                    {
+                        self.draft_history.browse_prev(&mut self.draft);
+                    } else {
+                        self.switch_relative(-1);
+                    }
                     return;
                 }
                 KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Left => {
@@ -1004,28 +1033,58 @@ impl App {
         match key.code {
             KeyCode::Enter => {
                 if shift || alt {
+                    self.draft_history.reset_browse();
                     self.draft.insert_char('\n');
                 } else {
                     self.trigger_draft_launch();
                 }
             }
-            KeyCode::Backspace => self.draft.backspace(),
-            KeyCode::Delete => self.draft.delete(),
+            KeyCode::Backspace => {
+                self.draft_history.reset_browse();
+                self.draft.backspace();
+            }
+            KeyCode::Delete => {
+                self.draft_history.reset_browse();
+                self.draft.delete();
+            }
             KeyCode::Left => self.draft.move_left(),
             KeyCode::Right => self.draft.move_right(),
-            KeyCode::Up => self.draft.move_up(),
-            KeyCode::Down => self.draft.move_down(),
+            KeyCode::Up => {
+                if alt || self.draft.is_on_first_line() {
+                    if !self.draft_history.browse_prev(&mut self.draft) && !alt {
+                        self.draft.move_up();
+                    }
+                } else {
+                    self.draft.move_up();
+                }
+            }
+            KeyCode::Down => {
+                if alt || (self.draft.is_on_last_line() && self.draft_history.is_browsing()) {
+                    if !self.draft_history.browse_next(&mut self.draft) && !alt {
+                        self.draft.move_down();
+                    }
+                } else {
+                    self.draft.move_down();
+                }
+            }
             KeyCode::Home => self.draft.move_home(),
             KeyCode::End => self.draft.move_end(),
-            KeyCode::Char('u') if ctrl => self.draft.clear(),
+            KeyCode::Char('u') if ctrl => {
+                self.draft_history.reset_browse();
+                self.draft.clear();
+            }
             KeyCode::Char('c') if ctrl => {
                 if self.draft.is_empty() {
                     self.should_quit = true;
                 } else {
+                    self.draft_history.reset_browse();
                     self.draft.clear();
                 }
             }
-            KeyCode::Char(c) if !ctrl && !alt => self.draft.insert_char(c),
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.draft_history.reset_browse();
+                self.draft.insert_char(c);
+            }
             _ => {}
         }
     }
@@ -1520,6 +1579,18 @@ impl App {
                         self.cycle_draft_harness();
                         return;
                     }
+                    if self.draft_history.len() > 0
+                        && in_rect(self.last_areas.draft_hist_prev_btn, mouse.column, mouse.row)
+                    {
+                        self.draft_history.browse_prev(&mut self.draft);
+                        return;
+                    }
+                    if self.draft_history.len() > 0
+                        && in_rect(self.last_areas.draft_hist_next_btn, mouse.column, mouse.row)
+                    {
+                        self.draft_history.browse_next(&mut self.draft);
+                        return;
+                    }
                     if in_rect(self.last_areas.draft_submit_btn, mouse.column, mouse.row) {
                         self.trigger_draft_launch();
                         return;
@@ -1527,6 +1598,29 @@ impl App {
                 }
                 self.focus = FocusPane::Main;
                 self.forward_mouse_to_pty(mouse);
+            }
+            MouseEventKind::Moved => {
+                if self.active_view == ActiveView::Draft {
+                    self.draft_hover_btn =
+                        if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
+                            Some(0)
+                        } else if self.draft_history.len() > 0
+                            && in_rect(self.last_areas.draft_hist_prev_btn, mouse.column, mouse.row)
+                        {
+                            Some(1)
+                        } else if self.draft_history.len() > 0
+                            && in_rect(self.last_areas.draft_hist_next_btn, mouse.column, mouse.row)
+                        {
+                            Some(2)
+                        } else if in_rect(self.last_areas.draft_submit_btn, mouse.column, mouse.row)
+                        {
+                            Some(3)
+                        } else {
+                            None
+                        };
+                } else {
+                    self.draft_hover_btn = None;
+                }
             }
             MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
                 self.forward_mouse_to_pty(mouse);
@@ -1668,6 +1762,7 @@ impl App {
 
         match self.active_view {
             ActiveView::Draft => {
+                self.draft_history.reset_browse();
                 self.draft.insert_str(&text);
             }
             ActiveView::Session(idx) => {
@@ -1884,6 +1979,9 @@ fn main() -> io::Result<()> {
                     sidebar_scroll: app.sidebar_scroll,
                     draft: &app.draft,
                     draft_harness: &app.draft_harness,
+                    draft_history_len: app.draft_history.len(),
+                    draft_history_pos: app.draft_history.browse_position(),
+                    draft_hover_btn: app.draft_hover_btn,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,

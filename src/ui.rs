@@ -388,6 +388,9 @@ pub struct RenderState<'a> {
     pub sidebar_scroll: usize,
     pub draft: &'a DraftInput,
     pub draft_harness: &'a str,
+    pub draft_history_len: usize,
+    pub draft_history_pos: Option<(usize, usize)>,
+    pub draft_hover_btn: Option<u8>,
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -404,6 +407,8 @@ pub struct LayoutAreas {
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
     pub draft_harness_btn: Rect,
+    pub draft_hist_prev_btn: Rect,
+    pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
     pub pty_area: Rect,
 }
@@ -483,6 +488,21 @@ pub fn compute_layout(
     let card = centered_rect(86, 62, draft_mid);
     let btn_y = (card.y + card.height).min(main_pane.y + main_pane.height.saturating_sub(3));
     let draft_harness_btn = Rect::new(card.x, btn_y, 20.min(card.width), 1);
+    let (draft_hist_prev_btn, draft_hist_next_btn) = if card.width >= 54 {
+        let hx = card.x + 21;
+        let prev_w = 14u16;
+        let next_w = 5u16;
+        if hx + prev_w + 1 + next_w + 17 <= card.x + card.width {
+            (
+                Rect::new(hx, btn_y, prev_w, 1),
+                Rect::new(hx + prev_w + 1, btn_y, next_w, 1),
+            )
+        } else {
+            (Rect::default(), Rect::default())
+        }
+    } else {
+        (Rect::default(), Rect::default())
+    };
     let draft_submit_btn = Rect::new(
         card.x + card.width.saturating_sub(16),
         btn_y,
@@ -500,6 +520,8 @@ pub fn compute_layout(
         main_pane,
         header_toggle_btn,
         draft_harness_btn,
+        draft_hist_prev_btn,
+        draft_hist_next_btn,
         draft_submit_btn,
         pty_area,
     }
@@ -884,7 +906,9 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
                 Span::styled("Shift/Alt+Enter", Style::default().fg(ACCENT_CYAN)),
                 Span::styled(" 换行   ", Style::default().fg(TEXT_MUTED)),
                 Span::styled("Alt+M", Style::default().fg(ACCENT_VIOLET)),
-                Span::styled(" 切换 Harness", Style::default().fg(TEXT_MUTED)),
+                Span::styled(" 切换 Harness   ", Style::default().fg(TEXT_MUTED)),
+                Span::styled("Alt+↑/↓", Style::default().fg(ACCENT_CYAN)),
+                Span::styled(" 翻阅历史", Style::default().fg(TEXT_MUTED)),
             ]),
         ];
         frame.render_widget(
@@ -898,22 +922,73 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         frame.render_widget(para, inner);
     }
 
-    // Clickable Harness pill & Submit button right below card
+    // Clickable Harness pill, Draft History buttons & Submit button right below card
     if areas.draft_harness_btn.width > 4 {
+        let h_bg = if state.draft_hover_btn == Some(0) {
+            Color::Rgb(42, 54, 84)
+        } else {
+            BG_SELECTED
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!(" Harness: {} ▾ ", state.draft_harness),
                 Style::default()
                     .fg(ACCENT_CYAN)
-                    .bg(BG_SELECTED)
+                    .bg(h_bg)
                     .add_modifier(Modifier::BOLD),
             ))),
             areas.draft_harness_btn,
         );
     }
+    if state.draft_history_len > 0 && areas.draft_hist_prev_btn.width > 4 {
+        let prev_label = match state.draft_history_pos {
+            Some((cur, tot)) => format!(" ◀ 历史 {cur}/{tot} "),
+            None => format!(" ◀ 历史 ({}) ", state.draft_history_len),
+        };
+        let prev_bg = if state.draft_hover_btn == Some(1) {
+            Color::Rgb(42, 54, 84)
+        } else {
+            BG_SELECTED
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                prev_label,
+                Style::default()
+                    .fg(ACCENT_VIOLET)
+                    .bg(prev_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.draft_hist_prev_btn,
+        );
+        if areas.draft_hist_next_btn.width >= 3 {
+            let next_active = state.draft_history_pos.is_some();
+            let next_bg = if state.draft_hover_btn == Some(2) && next_active {
+                Color::Rgb(42, 54, 84)
+            } else {
+                BG_SELECTED
+            };
+            let next_fg = if next_active {
+                ACCENT_VIOLET
+            } else {
+                TEXT_MUTED
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "  ▶  ",
+                    Style::default()
+                        .fg(next_fg)
+                        .bg(next_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                areas.draft_hist_next_btn,
+            );
+        }
+    }
     if areas.draft_submit_btn.width > 4 {
         let submit_bg = if state.draft.is_empty() {
             Color::Rgb(48, 54, 72)
+        } else if state.draft_hover_btn == Some(3) {
+            Color::Rgb(110, 255, 190)
         } else {
             STATUS_WORKING
         };

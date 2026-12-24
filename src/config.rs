@@ -189,6 +189,18 @@ impl QcinConfig {
         base.join("qcin").join("sessions.json")
     }
 
+    pub fn history_path() -> PathBuf {
+        let base = dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("state")
+            });
+        base.join("qcin").join("history.json")
+    }
+
     pub fn load_or_create() -> Self {
         let path = Self::config_path();
         if let Ok(text) = fs::read_to_string(&path) {
