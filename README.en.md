@@ -6,13 +6,13 @@
 
 **Open. Type. Launch your coding agent in milliseconds.**
 
-An ultra-light (~3.1 MB), pure-Rust, zero-`tokio`, harness-agnostic dual-pane terminal TUI.<br/>
-Zero directory-creation friction — type your first prompt, and Qcin auto-generates a readable title + collision-free workspace folder and launches `pi`, `codex`, `claude`, or `opencode`.
+An ultra-light (~3.2 MB), pure-Rust, zero-`tokio`, harness-agnostic dual-pane terminal TUI.<br/>
+Zero directory-creation friction — type your first prompt for **0ms instant PTY launch** with background async AI title refinement for `pi`, `codex`, `claude`, or `opencode`.
 
 <p>
   <a href="https://kfcheems.github.io/qcin/"><strong>🌐 Landing & Download Page</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.2.0"><strong>📦 v0.2.0 Release</strong></a>
+  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.4.0"><strong>📦 v0.4.0 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-installation"><strong>⚡ Quick Install</strong></a>
   &nbsp;·&nbsp;
@@ -23,7 +23,7 @@ Zero directory-creation friction — type your first prompt, and Qcin auto-gener
 
 <p>
   <code>Rust 2021</code> &nbsp;·&nbsp;
-  <code>~3.1 MB Single Binary</code> &nbsp;·&nbsp;
+  <code>~3.2 MB Single Binary</code> &nbsp;·&nbsp;
   <code>Zero tokio</code> &nbsp;·&nbsp;
   <code>Linux / Windows / macOS</code> &nbsp;·&nbsp;
   <code>MIT License</code>
@@ -37,16 +37,16 @@ Zero directory-creation friction — type your first prompt, and Qcin auto-gener
 
 ## 🚀 Highlights
 
-- **Instant Draft + Sidecar AI Naming**: Opens directly in a ready-to-type draft box. Pressing `Enter` asks a sidecar thread to generate both a human-readable session title and a collision-free `kebab-case` directory under `~/QcinSpace`, with graceful local fallback on timeout.
+- **0ms Instant PTY Launch + Async AI Title Hot-Update**: Opens directly in a ready-to-type draft box. Pressing `Enter` creates a collision-free folder and spawns your CLI in <1ms while a background thread asynchronously refines the session title without overwriting manual renames.
 - **Harness-Agnostic**: Declarative `config.toml` support for `pi` / `pi-pure`, `codex`, `claude`, `opencode`, and any custom CLI agent. Switch harnesses in draft mode with one click or `Alt+M`.
-- **~3.1 MB Pure Rust Single Binary**: Standard-library threads, zero `tokio`, zero runtime dependencies. Native Linux, Windows (ConPTY + `.cmd` shims), and macOS support — identical feel locally and over SSH.
+- **~3.2 MB Pure Rust · 60 FPS Dirty-Tracked Rendering**: Standard-library threads, zero `tokio`, panic-safe terminal recovery, 32 KiB PTY burst buffer, 60 FPS streaming when active, and adaptive low-CPU idle sleep. Native Linux, Windows (ConPTY + `.cmd` shims), and macOS support.
 - **Native PTY Passthrough + Anti-Flicker**: Preserves your CLI's original theme, streaming output, and all `Ctrl+*` shortcuts. Features **DEC 2026** synchronized output coalescing and **SGR 1006** mouse passthrough.
-- **3-State Awareness + Full Mouse UX**: Live sidebar badges for running (`●`), waiting (`◐`), idle (`○`), and dormant (`·`); live search (`Alt+/`), pinning (`★`), right-click context menu (pin, rename, OSC 52 copy path, open dir, restart, delete with Pi history cleanup), and clickable modals.
+- **Alt+P Fuzzy Command Palette + Live Counters**: Press `Alt+P` for instant fuzzy search across all actions and sessions with full mouse/keyboard support; live sidebar working/waiting badges (`●N ◐M`), `Alt+/` filter, pinning (`★`), right-click context menu, and clickable modals.
 - **Zero Workspace Pollution**: Session state lives centrally in `~/.local/state/qcin/sessions.json` — never drops dotfiles into your project folders.
 
 ## 📦 Installation
 
-Visit the **[Qcin Download Page](https://kfcheems.github.io/qcin/)** for automatic OS detection, or download archives (`qcin-linux-x86_64.tar.gz`, `qcin-windows-x86_64.zip`, `qcin-macos-arm64.tar.gz`, `SHA256SUMS.txt`) from **[v0.2.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.2.0)**:
+Visit the **[Qcin Download Page](https://kfcheems.github.io/qcin/)** for automatic OS detection, or download archives (`qcin-linux-x86_64.tar.gz`, `qcin-windows-x86_64.zip`, `qcin-macos-arm64.tar.gz`, `SHA256SUMS.txt`) from **[v0.4.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.4.0)**:
 
 ```bash
 tar -xzf qcin-*.tar.gz
@@ -62,8 +62,9 @@ All `Ctrl+*`, `Esc`, and `Tab` keys pass straight through to the active agent CL
 
 | Action | Description |
 | --- | --- |
-| `Enter` / Click `[Send]` | Name, create directory, and launch selected harness |
+| `Enter` / Click `[Send]` | 0ms instant PTY launch + background async AI title refinement |
 | `Shift+Enter` / `Alt+Enter` | Insert newline in multi-line draft editor |
+| `Alt+P` | Open global fuzzy Command Palette (all actions & sessions, keyboard + mouse) |
 | `Alt+N` / Click `+ New Session` | Open a new draft (existing sessions keep running in background PTYs) |
 | `Alt+1` ~ `Alt+9` | Jump directly to sidebar sessions 1–9 |
 | `Alt+Tab` / `Alt+\`` | Instant MRU bounce between the last two active sessions |

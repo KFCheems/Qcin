@@ -6,13 +6,13 @@
 
 **打开即输入，秒启你的 Coding Agent。**
 
-极轻量化（~3.1 MB）、纯 Rust 零 `tokio`、无特定 Agent 绑定的跨平台双栏终端 TUI。<br/>
-免去建目录与选路径的摩擦——敲下第一句话，AI 自动生成语义标题与防冲突目录并拉起你偏好的 CLI。
+极轻量化（~3.2 MB）、纯 Rust 零 `tokio`、无特定 Agent 绑定的跨平台双栏终端 TUI。<br/>
+免去建目录与选路径的摩擦——敲下第一句话 **0ms 秒启 CLI**，后台异步 AI 自动热更新语义标题。
 
 <p>
   <a href="https://kfcheems.github.io/qcin/"><strong>🌐 官网与发布下载页</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.2.0"><strong>📦 v0.2.0 Release</strong></a>
+  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.4.0"><strong>📦 v0.4.0 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
   &nbsp;·&nbsp;
@@ -25,7 +25,7 @@
 
 <p>
   <code>Rust 2021</code> &nbsp;·&nbsp;
-  <code>~3.1 MB Single Binary</code> &nbsp;·&nbsp;
+  <code>~3.2 MB Single Binary</code> &nbsp;·&nbsp;
   <code>Zero tokio</code> &nbsp;·&nbsp;
   <code>Linux / Windows / macOS</code> &nbsp;·&nbsp;
   <code>MIT License</code>
@@ -46,7 +46,7 @@
 | **开启新任务** | `mkdir` → 绞尽脑汁起目录名 → `cd` → 启动 CLI | 运行 `qcin`，**打开即落焦输入框**，回车秒启 |
 | **多任务切换** | 满屏 tmux / 终端标签页，分不清哪个在跑、哪个在等确认 | 左栏统一呈现**中文语义标题 + 三态状态点**（`●`/`◐`/`○`/`·`） |
 | **工具绑定** | 换个 Agent 就要换一套桌面壳或插件 | **Harness 无关**，声明式通吃 `pi` / `codex` / `claude` / `opencode` |
-| **资源与远程** | Electron 动辄数百 MB 内存，SSH 服务器上无法使用 | **3.1 MB 纯 Rust 单二进制**，零 `tokio`，本地与 SSH 手感完全一致 |
+| **资源与远程** | Electron 动辄数百 MB 内存，SSH 服务器上无法使用 | **3.2 MB 纯 Rust 单二进制**，零 `tokio`，事件驱动脏区渲染空闲近 0% CPU |
 | **目录清理** | 临时目录散落各处，删目录还得手动清 Agent 历史 | 集中归档于 `~/QcinSpace`，**右键一键删除目录 + 联动清理 Pi 历史** |
 
 ---
@@ -56,8 +56,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>⚡ 免选目录 + AI 双重命名</strong><br/>
-      草稿态直接输入首句回车，旁路线程自动调用模型同时返回<strong>左栏可读语义标题</strong>（宽字符对齐）与<strong>防冲突 <code>kebab-case</code> 目录名</strong>，超时自动本地降级，绝不阻塞启动。
+      <strong>⚡ 0ms 秒启 PTY + 后台异步 AI 命名</strong><br/>
+      草稿态首句回车<strong>零网络等待</strong>直接建防冲突目录并秒拉 CLI，同时后台线程异步调用模型热更新中文语义标题（保护手动重命名不覆盖），超时无缝降级。
     </td>
     <td width="50%" valign="top">
       <strong>⌘ Harness 无关，声明式通吃</strong><br/>
@@ -66,8 +66,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>🦀 3.1 MB 纯 Rust 单二进制</strong><br/>
-      标准库多线程架构、零 <code>tokio</code>、零外部运行时，毫秒级冷启动。原生支持 Linux、Windows（ConPTY + <code>.cmd</code> shim）与 macOS。
+      <strong>🦀 3.2 MB 纯 Rust · 脏区 60FPS 调度</strong><br/>
+      标准库多线程、零 <code>tokio</code>、Panic 安全终端恢复；空闲跳过冗余重绘降 CPU，流式输出自动提速至 60 FPS + 32 KiB PTY 缓冲。原生支持 Linux / Windows ConPTY / macOS。
     </td>
     <td width="50%" valign="top">
       <strong>▣ 原生 PTY 透传 + 防闪烁渲染</strong><br/>
@@ -76,8 +76,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>● 三态感知 + 完整鼠标/右键菜单</strong><br/>
-      左栏实时区分运行中（<code>●</code>）、等待确认（<code>◐</code>）、空闲（<code>○</code>）与休眠（<code>·</code>）；支持 <code>Alt+/</code> 实时搜索、置顶（<code>★</code>）、右键悬停菜单与可点击确认弹窗。
+      <strong>● Alt+P 全局命令面板 + 实时活跃计数</strong><br/>
+      <code>Alt+P</code> 中英文模糊直达全部操作与会话；侧栏标题栏实时显示活跃计数（<code>●N ◐M</code>），支持 <code>Alt+/</code> 搜索、置顶（<code>★</code>）、右键悬停菜单与可点击弹窗。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 零项目目录污染</strong><br/>
@@ -94,7 +94,7 @@
 
 ### 方式一：下载预编译单二进制（推荐）
 
-前往 **[v0.2.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.2.0)** 获取对应平台压缩包（均附带 `SHA256SUMS.txt` 校验）：
+前往 **[v0.4.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.4.0)** 获取对应平台压缩包（均附带 `SHA256SUMS.txt` 校验）：
 
 | 平台 | 架构 | 发布包 |
 | --- | --- | --- |
@@ -150,8 +150,9 @@ qcin --dir ~/workspace/my-repo -H codex
 
 | 操作 | 作用 |
 | --- | --- |
-| `Enter` / 点击 `[发送启动]` | 草稿态触发 AI 双重命名、建目录并拉起当前 Harness |
+| `Enter` / 点击 `[发送启动]` | 草稿态 **0ms 秒启**防冲突目录与 Harness，后台异步 AI 热更新标题 |
 | `Shift+Enter` / `Alt+Enter` | 草稿态多行换行（支持 `↑/↓/←/→/Home/End` 与粘贴） |
+| `Alt+P` | 打开全局模糊命令面板（中英文模糊搜索全部操作与会话，支持鼠键操作） |
 | `Alt+N` / 点击 `+ New Session` | 新建草稿会话（旧会话在后台 PTY 继续运行，随时可切回） |
 | `Alt+1` ~ `Alt+9` | 数字键一键直达左侧第 1~9 个会话 |
 | `Alt+Tab` / `Alt+\`` | 在最近两个活跃会话间极速闪切（MRU） |
