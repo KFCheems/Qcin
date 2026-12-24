@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Qcin — 打开即输入，秒启你的 Coding Agent</title>
   <meta name="description" content="Qcin 是一个 3.1MB 纯 Rust 单二进制、无特定 Agent 绑定的双栏终端 TUI，支持 Pi、Codex、Claude、OpenCode，打开即输入、AI 自动命名建目录。" />
+  <link rel="icon" href="./favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <style>
     :root {
       --bg: #0b0d14;
@@ -50,11 +53,21 @@
 
     .nav-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
-    .brand-badge {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 28px; height: 28px; border-radius: 8px;
-      background: linear-gradient(135deg, var(--cyan), var(--violet));
-      color: #090b12; font-family: var(--mono); font-weight: 800; font-size: 14px;
+    .brand-icon {
+      width: 30px; height: 30px; border-radius: 7px; display: block;
+      filter: drop-shadow(0 2px 8px rgba(56, 217, 255, 0.25));
+    }
+    .hero-icon-wrap {
+      display: flex; justify-content: center; margin-bottom: 22px;
+    }
+    .hero-icon {
+      width: 84px; height: 84px; border-radius: 20px; display: block;
+      filter: drop-shadow(0 12px 28px rgba(56, 217, 255, 0.22)) drop-shadow(0 6px 18px rgba(250, 204, 21, 0.18));
+      transition: transform 0.25s ease, filter 0.25s ease;
+    }
+    .hero-icon:hover {
+      transform: translateY(-2px) scale(1.03);
+      filter: drop-shadow(0 16px 34px rgba(56, 217, 255, 0.32)) drop-shadow(0 8px 22px rgba(250, 204, 21, 0.28));
     }
 
     .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; color: var(--muted); }
@@ -228,7 +241,7 @@
   <nav>
     <div class="container nav-inner">
       <a href="#" class="brand">
-        <span class="brand-badge">Q</span>
+        <img src="./icon.webp" alt="Qcin" class="brand-icon" width="30" height="30" />
         <span>Qcin</span>
       </a>
       <div class="nav-links">
@@ -246,6 +259,9 @@
   <main>
     <section class="hero">
       <div class="container">
+        <div class="hero-icon-wrap">
+          <img src="./icon.webp" alt="Qcin Icon" class="hero-icon" width="84" height="84" />
+        </div>
         <div class="pill">
           <span class="pill-dot"></span>
           <span id="versionBadge">v0.2.0 · Rust Single Binary (~3.1 MB)</span>
