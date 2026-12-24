@@ -300,6 +300,76 @@ pub fn spawn_harness_pty(
     initial_prompt: Option<&str>,
     is_resume: bool,
 ) -> Result<SessionRuntime, String> {
+    let mut args: Vec<String> = Vec::new();
+    args.extend(harness.extra_args.iter().cloned());
+    if is_resume {
+        args.extend(harness.resume_args.iter().cloned());
+    } else if let Some(prompt) = initial_prompt {
+        if harness.prompt_mode == PromptMode::Arg && !prompt.trim().is_empty() {
+            args.push(prompt.to_string());
+        }
+    }
+
+    let cmd = build_cross_platform_command(&harness.cmd, &args);
+    let rt = spawn_pty_command(dir, cmd, &harness.cmd, cols, rows)?;
+
+    if !is_resume {
+        if let Some(prompt) = initial_prompt {
+            if harness.prompt_mode == PromptMode::Paste && !prompt.trim().is_empty() {
+                let w_clone = Arc::clone(&rt.writer);
+                let prompt_owned = prompt.to_string();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(900));
+                    if let Ok(mut w) = w_clone.lock() {
+                        let _ = w.write_all(b"\x1b[200~");
+                        let _ = w.write_all(prompt_owned.as_bytes());
+                        let _ = w.write_all(b"\x1b[201~\r");
+                        let _ = w.flush();
+                    }
+                });
+            }
+        }
+    }
+
+    Ok(rt)
+}
+
+/// Resolve the user's preferred interactive shell across Linux, macOS, and Windows.
+pub fn default_user_shell() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(comspec) = std::env::var("COMSPEC") {
+            if !comspec.trim().is_empty() {
+                return comspec;
+            }
+        }
+        "powershell.exe".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(shell) = std::env::var("SHELL") {
+            if !shell.trim().is_empty() {
+                return shell;
+            }
+        }
+        "/bin/sh".to_string()
+    }
+}
+
+/// Spawn a lightweight interactive scratch shell PTY in `dir` (for `Alt+T` quick terminal).
+pub fn spawn_shell_pty(dir: &Path, cols: u16, rows: u16) -> Result<SessionRuntime, String> {
+    let shell = default_user_shell();
+    let cmd = CommandBuilder::new(&shell);
+    spawn_pty_command(dir, cmd, &shell, cols, rows)
+}
+
+fn spawn_pty_command(
+    dir: &Path,
+    mut cmd: CommandBuilder,
+    label: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<SessionRuntime, String> {
     let cols = cols.max(20);
     let rows = rows.max(5);
 
@@ -313,17 +383,6 @@ pub fn spawn_harness_pty(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
-    let mut args: Vec<String> = Vec::new();
-    args.extend(harness.extra_args.iter().cloned());
-    if is_resume {
-        args.extend(harness.resume_args.iter().cloned());
-    } else if let Some(prompt) = initial_prompt {
-        if harness.prompt_mode == PromptMode::Arg && !prompt.trim().is_empty() {
-            args.push(prompt.to_string());
-        }
-    }
-
-    let mut cmd = build_cross_platform_command(&harness.cmd, &args);
     cmd.cwd(dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -331,7 +390,7 @@ pub fn spawn_harness_pty(
     let child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("failed to spawn '{}': {e}", harness.cmd))?;
+        .map_err(|e| format!("failed to spawn '{label}': {e}"))?;
     drop(pair.slave);
 
     let mut reader = pair
@@ -425,24 +484,6 @@ pub fn spawn_harness_pty(
         dirty_gen_bg.fetch_add(1, Ordering::Release);
     });
 
-    if !is_resume {
-        if let Some(prompt) = initial_prompt {
-            if harness.prompt_mode == PromptMode::Paste && !prompt.trim().is_empty() {
-                let w_clone = Arc::clone(&writer);
-                let prompt_owned = prompt.to_string();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(900));
-                    if let Ok(mut w) = w_clone.lock() {
-                        let _ = w.write_all(b"\x1b[200~");
-                        let _ = w.write_all(prompt_owned.as_bytes());
-                        let _ = w.write_all(b"\x1b[201~\r");
-                        let _ = w.flush();
-                    }
-                });
-            }
-        }
-    }
-
     Ok(SessionRuntime {
         parser,
         writer,
@@ -513,5 +554,16 @@ pub fn format_relative_time(ts_secs: u64) -> String {
         format!("{}h", diff / 3600)
     } else {
         format!("{}d", diff / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_user_shell_returns_non_empty_executable() {
+        let sh = default_user_shell();
+        assert!(!sh.trim().is_empty());
     }
 }

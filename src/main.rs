@@ -4,7 +4,7 @@ mod naming;
 mod session;
 mod ui;
 
-use config::{NamingMode, QcinConfig};
+use config::{format_short_path, NamingMode, QcinConfig};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -19,8 +19,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    load_sessions, now_secs, save_sessions, sort_sessions, spawn_harness_pty, SessionItem,
-    SessionMeta, SessionStatus,
+    load_sessions, now_secs, save_sessions, sort_sessions, spawn_harness_pty, spawn_shell_pty,
+    SessionItem, SessionMeta, SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -31,9 +31,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
-    help_modal_rects, palette_modal_rects, rename_modal_rects, settings_modal_rects, ActiveView,
-    FocusPane, LayoutAreas, ModalState, PaletteAction, RenderState, SettingsModal,
-    CONTEXT_MENU_COUNT,
+    help_modal_rects, palette_modal_rects, rename_modal_rects, settings_modal_rects,
+    subshell_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
+    RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
 };
 
 fn restore_terminal() {
@@ -152,6 +152,13 @@ impl RenderScheduler {
     }
 }
 
+struct SubshellOverlay {
+    title: String,
+    dir_display: String,
+    runtime: SessionRuntime,
+    close_hovered: bool,
+}
+
 struct PendingTitleUpdate {
     slug: String,
     original_title: String,
@@ -174,6 +181,8 @@ struct App {
     draft: DraftInput,
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
+    header_shell_hovered: bool,
+    subshell: Option<SubshellOverlay>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -207,6 +216,8 @@ impl App {
             draft: DraftInput::default(),
             draft_history,
             draft_hover_btn: None,
+            header_shell_hovered: false,
+            subshell: None,
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -567,6 +578,46 @@ impl App {
                 }
             }
         }
+        if let Some(ref mut sub) = self.subshell {
+            let (_, _, inner) = subshell_modal_rects(self.last_areas.main_pane);
+            sub.runtime.resize(inner.width, inner.height);
+        }
+    }
+
+    fn toggle_subshell(&mut self) {
+        if let Some(mut sub) = self.subshell.take() {
+            sub.runtime.kill();
+            self.set_toast("已关闭临时终端");
+            return;
+        }
+        let (dir, title) = if let Some(idx) = self.active_session_index() {
+            if let Some(item) = self.sessions.get(idx) {
+                (item.path.clone(), item.meta.display_title().to_string())
+            } else {
+                (self.config.resolved_workspace_dir(), "QcinSpace".to_string())
+            }
+        } else {
+            (self.config.resolved_workspace_dir(), "QcinSpace".to_string())
+        };
+        let _ = fs::create_dir_all(&dir);
+        let (_, _, inner) = subshell_modal_rects(self.last_areas.main_pane);
+        let cols = inner.width.max(40);
+        let rows = inner.height.max(10);
+        match spawn_shell_pty(&dir, cols, rows) {
+            Ok(rt) => {
+                let dir_display = format_short_path(&dir);
+                self.subshell = Some(SubshellOverlay {
+                    title,
+                    dir_display: dir_display.clone(),
+                    runtime: rt,
+                    close_hovered: false,
+                });
+                self.set_toast(format!(">_ 临时终端: {dir_display} (Alt+T 关闭)"));
+            }
+            Err(e) => {
+                self.set_toast(format!("启动临时终端失败: {e}"));
+            }
+        }
     }
 
     fn switch_relative(&mut self, delta: isize) {
@@ -727,6 +778,9 @@ impl App {
                 self.active_view = ActiveView::Draft;
                 self.focus = FocusPane::Main;
             }
+            PaletteAction::ToggleSubshell => {
+                self.toggle_subshell();
+            }
             PaletteAction::CycleHarness => {
                 self.cycle_draft_harness();
             }
@@ -812,17 +866,45 @@ impl App {
             return;
         }
 
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        // When popup scratch shell is active, pass 100% of Ctrl+*/Esc/Tab/keys to it;
+        // only Alt+T toggles it closed and Alt+Q quits Qcin.
+        if self.subshell.is_some() {
+            if alt {
+                match key.code {
+                    KeyCode::Char('t') | KeyCode::Char('T') => {
+                        self.toggle_subshell();
+                        return;
+                    }
+                    KeyCode::Char('q') | KeyCode::Char('Q') => {
+                        self.should_quit = true;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ref sub) = self.subshell {
+                if let Some(bytes) = key_event_to_vt_bytes(key) {
+                    sub.runtime.write_bytes(&bytes);
+                }
+            }
+            return;
+        }
+
         if key.code == KeyCode::F(1) {
             self.modal = ModalState::Help;
             return;
         }
 
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-
         if alt {
             match key.code {
                 KeyCode::Char('q') | KeyCode::Char('Q') => {
                     self.should_quit = true;
+                    return;
+                }
+                KeyCode::Char('t') | KeyCode::Char('T') => {
+                    self.toggle_subshell();
                     return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -1505,6 +1587,42 @@ impl App {
             return;
         }
 
+        // Subshell overlay mouse handling (close button hover/click, click-outside close, scrollback)
+        if self.subshell.is_some() {
+            let (modal, close_btn, inner) = subshell_modal_rects(self.last_areas.main_pane);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    if let Some(ref mut sub) = self.subshell {
+                        sub.close_hovered = in_rect(close_btn, mouse.column, mouse.row);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(close_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.toggle_subshell();
+                    }
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    if in_rect(inner, mouse.column, mouse.row) {
+                        if let Some(ref sub) = self.subshell {
+                            if let Ok(mut parser) = sub.runtime.parser.lock() {
+                                let cur = parser.screen().scrollback();
+                                let next = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                                    cur.saturating_add(3).min(2000)
+                                } else {
+                                    cur.saturating_sub(3)
+                                };
+                                parser.set_scrollback(next);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // Sidebar drag-resize handling
         if self.dragging_sidebar {
             match mouse.kind {
@@ -1548,6 +1666,12 @@ impl App {
                 }
                 if in_rect(self.last_areas.header_toggle_btn, mouse.column, mouse.row) {
                     self.sidebar_visible = !self.sidebar_visible;
+                    return;
+                }
+                if matches!(self.active_view, ActiveView::Session(_))
+                    && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row)
+                {
+                    self.toggle_subshell();
                     return;
                 }
                 if self.sidebar_visible
@@ -1600,6 +1724,8 @@ impl App {
                 self.forward_mouse_to_pty(mouse);
             }
             MouseEventKind::Moved => {
+                self.header_shell_hovered = matches!(self.active_view, ActiveView::Session(_))
+                    && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
                 if self.active_view == ActiveView::Draft {
                     self.draft_hover_btn =
                         if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
@@ -1757,6 +1883,15 @@ impl App {
         if self.search_active {
             self.search_query.push_str(&clean_single);
             self.sidebar_scroll = 0;
+            return;
+        }
+
+        if let Some(ref sub) = self.subshell {
+            let mut payload = Vec::with_capacity(text.len() + 16);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(text.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            sub.runtime.write_bytes(&payload);
             return;
         }
 
@@ -1924,6 +2059,17 @@ fn main() -> io::Result<()> {
             scheduler.mark_dirty();
         }
 
+        if let Some(ref mut sub) = app.subshell {
+            let st = sub.runtime.poll_status();
+            if st == SessionStatus::Exited {
+                app.subshell = None;
+                app.set_toast("临时终端已退出");
+                scheduler.mark_dirty();
+            } else if st == SessionStatus::Working {
+                any_working = true;
+            }
+        }
+
         let size = terminal.size()?;
         let total = Rect::new(0, 0, size.width, size.height);
         app.last_frame = total;
@@ -1945,7 +2091,13 @@ fn main() -> io::Result<()> {
             .and_then(|idx| app.sessions.get(idx))
             .and_then(|item| item.runtime.as_ref())
             .map(|rt| rt.dirty_generation())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .wrapping_add(
+                app.subshell
+                    .as_ref()
+                    .map(|s| s.runtime.dirty_generation().wrapping_mul(31))
+                    .unwrap_or(0),
+            );
 
         let naming_ms = app.active_session_index().and_then(|idx| {
             let slug = &app.sessions.get(idx)?.meta.name;
@@ -1982,6 +2134,13 @@ fn main() -> io::Result<()> {
                     draft_history_len: app.draft_history.len(),
                     draft_history_pos: app.draft_history.browse_position(),
                     draft_hover_btn: app.draft_hover_btn,
+                    header_shell_hovered: app.header_shell_hovered,
+                    subshell: app.subshell.as_ref().map(|s| SubshellRender {
+                        title: &s.title,
+                        dir_display: &s.dir_display,
+                        runtime: &s.runtime,
+                        close_hovered: s.close_hovered,
+                    }),
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,

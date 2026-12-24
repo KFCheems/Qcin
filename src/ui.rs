@@ -1,6 +1,6 @@
 use crate::config::{format_short_path, NamingMode, QcinConfig};
 use crate::input::DraftInput;
-use crate::session::{format_relative_time, SessionItem, SessionStatus};
+use crate::session::{format_relative_time, SessionItem, SessionRuntime, SessionStatus};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -38,6 +38,7 @@ pub enum ActiveView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     NewDraft,
+    ToggleSubshell,
     CycleHarness,
     CopyPath,
     CopyOutput,
@@ -137,6 +138,12 @@ pub fn filter_palette_entries(
             hint: "Alt+N".to_string(),
             category: "操作",
             action: PaletteAction::NewDraft,
+        },
+        PaletteEntry {
+            label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
+            hint: "Alt+T".to_string(),
+            category: "操作",
+            action: PaletteAction::ToggleSubshell,
         },
         PaletteEntry {
             label: "切换默认 Harness (Cycle Harness)".to_string(),
@@ -375,6 +382,37 @@ impl SettingsModal {
     }
 }
 
+pub struct SubshellRender<'a> {
+    pub title: &'a str,
+    pub dir_display: &'a str,
+    pub runtime: &'a SessionRuntime,
+    pub close_hovered: bool,
+}
+
+pub fn subshell_modal_rects(main_pane: Rect) -> (Rect, Rect, Rect) {
+    let w = ((main_pane.width as u32 * 88) / 100) as u16;
+    let w = w.max(40.min(main_pane.width)).min(main_pane.width.saturating_sub(2).max(1));
+    let h = ((main_pane.height as u32 * 74) / 100) as u16;
+    let h = h.max(10.min(main_pane.height)).min(main_pane.height.saturating_sub(2).max(1));
+    let x = main_pane.x + main_pane.width.saturating_sub(w) / 2;
+    let y = main_pane.y + main_pane.height.saturating_sub(h) / 2;
+    let modal = Rect::new(x, y, w, h);
+    let close_w = 10u16.min(modal.width.saturating_sub(4));
+    let close_btn = Rect::new(
+        modal.x + modal.width.saturating_sub(close_w + 1),
+        modal.y,
+        close_w,
+        1,
+    );
+    let inner = Rect::new(
+        modal.x + 1,
+        modal.y + 1,
+        modal.width.saturating_sub(2),
+        modal.height.saturating_sub(2),
+    );
+    (modal, close_btn, inner)
+}
+
 pub struct RenderState<'a> {
     pub config: &'a QcinConfig,
     pub sessions: &'a [SessionItem],
@@ -391,6 +429,8 @@ pub struct RenderState<'a> {
     pub draft_history_len: usize,
     pub draft_history_pos: Option<(usize, usize)>,
     pub draft_hover_btn: Option<u8>,
+    pub header_shell_hovered: bool,
+    pub subshell: Option<SubshellRender<'a>>,
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -406,6 +446,7 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_shell_btn: Rect,
     pub draft_harness_btn: Rect,
     pub draft_hist_prev_btn: Rect,
     pub draft_hist_next_btn: Rect,
@@ -468,6 +509,12 @@ pub fn compute_layout(
         Rect::default()
     };
 
+    let header_shell_btn = if main_pane.width >= 32 && main_pane.height >= 1 {
+        Rect::new(main_pane.x + main_pane.width - 12, main_pane.y, 12, 1)
+    } else {
+        Rect::default()
+    };
+
     let pty_area = if main_pane.height > 1 {
         Rect {
             x: main_pane.x,
@@ -519,6 +566,7 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_shell_btn,
         draft_harness_btn,
         draft_hist_prev_btn,
         draft_hist_next_btn,
@@ -542,6 +590,10 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     match state.active_view {
         ActiveView::Draft => draw_draft(frame, areas, state),
         ActiveView::Session(idx) => draw_session(frame, areas, idx, state),
+    }
+
+    if let Some(ref sub) = state.subshell {
+        draw_subshell_overlay(frame, areas.main_pane, sub, matches!(state.modal, ModalState::None));
     }
 
     match state.modal {
@@ -1103,6 +1155,32 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         header_area,
     );
 
+    if areas.header_shell_btn.width >= 10 {
+        let active_sub = state.subshell.is_some();
+        let sh_bg = if active_sub {
+            ACCENT_VIOLET
+        } else if state.header_shell_hovered {
+            Color::Rgb(42, 54, 84)
+        } else {
+            BG_SELECTED
+        };
+        let sh_fg = if active_sub {
+            Color::Rgb(12, 14, 22)
+        } else {
+            ACCENT_CYAN
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ >_Shell ]",
+                Style::default()
+                    .fg(sh_fg)
+                    .bg(sh_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.header_shell_btn,
+        );
+    }
+
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
         let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
@@ -1137,12 +1215,91 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
 
         if state.focus == FocusPane::Main
             && matches!(state.modal, ModalState::None)
+            && state.subshell.is_none()
             && !state.search_active
             && !screen.hide_cursor()
         {
             let (cr, cc) = screen.cursor_position();
             if cr < pty_area.height && cc < pty_area.width {
                 frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
+            }
+        }
+    }
+}
+
+fn draw_subshell_overlay(
+    frame: &mut Frame,
+    main_pane: Rect,
+    sub: &SubshellRender,
+    has_focus: bool,
+) {
+    let (modal, close_btn, inner) = subshell_modal_rects(main_pane);
+    frame.render_widget(Clear, modal);
+
+    let title = format!(" >_ 临时终端 · {} ({}) · Alt+T 关闭 ", sub.title, sub.dir_display);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT_CYAN))
+        .style(Style::default().bg(Color::Rgb(11, 13, 20)))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    if close_btn.width >= 6 {
+        let close_bg = if sub.close_hovered {
+            ACCENT_PINK
+        } else {
+            Color::Rgb(42, 48, 68)
+        };
+        let close_fg = if sub.close_hovered {
+            Color::Rgb(12, 14, 22)
+        } else {
+            TEXT_MAIN
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [✕ 关闭] ",
+                Style::default()
+                    .fg(close_fg)
+                    .bg(close_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            close_btn,
+        );
+    }
+
+    if let Ok(parser) = sub.runtime.parser.lock() {
+        let screen = parser.screen();
+        let buf = frame.buffer_mut();
+        let max_rows = inner.height.min(screen.size().0);
+        let max_cols = inner.width.min(screen.size().1);
+
+        for r in 0..max_rows {
+            for c in 0..max_cols {
+                if let Some(cell) = screen.cell(r, c) {
+                    let x = inner.x + c;
+                    let y = inner.y + r;
+                    if let Some(dst) = buf.cell_mut((x, y)) {
+                        let contents = cell.contents();
+                        if contents.is_empty() {
+                            dst.set_symbol(" ");
+                        } else {
+                            dst.set_symbol(&contents);
+                        }
+                        dst.set_style(vt_cell_style(cell));
+                    }
+                }
+            }
+        }
+
+        if has_focus && !screen.hide_cursor() {
+            let (cr, cc) = screen.cursor_position();
+            if cr < inner.height && cc < inner.width {
+                frame.set_cursor_position((inner.x + cc, inner.y + cr));
             }
         }
     }
@@ -1404,7 +1561,7 @@ fn draw_help_modal(frame: &mut Frame) {
         .border_style(Style::default().fg(ACCENT_CYAN))
         .style(Style::default().bg(Color::Rgb(18, 21, 32)))
         .title(Span::styled(
-            " ⚡ Qcin 快捷键与鼠标速查 (v0.3.0) ",
+            format!(" ⚡ Qcin 快捷键与鼠标速查 (v{}) ", env!("CARGO_PKG_VERSION")),
             Style::default()
                 .fg(ACCENT_CYAN)
                 .add_modifier(Modifier::BOLD),
@@ -1414,7 +1571,8 @@ fn draw_help_modal(frame: &mut Frame) {
 
     let rows: &[(&str, &str)] = &[
         ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
-        ("Enter / Shift+Enter", "草稿态发送启动 / 多行换行"),
+        ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
+        ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 多行换行（Alt+↑/↓ 翻历史）"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
         ("Alt+Tab / Alt+`", "在最近两个活跃会话之间极速闪切 (MRU)"),
@@ -1714,5 +1872,15 @@ mod tests {
         assert!(s_prefix > s_sub);
         assert!(s_sub > s_fuzzy);
         assert_eq!(fuzzy_score("hello", "xyz"), None);
+    }
+
+    #[test]
+    fn subshell_modal_rects_fits_inside_main_pane() {
+        let pane = Rect::new(28, 0, 100, 40);
+        let (modal, close_btn, inner) = subshell_modal_rects(pane);
+        assert!(modal.x >= pane.x && modal.x + modal.width <= pane.x + pane.width);
+        assert!(modal.y >= pane.y && modal.y + modal.height <= pane.y + pane.height);
+        assert!(inner.width >= 20 && inner.height >= 5);
+        assert!(close_btn.x >= modal.x && close_btn.x + close_btn.width <= modal.x + modal.width);
     }
 }
