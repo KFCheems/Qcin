@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 // Vivid high-contrast dark palette (aligned with codex-vivid aesthetic)
 const BG_PANEL: Color = Color::Rgb(16, 18, 26);
+const BG_HEADER: Color = Color::Rgb(22, 26, 40);
 const BG_SELECTED: Color = Color::Rgb(34, 42, 66);
 const BORDER_DIM: Color = Color::Rgb(60, 68, 92);
 const BORDER_ACTIVE: Color = Color::Rgb(56, 217, 255);
@@ -48,18 +49,64 @@ pub enum ModalState {
     Rename { idx: usize, input: String },
 }
 
-pub const CONTEXT_MENU_ITEMS: [&str; 3] = [
-    "重命名标题 (Rename)",
-    "打开目录 (Open Dir)",
-    "删除对话及内容 (Delete)",
-];
+pub const CONTEXT_MENU_COUNT: usize = 6;
+
+pub fn context_menu_labels(pinned: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
+    [
+        if pinned {
+            "取消置顶 (Unpin)"
+        } else {
+            "置顶会话 (Pin)"
+        },
+        "重命名标题 (Rename)",
+        "复制目录路径 (Copy)",
+        "打开目录 (Open Dir)",
+        "重启会话 (Restart)",
+        "删除对话及内容 (Delete)",
+    ]
+}
 
 pub fn context_menu_rect(x: u16, y: u16, frame: Rect) -> Rect {
-    let w: u16 = 28;
-    let h: u16 = (CONTEXT_MENU_ITEMS.len() as u16) + 2;
+    let w: u16 = 29;
+    let h: u16 = (CONTEXT_MENU_COUNT as u16) + 2;
     let rx = x.min(frame.width.saturating_sub(w));
     let ry = y.min(frame.height.saturating_sub(h));
     Rect::new(rx, ry, w.min(frame.width), h.min(frame.height))
+}
+
+pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
+    let w: u16 = 56.min(frame.width);
+    let h: u16 = 9.min(frame.height);
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + frame.height.saturating_sub(h) / 2;
+    let modal = Rect::new(x, y, w, h);
+
+    let btn_y = modal.y + modal.height.saturating_sub(3);
+    let confirm_btn = Rect::new(modal.x + 4, btn_y, 19.min(modal.width.saturating_sub(6)), 1);
+    let cancel_btn = Rect::new(
+        confirm_btn.x + confirm_btn.width + 4,
+        btn_y,
+        15.min(modal.width.saturating_sub(confirm_btn.width + 8)),
+        1,
+    );
+    (modal, confirm_btn, cancel_btn)
+}
+
+pub fn settings_modal_rects(frame: Rect) -> (Rect, [Rect; 6], Rect, Rect) {
+    let modal = centered_rect(76, 66, frame);
+    let inner_x = modal.x + 1;
+    let inner_w = modal.width.saturating_sub(2);
+    let mut fields = [Rect::default(); 6];
+    for (i, slot) in fields.iter_mut().enumerate() {
+        let fy = modal.y + 2 + (i as u16) * 2;
+        if fy < modal.y + modal.height.saturating_sub(3) {
+            *slot = Rect::new(inner_x, fy, inner_w, 1);
+        }
+    }
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let save_btn = Rect::new(modal.x + 3, btn_y, 17.min(inner_w), 1);
+    let cancel_btn = Rect::new(save_btn.x + save_btn.width + 3, btn_y, 15.min(inner_w), 1);
+    (modal, fields, save_btn, cancel_btn)
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +141,9 @@ impl SettingsModal {
 pub struct RenderState<'a> {
     pub config: &'a QcinConfig,
     pub sessions: &'a [SessionItem],
+    pub visible_indices: &'a [usize],
+    pub search_active: bool,
+    pub search_query: &'a str,
     pub active_view: ActiveView,
     pub focus: FocusPane,
     pub sidebar_visible: bool,
@@ -108,11 +158,17 @@ pub struct RenderState<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LayoutAreas {
     pub sidebar: Rect,
+    pub sidebar_new_btn: Rect,
+    pub sidebar_list_area: Rect,
+    pub sidebar_settings_btn: Rect,
     pub main_pane: Rect,
+    pub header_toggle_btn: Rect,
+    pub draft_harness_btn: Rect,
+    pub draft_submit_btn: Rect,
     pub pty_area: Rect,
 }
 
-pub fn compute_layout(total: Rect, sidebar_visible: bool) -> LayoutAreas {
+pub fn compute_layout(total: Rect, sidebar_visible: bool, search_active: bool) -> LayoutAreas {
     let (sidebar, main_pane) = if sidebar_visible && total.width >= 60 {
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
@@ -123,7 +179,32 @@ pub fn compute_layout(total: Rect, sidebar_visible: bool) -> LayoutAreas {
         (Rect::default(), total)
     };
 
-    // Main pane: 1-line header + full PTY viewport below
+    let (sidebar_new_btn, sidebar_list_area, sidebar_settings_btn) =
+        if sidebar.width > 2 && sidebar.height > 6 {
+            let inner = Rect::new(
+                sidebar.x + 1,
+                sidebar.y + 1,
+                sidebar.width - 2,
+                sidebar.height - 2,
+            );
+            let new_btn = Rect::new(inner.x, inner.y, inner.width, 1);
+            let search_h: u16 = if search_active { 1 } else { 0 };
+            let footer_h: u16 = 2;
+            let list_y = inner.y + 1 + search_h;
+            let list_h = inner.height.saturating_sub(1 + search_h + footer_h);
+            let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
+            let settings_btn = Rect::new(inner.x, inner.y + inner.height - 1, 12.min(inner.width), 1);
+            (new_btn, list_area, settings_btn)
+        } else {
+            (Rect::default(), Rect::default(), Rect::default())
+        };
+
+    let header_toggle_btn = if main_pane.width >= 4 && main_pane.height >= 1 {
+        Rect::new(main_pane.x, main_pane.y, 3, 1)
+    } else {
+        Rect::default()
+    };
+
     let pty_area = if main_pane.height > 1 {
         Rect {
             x: main_pane.x,
@@ -135,35 +216,61 @@ pub fn compute_layout(total: Rect, sidebar_visible: bool) -> LayoutAreas {
         main_pane
     };
 
+    // Draft action buttons positioned below the centered input card
+    let draft_mid = if main_pane.height > 3 {
+        Rect::new(main_pane.x, main_pane.y + 1, main_pane.width, main_pane.height - 3)
+    } else {
+        main_pane
+    };
+    let card = centered_rect(86, 62, draft_mid);
+    let btn_y = (card.y + card.height).min(main_pane.y + main_pane.height.saturating_sub(3));
+    let draft_harness_btn = Rect::new(card.x, btn_y, 20.min(card.width), 1);
+    let draft_submit_btn = Rect::new(
+        card.x + card.width.saturating_sub(16),
+        btn_y,
+        16.min(card.width),
+        1,
+    );
+
     LayoutAreas {
         sidebar,
+        sidebar_new_btn,
+        sidebar_list_area,
+        sidebar_settings_btn,
         main_pane,
+        header_toggle_btn,
+        draft_harness_btn,
+        draft_submit_btn,
         pty_area,
     }
 }
 
 pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
-    let areas = compute_layout(frame.area(), state.sidebar_visible);
+    let areas = compute_layout(frame.area(), state.sidebar_visible, state.search_active);
 
     if state.sidebar_visible && areas.sidebar.width > 0 {
-        draw_sidebar(frame, areas.sidebar, state);
+        draw_sidebar(frame, areas, state);
     }
 
     match state.active_view {
-        ActiveView::Draft => draw_draft(frame, areas.main_pane, state),
-        ActiveView::Session(idx) => draw_session(frame, areas.main_pane, areas.pty_area, idx, state),
+        ActiveView::Draft => draw_draft(frame, areas, state),
+        ActiveView::Session(idx) => draw_session(frame, areas, idx, state),
     }
 
     match state.modal {
         ModalState::None => {}
-        ModalState::Settings(sm) => draw_settings_modal(frame, sm, state.config),
+        ModalState::Settings(sm) => draw_settings_modal(frame, sm),
         ModalState::ContextMenu { idx, x, y, selected } => {
-            let title = state
-                .sessions
-                .get(*idx)
-                .map(|s| s.meta.display_title())
-                .unwrap_or("Session");
-            draw_context_menu(frame, title, *x, *y, *selected);
+            if let Some(item) = state.sessions.get(*idx) {
+                draw_context_menu(
+                    frame,
+                    item.meta.display_title(),
+                    item.meta.pinned,
+                    *x,
+                    *y,
+                    *selected,
+                );
+            }
         }
         ModalState::ConfirmDelete(idx) => {
             if let Some(item) = state.sessions.get(*idx) {
@@ -176,7 +283,8 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     areas
 }
 
-fn draw_sidebar(frame: &mut Frame, area: Rect, state: &RenderState) {
+fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
+    let area = areas.sidebar;
     let border_color = if state.focus == FocusPane::Sidebar {
         BORDER_ACTIVE
     } else {
@@ -208,18 +316,9 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &RenderState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if inner.height < 3 {
+    if inner.height < 4 {
         return;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(2),
-        ])
-        .split(inner);
 
     // Pinned [+ New Session] row
     let is_draft = state.active_view == ActiveView::Draft;
@@ -229,42 +328,78 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &RenderState) {
             .bg(BG_SELECTED)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(ACCENT_VIOLET).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(ACCENT_VIOLET)
+            .add_modifier(Modifier::BOLD)
     };
     let new_line = Line::from(vec![
         Span::styled(" + New Session", new_style),
         Span::styled("   Alt+N", Style::default().fg(TEXT_MUTED)),
     ]);
-    frame.render_widget(Paragraph::new(new_line).style(new_style), chunks[0]);
+    frame.render_widget(
+        Paragraph::new(new_line).style(new_style),
+        areas.sidebar_new_btn,
+    );
+
+    // Optional live search bar
+    if state.search_active {
+        let search_area = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+        let search_line = Line::from(vec![
+            Span::styled(" / ", Style::default().fg(ACCENT_CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(state.search_query, Style::default().fg(TEXT_MAIN)),
+            Span::styled("▏", Style::default().fg(ACCENT_CYAN)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(search_line).style(Style::default().bg(Color::Rgb(26, 32, 50))),
+            search_area,
+        );
+    }
 
     // Session list
-    let list_h = chunks[1].height as usize;
+    let list_area = areas.sidebar_list_area;
+    let list_h = list_area.height as usize;
     let mut lines: Vec<Line> = Vec::new();
-    let max_name_w = (chunks[1].width as usize).saturating_sub(11);
+    let max_name_w = (list_area.width as usize).saturating_sub(11);
 
-    for (i, item) in state
-        .sessions
+    for &real_idx in state
+        .visible_indices
         .iter()
-        .enumerate()
         .skip(state.sidebar_scroll)
         .take(list_h)
     {
-        let selected = state.active_view == ActiveView::Session(i);
-        let (dot, dot_color) = match item.cached_status {
-            SessionStatus::Working => ("●", STATUS_WORKING),
-            SessionStatus::Blocked => ("◐", STATUS_BLOCKED),
-            SessionStatus::Idle => ("○", STATUS_IDLE),
-            SessionStatus::Dormant => ("·", STATUS_DORMANT),
-            SessionStatus::Exited => ("×", ACCENT_PINK),
+        let Some(item) = state.sessions.get(real_idx) else {
+            continue;
+        };
+        let selected = state.active_view == ActiveView::Session(real_idx);
+        let (dot, dot_color) = if item.meta.pinned && item.cached_status == SessionStatus::Dormant {
+            ("★", STATUS_BLOCKED)
+        } else {
+            match item.cached_status {
+                SessionStatus::Working => ("●", STATUS_WORKING),
+                SessionStatus::Blocked => ("◐", STATUS_BLOCKED),
+                SessionStatus::Idle => ("○", STATUS_IDLE),
+                SessionStatus::Dormant => ("·", STATUS_DORMANT),
+                SessionStatus::Exited => ("×", ACCENT_PINK),
+            }
         };
 
-        let (display_title, used_w) = truncate_display_width(item.meta.display_title(), max_name_w);
+        let prefix_title = if item.meta.pinned && item.cached_status != SessionStatus::Dormant {
+            format!("★{}", item.meta.display_title())
+        } else {
+            item.meta.display_title().to_string()
+        };
+
+        let (display_title, used_w) = truncate_display_width(&prefix_title, max_name_w);
         let pad = max_name_w.saturating_sub(used_w);
         let rel = format_relative_time(item.meta.last_active_at);
         let tag = short_harness_tag(&item.meta.harness);
 
         let row_bg = if selected { BG_SELECTED } else { BG_PANEL };
-        let name_fg = if selected { TEXT_MAIN } else { Color::Rgb(195, 202, 220) };
+        let name_fg = if selected {
+            TEXT_MAIN
+        } else {
+            Color::Rgb(195, 202, 220)
+        };
 
         lines.push(Line::from(vec![
             Span::styled(format!(" {dot} "), Style::default().fg(dot_color).bg(row_bg)),
@@ -273,11 +408,15 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &RenderState) {
                 Style::default()
                     .fg(name_fg)
                     .bg(row_bg)
-                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+                    .add_modifier(if selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
             ),
             Span::styled(" ".repeat(pad + 1), Style::default().bg(row_bg)),
             Span::styled(
-                format!("{tag}"),
+                tag.to_string(),
                 Style::default().fg(ACCENT_VIOLET).bg(row_bg),
             ),
             Span::styled(
@@ -287,34 +426,44 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &RenderState) {
         ]));
     }
 
-    if state.sessions.is_empty() {
+    if state.visible_indices.is_empty() {
+        let empty_msg = if state.search_active && !state.search_query.is_empty() {
+            "  (无匹配会话)"
+        } else {
+            "  (暂无会话)"
+        };
         lines.push(Line::from(Span::styled(
-            "  (no sessions yet)",
+            empty_msg,
             Style::default().fg(TEXT_MUTED),
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines), chunks[1]);
+    frame.render_widget(Paragraph::new(lines), list_area);
 
-    // Footer keybind hints
+    // Footer keybinds + clickable Settings button
+    let footer_area = Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 2);
     let footer = vec![
         Line::from(vec![
-            Span::styled("Alt+J/K", Style::default().fg(ACCENT_CYAN)),
-            Span::styled(" sw  ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("Alt+B", Style::default().fg(ACCENT_CYAN)),
-            Span::styled(" bar", Style::default().fg(TEXT_MUTED)),
+            Span::styled("右键", Style::default().fg(ACCENT_CYAN)),
+            Span::styled(" 菜单  ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Alt+/", Style::default().fg(ACCENT_CYAN)),
+            Span::styled(" 搜索", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(vec![
-            Span::styled("Alt+,", Style::default().fg(ACCENT_VIOLET)),
-            Span::styled(" cfg  ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("Alt+Q", Style::default().fg(ACCENT_PINK)),
-            Span::styled(" quit", Style::default().fg(TEXT_MUTED)),
+            Span::styled(
+                " [⚙ 设置] ",
+                Style::default()
+                    .fg(ACCENT_VIOLET)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   Alt+Q 退出", Style::default().fg(TEXT_MUTED)),
         ]),
     ];
-    frame.render_widget(Paragraph::new(footer), chunks[2]);
+    frame.render_widget(Paragraph::new(footer), footer_area);
 }
 
-fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
+fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
+    let area = areas.main_pane;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -331,8 +480,9 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
         .map(|e| e.source_label)
         .unwrap_or_else(|| "local-fallback".to_string());
 
-    // Top bar
+    let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
     let top = Line::from(vec![
+        Span::styled(toggle_icon, Style::default().fg(ACCENT_CYAN).bg(BG_HEADER)),
         Span::styled(
             " NEW ",
             Style::default()
@@ -340,22 +490,22 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
                 .bg(STATUS_WORKING)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {ws_short}/<auto>  "), Style::default().fg(TEXT_MAIN)),
+        Span::styled(
+            format!(" {ws_short}/<auto>  "),
+            Style::default().fg(TEXT_MAIN),
+        ),
         Span::styled(
             format!("[{}]", state.draft_harness),
             Style::default()
                 .fg(ACCENT_CYAN)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  Alt+M switch", Style::default().fg(TEXT_MUTED)),
+        Span::styled("  Alt+M 切换", Style::default().fg(TEXT_MUTED)),
     ]);
-    frame.render_widget(
-        Paragraph::new(top).style(Style::default().bg(Color::Rgb(22, 26, 40))),
-        chunks[0],
-    );
+    frame.render_widget(Paragraph::new(top).style(Style::default().bg(BG_HEADER)), chunks[0]);
 
     // Center input card
-    let center = centered_rect(86, 60, chunks[1]);
+    let center = centered_rect(86, 62, chunks[1]);
     let border_color = if state.naming_in_progress.is_some() {
         STATUS_WORKING
     } else if state.focus == FocusPane::Main {
@@ -365,9 +515,9 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
     };
 
     let title = if let Some(ms) = state.naming_in_progress {
-        format!(" Naming workspace & launching {}... ({ms}ms) ", state.draft_harness)
+        format!(" 正在生成标题与目录并拉起 {}... ({ms}ms) ", state.draft_harness)
     } else {
-        format!(" Qcin — type your task and press Enter ({}) ", state.draft_harness)
+        format!(" Qcin — 输入任务并回车立即开始 ({}) ", state.draft_harness)
     };
 
     let input_block = Block::default()
@@ -385,20 +535,23 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
     if state.draft.text.is_empty() && state.naming_in_progress.is_none() {
         let placeholder = vec![
             Line::from(Span::styled(
-                "直接输入你的任务指令，回车立即自动命名目录并拉起 CLI...",
+                "直接输入你的任务指令，回车自动生成题目与目录并启动 CLI...",
                 Style::default().fg(TEXT_MUTED),
             )),
             Line::from(""),
             Line::from(vec![
                 Span::styled("Enter", Style::default().fg(ACCENT_CYAN)),
                 Span::styled(" 发送启动   ", Style::default().fg(TEXT_MUTED)),
-                Span::styled("Shift+Enter / Alt+Enter", Style::default().fg(ACCENT_CYAN)),
+                Span::styled("Shift/Alt+Enter", Style::default().fg(ACCENT_CYAN)),
                 Span::styled(" 换行   ", Style::default().fg(TEXT_MUTED)),
                 Span::styled("Alt+M", Style::default().fg(ACCENT_VIOLET)),
                 Span::styled(" 切换 Harness", Style::default().fg(TEXT_MUTED)),
             ]),
         ];
-        frame.render_widget(Paragraph::new(placeholder).wrap(Wrap { trim: false }), inner);
+        frame.render_widget(
+            Paragraph::new(placeholder).wrap(Wrap { trim: false }),
+            inner,
+        );
     } else {
         let para = Paragraph::new(state.draft.text.as_str())
             .style(Style::default().fg(TEXT_MAIN))
@@ -406,8 +559,45 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
         frame.render_widget(para, inner);
     }
 
+    // Clickable Harness pill & Submit button right below card
+    if areas.draft_harness_btn.width > 4 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" Harness: {} ▾ ", state.draft_harness),
+                Style::default()
+                    .fg(ACCENT_CYAN)
+                    .bg(BG_SELECTED)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.draft_harness_btn,
+        );
+    }
+    if areas.draft_submit_btn.width > 4 {
+        let submit_bg = if state.draft.is_empty() || state.naming_in_progress.is_some() {
+            Color::Rgb(48, 54, 72)
+        } else {
+            STATUS_WORKING
+        };
+        let submit_fg = if state.draft.is_empty() || state.naming_in_progress.is_some() {
+            TEXT_MUTED
+        } else {
+            Color::Rgb(12, 14, 22)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "  [ 发送启动 ↵ ] ",
+                Style::default()
+                    .fg(submit_fg)
+                    .bg(submit_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.draft_submit_btn,
+        );
+    }
+
     if state.focus == FocusPane::Main
         && matches!(state.modal, ModalState::None)
+        && !state.search_active
         && state.naming_in_progress.is_none()
         && inner.width > 0
         && inner.height > 0
@@ -422,9 +612,9 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
     let toast = state.status_toast.unwrap_or("");
     let bottom = vec![
         Line::from(vec![
-            Span::styled(" Naming: ", Style::default().fg(TEXT_MUTED)),
+            Span::styled(" 命名模型: ", Style::default().fg(TEXT_MUTED)),
             Span::styled(naming_info, Style::default().fg(ACCENT_VIOLET)),
-            Span::styled("  (Alt+, to configure)", Style::default().fg(TEXT_MUTED)),
+            Span::styled("  (Alt+, 修改)", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(Span::styled(
             format!(" {toast}"),
@@ -434,13 +624,7 @@ fn draw_draft(frame: &mut Frame, area: Rect, state: &RenderState) {
     frame.render_widget(Paragraph::new(bottom), chunks[2]);
 }
 
-fn draw_session(
-    frame: &mut Frame,
-    main_area: Rect,
-    pty_area: Rect,
-    idx: usize,
-    state: &RenderState,
-) {
+fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &RenderState) {
     let Some(item) = state.sessions.get(idx) else {
         return;
     };
@@ -454,13 +638,23 @@ fn draw_session(
     };
 
     let header_area = Rect {
-        x: main_area.x,
-        y: main_area.y,
-        width: main_area.width,
+        x: areas.main_pane.x,
+        y: areas.main_pane.y,
+        width: areas.main_pane.width,
         height: 1,
     };
 
+    let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
+    let extra_hint = if let Some(toast) = state.status_toast {
+        toast.to_string()
+    } else if item.cached_status == SessionStatus::Exited {
+        "按 Enter 重新恢复会话".to_string()
+    } else {
+        "Alt+N 新建 · Alt+B 侧栏 · Alt+, 设置".to_string()
+    };
+
     let header = Line::from(vec![
+        Span::styled(toggle_icon, Style::default().fg(ACCENT_CYAN).bg(BG_HEADER)),
         Span::styled(
             format!(" {st_label} "),
             Style::default()
@@ -480,18 +674,16 @@ fn draw_session(
             format!("[{}] ", item.meta.harness),
             Style::default().fg(ACCENT_CYAN),
         ),
-        Span::styled(
-            "Alt+N new · Alt+B bar · Alt+, cfg",
-            Style::default().fg(TEXT_MUTED),
-        ),
+        Span::styled(extra_hint, Style::default().fg(TEXT_MUTED)),
     ]);
     frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(Color::Rgb(22, 26, 40))),
+        Paragraph::new(header).style(Style::default().bg(BG_HEADER)),
         header_area,
     );
 
+    let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
-        let msg = Paragraph::new("Session dormant. Press Enter to resume...")
+        let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
             .style(Style::default().fg(TEXT_MUTED));
         frame.render_widget(msg, pty_area);
         return;
@@ -523,6 +715,7 @@ fn draw_session(
 
         if state.focus == FocusPane::Main
             && matches!(state.modal, ModalState::None)
+            && !state.search_active
             && !screen.hide_cursor()
         {
             let (cr, cc) = screen.cursor_position();
@@ -533,8 +726,8 @@ fn draw_session(
     }
 }
 
-fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal, _cfg: &QcinConfig) {
-    let area = centered_rect(72, 62, frame.area());
+fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
+    let (area, field_rects, save_btn, cancel_btn) = settings_modal_rects(frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -542,31 +735,32 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal, _cfg: &QcinConfig)
         .border_style(Style::default().fg(ACCENT_VIOLET))
         .style(Style::default().bg(Color::Rgb(20, 22, 34)))
         .title(Span::styled(
-            " Qcin Settings (Enter: Save · Esc: Cancel · ↑/↓: Field) ",
+            " Qcin 设置 (鼠标点击或 ↑/↓ 切换 · Enter 保存 · Esc 取消) ",
             Style::default()
                 .fg(ACCENT_CYAN)
                 .add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let mode_str = match sm.naming_mode {
-        NamingMode::Inherit => "inherit (复用当前对话默认模型) [Space切换]",
-        NamingMode::Custom => "custom (使用下方独立命名模型) [Space切换]",
+        NamingMode::Inherit => "inherit (复用当前对话默认模型) [点击/Space切换]",
+        NamingMode::Custom => "custom (使用下方独立命名模型) [点击/Space切换]",
     };
 
     let rows = [
         ("Workspace Dir", sm.workspace_dir.as_str()),
-        ("Default Harness (Space切换)", sm.default_harness.as_str()),
+        ("Default Harness (点击/Space)", sm.default_harness.as_str()),
         ("Naming Mode", mode_str),
         ("Custom Base URL", sm.custom_base_url.as_str()),
         ("Custom Model", sm.custom_model.as_str()),
         ("Custom API Key Env", sm.custom_api_key_env.as_str()),
     ];
 
-    let mut lines = Vec::new();
-    lines.push(Line::from(""));
     for (i, (label, val)) in rows.iter().enumerate() {
+        let r = field_rects[i];
+        if r.height == 0 {
+            continue;
+        }
         let active = sm.field == i;
         let prefix = if active { " ▶ " } else { "   " };
         let lstyle = if active {
@@ -581,30 +775,51 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal, _cfg: &QcinConfig)
         } else {
             Style::default().fg(TEXT_MAIN)
         };
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(format!("{prefix}{label}: "), lstyle),
             Span::styled(format!(" {val} "), vstyle),
-        ]));
-        lines.push(Line::from(""));
+        ]);
+        frame.render_widget(Paragraph::new(line), r);
     }
 
-    lines.push(Line::from(Span::styled(
-        format!(" Config file: {}", QcinConfig::config_path().display()),
-        Style::default().fg(TEXT_MUTED),
-    )));
-
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 保存 (Enter) ] ",
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(STATUS_WORKING)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        save_btn,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 取消 (Esc) ] ",
+            Style::default()
+                .fg(TEXT_MAIN)
+                .bg(Color::Rgb(54, 60, 82))
+                .add_modifier(Modifier::BOLD),
+        ))),
+        cancel_btn,
+    );
 }
 
-fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: usize) {
+fn draw_context_menu(
+    frame: &mut Frame,
+    title: &str,
+    pinned: bool,
+    x: u16,
+    y: u16,
+    selected: usize,
+) {
     let area = context_menu_rect(x, y, frame.area());
     frame.render_widget(Clear, area);
 
-    let (short_title, _) = truncate_display_width(title, 20);
+    let (short_title, _) = truncate_display_width(title, 21);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT_CYAN))
-        .style(Style::default().bg(Color::Rgb(22, 26, 40)))
+        .style(Style::default().bg(BG_HEADER))
         .title(Span::styled(
             format!(" {short_title} "),
             Style::default()
@@ -614,12 +829,13 @@ fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: u
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let lines: Vec<Line> = CONTEXT_MENU_ITEMS
+    let labels = context_menu_labels(pinned);
+    let lines: Vec<Line> = labels
         .iter()
         .enumerate()
         .map(|(i, label)| {
             let is_sel = i == selected;
-            let is_danger = i == 2;
+            let is_danger = i == CONTEXT_MENU_COUNT - 1;
             let fg = if is_danger {
                 ACCENT_PINK
             } else if is_sel {
@@ -627,14 +843,10 @@ fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: u
             } else {
                 Color::Rgb(195, 202, 220)
             };
-            let bg = if is_sel {
-                BG_SELECTED
-            } else {
-                Color::Rgb(22, 26, 40)
-            };
+            let bg = if is_sel { BG_SELECTED } else { BG_HEADER };
             let prefix = if is_sel { " ▶ " } else { "   " };
             Line::from(Span::styled(
-                format!("{prefix}{label:<23}"),
+                format!("{prefix}{label:<24}"),
                 Style::default()
                     .fg(fg)
                     .bg(bg)
@@ -648,24 +860,6 @@ fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: u
         .collect();
 
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
-    let w: u16 = 56.min(frame.width);
-    let h: u16 = 9.min(frame.height);
-    let x = frame.x + frame.width.saturating_sub(w) / 2;
-    let y = frame.y + frame.height.saturating_sub(h) / 2;
-    let modal = Rect::new(x, y, w, h);
-
-    let btn_y = modal.y + modal.height.saturating_sub(3);
-    let confirm_btn = Rect::new(modal.x + 4, btn_y, 18.min(modal.width.saturating_sub(6)), 1);
-    let cancel_btn = Rect::new(
-        confirm_btn.x + confirm_btn.width + 4,
-        btn_y,
-        14.min(modal.width.saturating_sub(confirm_btn.width + 8)),
-        1,
-    );
-    (modal, confirm_btn, cancel_btn)
 }
 
 fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
@@ -727,14 +921,14 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT_CYAN))
         .style(Style::default().bg(Color::Rgb(20, 24, 36)))
-        .title(" Rename Session Title ");
+        .title(" 修改会话标题 ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  New title: ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("  新标题: ", Style::default().fg(TEXT_MUTED)),
             Span::styled(
                 format!(" {input} "),
                 Style::default().fg(TEXT_MAIN).bg(BG_SELECTED),
@@ -742,7 +936,7 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "  [Enter] Save    [Esc] Cancel",
+            "  [Enter] 保存    [Esc] 取消",
             Style::default().fg(TEXT_MUTED),
         )),
     ];

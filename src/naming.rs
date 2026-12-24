@@ -224,3 +224,36 @@ pub fn unique_dir_name(root: &Path, base: &str) -> (String, PathBuf) {
     let slug = format!("{base}-{secs}");
     (slug.clone(), root.join(slug))
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_json_and_fenced_json() {
+        let raw = "```json\n{\"slug\":\"rust-tui\",\"title\":\"Rust双栏工具\"}\n```";
+        assert_eq!(
+            parse_llm_name(raw),
+            Some(("rust-tui".to_string(), "Rust双栏工具".to_string()))
+        );
+    }
+
+    #[test]
+    fn parses_two_line_fallback() {
+        let raw = "slug: fix-ble-shim\ntitle: 修复蓝牙驱动";
+        assert_eq!(
+            parse_llm_name(raw),
+            Some(("fix-ble-shim".to_string(), "修复蓝牙驱动".to_string()))
+        );
+    }
+
+    #[test]
+    fn sanitizes_slug_and_avoids_collisions() {
+        assert_eq!(sanitize_slug("  Fix_BLE / Shim!! "), "fix-ble-shim");
+        let tmp = std::env::temp_dir().join(format!("qcin-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("demo")).unwrap();
+        let (slug, _) = unique_dir_name(&tmp, "demo");
+        assert_eq!(slug, "demo-2");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

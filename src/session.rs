@@ -27,6 +27,8 @@ pub struct SessionMeta {
     pub harness: String,
     pub created_at: u64,
     pub last_active_at: u64,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl SessionMeta {
@@ -96,7 +98,6 @@ impl SessionRuntime {
             return SessionStatus::Working;
         }
 
-        // Fallback screen inspection (Herdr-style 3-state heuristic)
         if let Ok(p) = self.parser.lock() {
             let screen = p.screen();
             let contents = screen.contents();
@@ -163,6 +164,15 @@ pub fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+pub fn sort_sessions(items: &mut [SessionItem]) {
+    items.sort_by(|a, b| {
+        b.meta
+            .pinned
+            .cmp(&a.meta.pinned)
+            .then_with(|| b.meta.last_active_at.cmp(&a.meta.last_active_at))
+    });
+}
+
 pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<SessionItem> {
     let _ = fs::create_dir_all(workspace_dir);
     let state_path = QcinConfig::state_path();
@@ -202,6 +212,7 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
                     harness: default_harness.to_string(),
                     created_at: mtime,
                     last_active_at: mtime,
+                    pinned: false,
                 });
 
             items.push(SessionItem {
@@ -213,7 +224,7 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
         }
     }
 
-    items.sort_by(|a, b| b.meta.last_active_at.cmp(&a.meta.last_active_at));
+    sort_sessions(&mut items);
     items
 }
 
@@ -357,7 +368,6 @@ pub fn spawn_harness_pty(
         alive_bg.store(false, Ordering::Relaxed);
     });
 
-    // If harness uses paste mode for initial prompt, send via Bracketed Paste once ready
     if !is_resume {
         if let Some(prompt) = initial_prompt {
             if harness.prompt_mode == PromptMode::Paste && !prompt.trim().is_empty() {
@@ -391,8 +401,6 @@ pub fn spawn_harness_pty(
 fn build_cross_platform_command(program: &str, args: &[String]) -> CommandBuilder {
     #[cfg(windows)]
     {
-        // On Windows, npm-installed CLIs (pi, codex, claude) are .cmd shims.
-        // Invoking via cmd.exe /C ensures PATHEXT resolution works cleanly in ConPTY.
         let mut cmd = CommandBuilder::new("cmd.exe");
         cmd.arg("/C");
         cmd.arg(program);

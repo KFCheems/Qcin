@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 /// Multi-line UTF-8 safe draft prompt editor.
 #[derive(Debug, Default, Clone)]
@@ -92,9 +93,44 @@ impl DraftInput {
         self.cursor = i;
     }
 
+    pub fn move_up(&mut self) {
+        let (target_line, target_col) = self.cursor_line_col();
+        if target_line == 0 {
+            self.cursor = 0;
+            return;
+        }
+        self.set_cursor_line_col(target_line - 1, target_col);
+    }
+
+    pub fn move_down(&mut self) {
+        let (target_line, target_col) = self.cursor_line_col();
+        let line_count = self.text.chars().filter(|&c| c == '\n').count() + 1;
+        if target_line + 1 >= line_count {
+            self.cursor = self.char_len();
+            return;
+        }
+        self.set_cursor_line_col(target_line + 1, target_col);
+    }
+
+    fn set_cursor_line_col(&mut self, target_line: usize, target_col: usize) {
+        let mut line = 0usize;
+        let mut col = 0usize;
+        for (i, ch) in self.text.chars().enumerate() {
+            if line == target_line {
+                if ch == '\n' || col >= target_col {
+                    self.cursor = i;
+                    return;
+                }
+                col += ch.width().unwrap_or(0);
+            } else if ch == '\n' {
+                line += 1;
+            }
+        }
+        self.cursor = self.char_len();
+    }
+
     /// Return (line_index, column_display_width) for cursor rendering.
     pub fn cursor_line_col(&self) -> (usize, usize) {
-        use unicode_width::UnicodeWidthChar;
         let mut line = 0usize;
         let mut col = 0usize;
         for (i, ch) in self.text.chars().enumerate() {
@@ -149,7 +185,6 @@ pub fn key_event_to_vt_bytes(key: KeyEvent) -> Option<Vec<u8>> {
             if alt {
                 out.extend_from_slice(b"\x1b\r");
             } else if shift {
-                // CSI u Shift+Enter for modern TUIs (Pi / Codex)
                 out.extend_from_slice(b"\x1b[13;2u");
             } else {
                 out.push(b'\r');
@@ -218,5 +253,34 @@ fn modified_csi(final_byte: u8, shift: bool, alt: bool, ctrl: bool) -> String {
         format!("\x1b[{}", final_byte as char)
     } else {
         format!("\x1b[1;{}{}", m, final_byte as char)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_cjk_and_multiline_navigation() {
+        let mut d = DraftInput::default();
+        d.insert_str("你好世界\nRust工具");
+        assert_eq!(d.cursor_line_col(), (1, 8));
+        d.move_up();
+        assert_eq!(d.cursor_line_col(), (0, 8));
+        d.backspace();
+        assert_eq!(d.text, "你好世\nRust工具");
+        d.move_down();
+        assert_eq!(d.cursor_line_col().0, 1);
+    }
+
+    #[test]
+    fn vt_key_encoding() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(key_event_to_vt_bytes(ctrl_c), Some(vec![3]));
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(
+            key_event_to_vt_bytes(shift_enter),
+            Some(b"\x1b[13;2u".to_vec())
+        );
     }
 }
