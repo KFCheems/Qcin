@@ -1,0 +1,369 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptMode {
+    Arg,
+    Paste,
+}
+
+impl Default for PromptMode {
+    fn default() -> Self {
+        Self::Arg
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HarnessConfig {
+    pub cmd: String,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub resume_args: Vec<String>,
+    #[serde(default)]
+    pub prompt_mode: PromptMode,
+    #[serde(default)]
+    pub config_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NamingMode {
+    Inherit,
+    Custom,
+}
+
+impl Default for NamingMode {
+    fn default() -> Self {
+        Self::Inherit
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamingConfig {
+    #[serde(default)]
+    pub mode: NamingMode,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub custom_base_url: String,
+    #[serde(default)]
+    pub custom_model: String,
+    #[serde(default)]
+    pub custom_api_key: String,
+    #[serde(default)]
+    pub custom_api_key_env: String,
+}
+
+fn default_timeout_ms() -> u64 {
+    8000
+}
+
+impl Default for NamingConfig {
+    fn default() -> Self {
+        Self {
+            mode: NamingMode::Inherit,
+            timeout_ms: default_timeout_ms(),
+            custom_base_url: String::new(),
+            custom_model: String::new(),
+            custom_api_key: String::new(),
+            custom_api_key_env: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QcinConfig {
+    #[serde(default = "default_workspace_dir")]
+    pub workspace_dir: String,
+    #[serde(default = "default_harness")]
+    pub default_harness: String,
+    #[serde(default)]
+    pub naming: NamingConfig,
+    #[serde(default = "default_harnesses")]
+    pub harnesses: BTreeMap<String, HarnessConfig>,
+}
+
+fn default_workspace_dir() -> String {
+    "~/QcinSpace".to_string()
+}
+
+fn default_harness() -> String {
+    "pi".to_string()
+}
+
+fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
+    let mut map = BTreeMap::new();
+    let pi_cmd = if dirs::home_dir()
+        .map(|h| h.join(".local").join("bin").join("pi-pure").exists())
+        .unwrap_or(false)
+    {
+        "pi-pure".to_string()
+    } else {
+        "pi".to_string()
+    };
+    map.insert(
+        "pi".to_string(),
+        HarnessConfig {
+            cmd: pi_cmd,
+            extra_args: vec![],
+            resume_args: vec!["-c".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("pi".to_string()),
+        },
+    );
+    map.insert(
+        "codex".to_string(),
+        HarnessConfig {
+            cmd: "codex".to_string(),
+            extra_args: vec![],
+            resume_args: vec!["resume".to_string(), "--last".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("codex".to_string()),
+        },
+    );
+    map.insert(
+        "claude".to_string(),
+        HarnessConfig {
+            cmd: "claude".to_string(),
+            extra_args: vec![],
+            resume_args: vec!["-c".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("claude".to_string()),
+        },
+    );
+    map.insert(
+        "opencode".to_string(),
+        HarnessConfig {
+            cmd: "opencode".to_string(),
+            extra_args: vec![],
+            resume_args: vec![],
+            prompt_mode: PromptMode::Paste,
+            config_source: Some("pi".to_string()),
+        },
+    );
+    map
+}
+
+impl Default for QcinConfig {
+    fn default() -> Self {
+        Self {
+            workspace_dir: default_workspace_dir(),
+            default_harness: default_harness(),
+            naming: NamingConfig::default(),
+            harnesses: default_harnesses(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedEndpoint {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub source_label: String,
+}
+
+impl QcinConfig {
+    pub fn config_path() -> PathBuf {
+        let base = dirs::config_dir().unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+        });
+        base.join("qcin").join("config.toml")
+    }
+
+    pub fn state_path() -> PathBuf {
+        let base = dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("state")
+            });
+        base.join("qcin").join("sessions.json")
+    }
+
+    pub fn load_or_create() -> Self {
+        let path = Self::config_path();
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(mut cfg) = toml::from_str::<QcinConfig>(&text) {
+                if cfg.harnesses.is_empty() {
+                    cfg.harnesses = default_harnesses();
+                }
+                return cfg;
+            }
+        }
+        let cfg = Self::default();
+        let _ = cfg.save();
+        cfg
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
+        fs::write(&path, text).map_err(|e| format!("write config failed: {e}"))
+    }
+
+    pub fn resolved_workspace_dir(&self) -> PathBuf {
+        expand_tilde(&self.workspace_dir)
+    }
+
+    pub fn harness_names(&self) -> Vec<String> {
+        self.harnesses.keys().cloned().collect()
+    }
+
+    pub fn get_harness(&self, name: &str) -> Option<&HarnessConfig> {
+        self.harnesses
+            .get(name)
+            .or_else(|| self.harnesses.get(&self.default_harness))
+            .or_else(|| self.harnesses.values().next())
+    }
+
+    pub fn resolve_naming_endpoint(&self, harness_name: &str) -> Option<ResolvedEndpoint> {
+        if self.naming.mode == NamingMode::Custom {
+            let base_url = self.naming.custom_base_url.trim().to_string();
+            let model = self.naming.custom_model.trim().to_string();
+            if !base_url.is_empty() && !model.is_empty() {
+                let api_key = if !self.naming.custom_api_key.trim().is_empty() {
+                    self.naming.custom_api_key.trim().to_string()
+                } else if !self.naming.custom_api_key_env.trim().is_empty() {
+                    std::env::var(self.naming.custom_api_key_env.trim()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                return Some(ResolvedEndpoint {
+                    base_url,
+                    model: model.clone(),
+                    api_key,
+                    source_label: format!("custom ({})", model),
+                });
+            }
+        }
+
+        let source = self
+            .get_harness(harness_name)
+            .and_then(|h| h.config_source.as_deref())
+            .unwrap_or("pi");
+
+        match source {
+            "codex" => resolve_from_codex().or_else(resolve_from_pi),
+            _ => resolve_from_pi().or_else(resolve_from_codex),
+        }
+    }
+}
+
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn resolve_from_pi() -> Option<ResolvedEndpoint> {
+    let home = dirs::home_dir()?;
+    let agent_dir = std::env::var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".pi").join("agent"));
+    let settings_path = agent_dir.join("settings.json");
+    let models_path = agent_dir.join("models.json");
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).ok()?).ok()?;
+    let models: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&models_path).ok()?).ok()?;
+
+    let default_model = settings.get("defaultModel")?.as_str()?.trim().to_string();
+    let default_provider = settings
+        .get("defaultProvider")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let providers = models.get("providers")?.as_object()?;
+    let (provider_name, provider_obj) = if let Some(ref dp) = default_provider {
+        if let Some(p) = providers.get(dp) {
+            (dp.clone(), p)
+        } else {
+            let (k, v) = providers.iter().next()?;
+            (k.clone(), v)
+        }
+    } else {
+        let (k, v) = providers.iter().next()?;
+        (k.clone(), v)
+    };
+
+    let base_url = provider_obj.get("baseUrl")?.as_str()?.trim().to_string();
+    let api_key = provider_obj
+        .get("apiKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Some(ResolvedEndpoint {
+        base_url,
+        model: default_model.clone(),
+        api_key,
+        source_label: format!("inherit:pi ({provider_name}/{default_model})"),
+    })
+}
+
+fn resolve_from_codex() -> Option<ResolvedEndpoint> {
+    let home = dirs::home_dir()?;
+    let codex_cfg_path = home.join(".codex").join("config.toml");
+    let raw = fs::read_to_string(&codex_cfg_path).ok()?;
+    let val: toml::Value = toml::from_str(&raw).ok()?;
+
+    let model = val.get("model")?.as_str()?.trim().to_string();
+    let provider_name = val
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("openai");
+
+    let provider_tbl = val
+        .get("model_providers")
+        .and_then(|v| v.get(provider_name));
+
+    let base_url = provider_tbl
+        .and_then(|p| p.get("base_url"))
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("openai_base_url").and_then(|v| v.as_str()))?
+        .trim()
+        .to_string();
+
+    let api_key = provider_tbl
+        .and_then(|p| p.get("experimental_bearer_token"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+        .unwrap_or_default();
+
+    Some(ResolvedEndpoint {
+        base_url,
+        model: model.clone(),
+        api_key,
+        source_label: format!("inherit:codex ({provider_name}/{model})"),
+    })
+}
+
+pub fn format_short_path(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir() {
+        if let Ok(rel) = path.strip_prefix(&home) {
+            return format!("~/{}", rel.display());
+        }
+    }
+    path.display().to_string()
+}
