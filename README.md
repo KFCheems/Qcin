@@ -1,36 +1,119 @@
+<div align="center">
+
+<img src="docs/icon-512.png" width="112" height="112" alt="Qcin Icon" />
+
 # Qcin
 
-**Qcin**（快速输入 / Quick Capture Input）是一个极轻量化、单二进制、无特定 Agent 绑定的双栏终端 TUI，把「建目录 → `cd` → 启动 Coding Agent CLI」的启动摩擦降为零。
+**打开即输入，秒启你的 Coding Agent。**
 
-打开 `qcin`，默认直接落焦新建任务输入框；输入第一句话回车，后台自动调用模型同时生成**语义会话标题**与**不冲突的英文目录名**，在 `~/QcinSpace/` 下建好目录并拉起你偏好的 CLI Harness（`pi`、`codex`、`claude`、`opencode` 等）。
+极轻量化（~3.1 MB）、纯 Rust 零 `tokio`、无特定 Agent 绑定的跨平台双栏终端 TUI。<br/>
+免去建目录与选路径的摩擦——敲下第一句话，AI 自动生成语义标题与防冲突目录并拉起你偏好的 CLI。
 
-## 核心特性
+<p>
+  <a href="https://kfcheems.github.io/qcin/"><strong>🌐 官网与发布下载页</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.2.0"><strong>📦 v0.2.0 Release</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#-快捷键与鼠标交互"><strong>⌨️ 快捷键</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#-配置说明"><strong>⚙️ 配置</strong></a>
+  &nbsp;·&nbsp;
+  <a href="README.en.md"><strong>English</strong></a>
+</p>
 
-- **零依赖单二进制**：纯 Rust + 标准库多线程（零 `tokio` 运行时），Release 产物约 **3.1 MB**，毫秒级启动，本地与 SSH 通吃。
-- **跨三端原生支持**：Linux、Windows（ConPTY + `.cmd` shim 适配）、macOS 原生运行，附 GitHub Actions 三端自动构建。
-- **免选目录 + AI 自动取名**：首句触发旁路命名，一次返回左栏可读会话标题（支持中文宽字符对齐）与防冲突 `kebab-case` 目录名，超时自动降级本地命名。
-- **模型自动复用 + 独立覆盖**：默认 `inherit` 模式自动复用当前 Harness 默认模型与端点（自动读取 Pi / Codex 本地配置），也可通过内置设置浮层（`Alt+,` 或点击 `[⚙ 设置]`）切到 `custom` 指定独立轻量模型。
-- **完整鼠标与键盘双轨交互**：
-  - 左栏支持点击切换、实时搜索（`Alt+/`）、置顶（`★`）、**右键菜单**（置顶 / 重命名 / OSC 52 复制路径 / 系统打开目录 / 重启会话 / 删除对话及全部内容）与鼠标可点击的确认弹窗。
-  - 右侧草稿态支持多行编辑、粘贴、点击切换 Harness 与点击发送；会话态支持 **SGR 鼠标事件透传**（Pi/Codex 内部复制按钮与滚轮原生可用）、主屏幕 `vt100` 回滚缓冲以及 DEC 2026 Synchronized Output 防闪烁帧合并。
-- **零项目污染**：会话元数据集中存在 `~/.local/state/qcin/sessions.json`，不往项目目录写入任何隐藏文件；删除会话时连带清理目录文件与 Pi 对应会话历史。
+<p>
+  <code>Rust 2021</code> &nbsp;·&nbsp;
+  <code>~3.1 MB Single Binary</code> &nbsp;·&nbsp;
+  <code>Zero tokio</code> &nbsp;·&nbsp;
+  <code>Linux / Windows / macOS</code> &nbsp;·&nbsp;
+  <code>MIT License</code>
+</p>
 
-## 下载与安装
+<br/>
 
-### 方式一：直接下载预编译二进制（推荐）
+<img src="docs/preview.svg" width="100%" alt="Qcin Dual-Pane TUI Preview" />
 
-前往 **[GitHub Releases](https://github.com/KFCheems/qcin/releases/latest)** 下载对应平台的单二进制包（含 `SHA256SUMS.txt`）：
+</div>
 
-- **Linux x86_64**：`qcin-linux-x86_64.tar.gz`
-- **Windows x86_64**：`qcin-windows-x86_64.zip`
-- **macOS Apple Silicon (arm64)**：`qcin-macos-arm64.tar.gz`
+## ✨ 为什么用 Qcin？
+
+日常高频使用 Coding Agent CLI 时，最打断心流的往往不是写代码本身，而是每次开新任务前都要 `mkdir`、`cd`、想目录名、切终端窗口。Qcin 把这个过程压缩为一次回车：
+
+| 痛点 | 传统 CLI 工作流 | Qcin 工作流 |
+| --- | --- | --- |
+| **开启新任务** | `mkdir` → 绞尽脑汁起目录名 → `cd` → 启动 CLI | 运行 `qcin`，**打开即落焦输入框**，回车秒启 |
+| **多任务切换** | 满屏 tmux / 终端标签页，分不清哪个在跑、哪个在等确认 | 左栏统一呈现**中文语义标题 + 三态状态点**（`●`/`◐`/`○`/`·`） |
+| **工具绑定** | 换个 Agent 就要换一套桌面壳或插件 | **Harness 无关**，声明式通吃 `pi` / `codex` / `claude` / `opencode` |
+| **资源与远程** | Electron 动辄数百 MB 内存，SSH 服务器上无法使用 | **3.1 MB 纯 Rust 单二进制**，零 `tokio`，本地与 SSH 手感完全一致 |
+| **目录清理** | 临时目录散落各处，删目录还得手动清 Agent 历史 | 集中归档于 `~/QcinSpace`，**右键一键删除目录 + 联动清理 Pi 历史** |
+
+---
+
+## 🚀 核心特性
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>⚡ 免选目录 + AI 双重命名</strong><br/>
+      草稿态直接输入首句回车，旁路线程自动调用模型同时返回<strong>左栏可读语义标题</strong>（宽字符对齐）与<strong>防冲突 <code>kebab-case</code> 目录名</strong>，超时自动本地降级，绝不阻塞启动。
+    </td>
+    <td width="50%" valign="top">
+      <strong>⌘ Harness 无关，声明式通吃</strong><br/>
+      内置 <code>pi</code>（支持 <code>pi-pure</code>）、<code>codex</code>、<code>claude</code>、<code>opencode</code> 模板；草稿态一键切换，自动匹配各自的续聊参数与模型配置。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>🦀 3.1 MB 纯 Rust 单二进制</strong><br/>
+      标准库多线程架构、零 <code>tokio</code>、零外部运行时，毫秒级冷启动。原生支持 Linux、Windows（ConPTY + <code>.cmd</code> shim）与 macOS。
+    </td>
+    <td width="50%" valign="top">
+      <strong>▣ 原生 PTY 透传 + 防闪烁渲染</strong><br/>
+      右侧完整保留原版 CLI 的主题、流式输出与全部 <code>Ctrl+*</code> 快捷键；内置 <strong>DEC 2026</strong> 同步帧合并与 <strong>SGR 1006</strong> 鼠标透传（滚轮/复制按钮原生可用）。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>● 三态感知 + 完整鼠标/右键菜单</strong><br/>
+      左栏实时区分运行中（<code>●</code>）、等待确认（<code>◐</code>）、空闲（<code>○</code>）与休眠（<code>·</code>）；支持 <code>Alt+/</code> 实时搜索、置顶（<code>★</code>）、右键悬停菜单与可点击确认弹窗。
+    </td>
+    <td width="50%" valign="top">
+      <strong>✦ 零项目目录污染</strong><br/>
+      所有会话元数据集中保存在 <code>~/.local/state/qcin/sessions.json</code>，绝不往工作目录写入隐藏文件；删除对话时干净回收目录与历史记录。
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📦 安装与快速上手
+
+> **推荐**：直接访问 **[Qcin 发布与下载页](https://kfcheems.github.io/qcin/)**，页面会自动识别你的操作系统并高亮对应架构的安装包与一键复制命令。
+
+### 方式一：下载预编译单二进制（推荐）
+
+前往 **[v0.2.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.2.0)** 获取对应平台压缩包（均附带 `SHA256SUMS.txt` 校验）：
+
+| 平台 | 架构 | 发布包 |
+| --- | --- | --- |
+| **Linux** | `x86_64` | `qcin-linux-x86_64.tar.gz` |
+| **Windows** | `x86_64` | `qcin-windows-x86_64.zip` |
+| **macOS** | `Apple Silicon (arm64)` | `qcin-macos-arm64.tar.gz` |
 
 Linux / macOS 解压即用：
 
 ```bash
 tar -xzf qcin-*.tar.gz
-chmod +x qcin
-mv qcin ~/.local/bin/qcin
+chmod +x qcin && mkdir -p ~/.local/bin && mv qcin ~/.local/bin/qcin
+```
+
+或通过 GitHub CLI 一键拉取：
+
+```bash
+gh release download -R KFCheems/qcin -p "qcin-linux-x86_64.tar.gz"
+tar -xzf qcin-linux-x86_64.tar.gz && chmod +x qcin && mv qcin ~/.local/bin/qcin
 ```
 
 ### 方式二：从源码编译
@@ -42,29 +125,116 @@ cargo build --release
 cp target/release/qcin ~/.local/bin/qcin
 ```
 
-快速自检当前配置与自动解析的命名端点：
+### 快速自检与启动
 
 ```bash
+# 检查当前配置、已检测到的 Harness 以及自动解析的旁路命名端点
 qcin --check
+
+# 启动 Qcin（打开即落焦草稿输入框）
+qcin
 ```
 
-## 快捷键与鼠标
+---
 
-所有 `Ctrl+*`、`Esc`、`Tab` 无损透传给右侧 CLI，Qcin 仅使用 `Alt` 组合键与鼠标：
+## ⌨️ 快捷键与鼠标交互
 
-| 操作 | 功能 |
+所有 `Ctrl+*`、`Esc`、`Tab` 均**无损透传**给右侧 Coding Agent CLI，Qcin 仅使用 `Alt` 组合键与鼠标操作，零键位冲突：
+
+| 操作 | 作用 |
 | --- | --- |
-| `Enter` / 点击 `[发送启动]` | 草稿态自动命名建目录并拉起当前 Harness |
+| `Enter` / 点击 `[发送启动]` | 草稿态触发 AI 双重命名、建目录并拉起当前 Harness |
 | `Shift+Enter` / `Alt+Enter` | 草稿态多行换行（支持 `↑/↓/←/→/Home/End` 与粘贴） |
-| `Alt+N` / 点击 `+ New Session` | 新建草稿会话（旧会话在后台 PTY 继续运行） |
-| `Alt+M` / 点击 `Harness ▾` | 草稿态切换 Harness（`pi` / `codex` / `claude` / `opencode`） |
-| `Alt+J` / `Alt+K` 或点击左栏 | 切换/恢复会话（自动滚屏保持当前项可见） |
-| `Alt+/` 或左栏 `/` | 实时搜索过滤会话（标题 / 目录名 / Harness） |
-| `右键会话`（左栏） | 弹出菜单（支持悬停高亮与点击）：置顶 / 重命名 / 复制路径 / 打开目录 / 重启 / 删除 |
-| `Alt+B` / 点击顶栏 `◀/▶` | 折叠/展开左侧会话栏 |
+| `Alt+N` / 点击 `+ New Session` | 新建草稿会话（旧会话在后台 PTY 继续运行，随时可切回） |
+| `Alt+M` / 点击 `[Harness ▾]` | 草稿态切换 Harness（`pi` / `codex` / `claude` / `opencode`） |
+| `Alt+J` / `Alt+K` 或点击左栏 | 切换 / 恢复会话（自动滚屏保持当前项可见） |
+| `Alt+/` 或左栏 `/` | 实时搜索过滤会话（匹配标题、目录名与 Harness） |
+| **右键会话**（左栏） | 弹出菜单（支持悬停高亮与点击）：置顶 / 重命名 / OSC 52 复制路径 / 打开目录 / 重启 / 删除 |
+| `Alt+B` / 点击顶栏 `◀/▶` | 折叠 / 展开左侧会话栏 |
 | `Alt+,` / 点击 `[⚙ 设置]` | 打开内置设置浮层（全字段鼠标可点、支持粘贴） |
 | `Alt+Q` | 退出 Qcin |
 
-## License
+---
 
-MIT
+## ⚙️ 配置说明
+
+配置文件位于 `~/.config/qcin/config.toml`（首次运行自动生成，也可在软件内按 `Alt+,` 或点击 `[⚙ 设置]` 直接可视化编辑）。
+
+- **命名模式 (`[naming]`)**：默认 `mode = "inherit"`，自动复用当前 Harness 的本地模型与端点；如需指定独立超快小模型，切换为 `mode = "custom"` 并填写 `custom_base_url` / `custom_model` / `custom_api_key_env` 即可。
+
+<details>
+<summary><strong>点击展开完整 <code>config.toml</code> 示例</strong></summary>
+
+```toml
+workspace_dir = "~/QcinSpace"
+default_harness = "pi"
+
+[naming]
+mode = "inherit"          # "inherit"（复用当前 Harness 模型）或 "custom"
+timeout_ms = 8000
+custom_base_url = ""
+custom_model = ""
+custom_api_key = ""
+custom_api_key_env = ""
+
+[harnesses.pi]
+cmd = "pi"                # 也可设为 "pi-pure" 以跳过多余插件/技能
+extra_args = []
+resume_args = ["-c"]
+prompt_mode = "arg"
+config_source = "pi"
+
+[harnesses.codex]
+cmd = "codex"
+extra_args = []
+resume_args = ["resume", "--last"]
+prompt_mode = "arg"
+config_source = "codex"
+
+[harnesses.claude]
+cmd = "claude"
+extra_args = []
+resume_args = ["-c"]
+prompt_mode = "arg"
+config_source = "claude"
+
+[harnesses.opencode]
+cmd = "opencode"
+extra_args = []
+resume_args = []
+prompt_mode = "paste"
+config_source = "pi"
+```
+
+</details>
+
+---
+
+## 🏗️ 架构一览
+
+纯标准库线程 + 极简 6 模块结构，无异步运行时开销，编译产物经 `LTO + strip` 极致裁剪：
+
+```mermaid
+flowchart LR
+  Input["input.rs · 键盘 / SGR 鼠标"] --> Main["main.rs · 事件循环 & 状态机"]
+  Config["config.rs · TOML & 端点解析"] --> Naming["naming.rs · 旁路 AI 命名 (ureq)"]
+  Main --> Naming
+  Naming -->|"slug + title"| Session["session.rs · portable-pty + vt100"]
+  Main --> Session
+  Session -->|"三态感知 + 终端缓冲"| UI["ui.rs · ratatui + DEC 2026 防闪烁"]
+```
+
+| 模块 | 职责 |
+| --- | --- |
+| `src/main.rs` | 主事件循环、窗口布局、右键菜单 / 设置浮层 / 删除确认弹窗状态机 |
+| `src/ui.rs` | `ratatui` 双栏渲染、中文宽字符截断对齐、DEC 2026 同步帧输出 |
+| `src/session.rs` | 跨平台 PTY（Linux/macOS PTY + Windows ConPTY）、`vt100` 缓冲、三态检测与持久化 |
+| `src/naming.rs` | 非阻塞旁路 AI 命名（`ureq` 同步 HTTP），同时产出语义标题与防冲突目录名 |
+| `src/input.rs` | 多行草稿编辑器（CJK 宽字符光标移动、粘贴）与键鼠事件分发 |
+| `src/config.rs` | `config.toml` 读写、Harness 声明式定义与 Pi/Codex 本地配置自动继承 |
+
+---
+
+## 📄 License
+
+MIT © KFCheems

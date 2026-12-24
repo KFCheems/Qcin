@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 540" width="1040" height="540">
+  <defs>
+    <linearGradient id="frameBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d111c"/>
+      <stop offset="100%" stop-color="#090c14"/>
+    </linearGradient>
+    <linearGradient id="topBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#141928"/>
+      <stop offset="100%" stop-color="#111624"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38d9ff"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="menuShadow" x="-15%" y="-15%" width="135%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.72"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Terminal Window -->
+  <rect x="20" y="16" width="1000" height="504" rx="16" fill="url(#frameBg)" stroke="#232b42" stroke-width="1.5" filter="url(#shadow)"/>
+
+  <!-- Window Title Bar -->
+  <path d="M 36 16 H 1004 A 16 16 0 0 1 1020 32 V 56 H 20 V 32 A 16 16 0 0 1 36 16 Z" fill="url(#topBar)"/>
+  <line x1="20" y1="56" x2="1020" y2="56" stroke="#1e263b" stroke-width="1"/>
+
+  <!-- Traffic Lights -->
+  <circle cx="44" cy="36" r="6" fill="#ff5f57"/>
+  <circle cx="64" cy="36" r="6" fill="#febc2e"/>
+  <circle cx="84" cy="36" r="6" fill="#28c840"/>
+
+  <!-- Window Title & Right Controls -->
+  <text x="110" y="40" fill="#38d9ff" font-family="JetBrains Mono, Fira Code, ui-monospace, Menlo, Consolas, monospace" font-size="13" font-weight="700">⚡ Qcin</text>
+  <text x="168" y="40" fill="#64708f" font-family="JetBrains Mono, Fira Code, ui-monospace, Menlo, Consolas, monospace" font-size="12">v0.2.0 · ~/QcinSpace · 3.1 MB Pure Rust</text>
+
+  <rect x="854" y="25" width="32" height="22" rx="6" fill="#1a2135" stroke="#293350" stroke-width="1"/>
+  <text x="870" y="40" text-anchor="middle" fill="#94a0be" font-family="ui-monospace, monospace" font-size="11">◀</text>
+  <rect x="894" y="25" width="66" height="22" rx="6" fill="#1a2135" stroke="#293350" stroke-width="1"/>
+  <text x="927" y="40" text-anchor="middle" fill="#cbd5f5" font-family="system-ui, -apple-system, PingFang SC, sans-serif" font-size="11">⚙ 设置</text>
+  <rect x="968" y="25" width="38" height="22" rx="6" fill="#1a2135" stroke="#293350" stroke-width="1"/>
+  <text x="987" y="40" text-anchor="middle" fill="#4af2a1" font-family="ui-monospace, monospace" font-size="11">pi</text>
+
+  <!-- Left Sidebar Panel -->
+  <rect x="20" y="56" width="276" height="432" fill="#0b0e17"/>
+  <line x1="296" y1="56" x2="296" y2="488" stroke="#1e263b" stroke-width="1"/>
+
+  <!-- + New Session Button -->
+  <rect x="34" y="70" width="248" height="32" rx="8" fill="rgba(56,217,255,0.12)" stroke="#38d9ff" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="158" y="90" text-anchor="middle" fill="#67e8f9" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600">+ New Session  (Alt+N)</text>
+
+  <!-- Search Input -->
+  <rect x="34" y="112" width="248" height="28" rx="7" fill="#111625" stroke="#222b42" stroke-width="1"/>
+  <text x="46" y="130" fill="#64708f" font-family="JetBrains Mono, ui-monospace, sans-serif" font-size="11.5">/ 搜索标题、目录或 Harness...</text>
+
+  <!-- Session Items -->
+  <!-- Item 1 (Active + Pinned) -->
+  <rect x="30" y="152" width="256" height="52" rx="8" fill="#161d31" stroke="#38d9ff" stroke-opacity="0.55" stroke-width="1"/>
+  <circle cx="45" cy="171" r="4.5" fill="#4af2a1"/>
+  <text x="57" y="175" fill="#facc15" font-family="system-ui, sans-serif" font-size="12">★</text>
+  <text x="72" y="175" fill="#f1f5ff" font-family="system-ui, PingFang SC, Noto Sans SC, sans-serif" font-size="12.5" font-weight="600">排查网关超时与重试逻辑</text>
+  <text x="57" y="194" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5">pi-pure · gateway-timeout-fix</text>
+
+  <!-- Item 2 (Waiting Approval) -->
+  <rect x="30" y="212" width="256" height="50" rx="8" fill="#101423"/>
+  <circle cx="45" cy="231" r="4.5" fill="#ffc840"/>
+  <text x="57" y="235" fill="#dbe3f8" font-family="system-ui, PingFang SC, Noto Sans SC, sans-serif" font-size="12.5">重构 Rust PTY 防闪烁渲染</text>
+  <text x="57" y="253" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5">codex · pty-dec2026-sync</text>
+
+  <!-- Item 3 (Idle) -->
+  <rect x="30" y="270" width="256" height="50" rx="8" fill="transparent"/>
+  <circle cx="45" cy="289" r="4.5" fill="none" stroke="#94a0be" stroke-width="1.5"/>
+  <text x="57" y="293" fill="#b4bfd9" font-family="system-ui, PingFang SC, Noto Sans SC, sans-serif" font-size="12.5">生成发布页与快Q闪电图标</text>
+  <text x="57" y="311" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5">claude · release-landing-page</text>
+
+  <!-- Item 4 (Dormant) -->
+  <rect x="30" y="328" width="256" height="50" rx="8" fill="transparent"/>
+  <circle cx="45" cy="347" r="2.5" fill="#4b5575"/>
+  <text x="57" y="351" fill="#828ead" font-family="system-ui, PingFang SC, Noto Sans SC, sans-serif" font-size="12.5">编写数据库迁移校验脚本</text>
+  <text x="57" y="369" fill="#525d7a" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5">opencode · db-migration-check</text>
+
+  <!-- Right-Click Context Menu Overlay -->
+  <rect x="136" y="248" width="146" height="176" rx="9" fill="#141a2b" stroke="#303d5e" stroke-width="1" filter="url(#menuShadow)"/>
+  <text x="150" y="271" fill="#cbd5f5" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5">★  置顶 / 取消置顶</text>
+  <text x="150" y="297" fill="#cbd5f5" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5">✎  重命名标题</text>
+  <rect x="142" y="306" width="134" height="24" rx="5" fill="rgba(56,217,255,0.16)"/>
+  <text x="150" y="322" fill="#67e8f9" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5" font-weight="600">⎘  复制目录路径</text>
+  <text x="150" y="348" fill="#cbd5f5" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5">↗  打开所在目录</text>
+  <text x="150" y="374" fill="#cbd5f5" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5">↻  重启会话</text>
+  <line x1="146" y1="386" x2="272" y2="386" stroke="#252f4a" stroke-width="1"/>
+  <text x="150" y="408" fill="#f87171" font-family="system-ui, PingFang SC, sans-serif" font-size="11.5">✕  删除对话与内容</text>
+
+  <!-- Right Pane: Live PTY Terminal Content -->
+  <rect x="296" y="56" width="724" height="432" fill="#0d111c"/>
+
+  <!-- Right Pane Sub-header -->
+  <rect x="296" y="56" width="724" height="32" fill="#0f1422"/>
+  <line x1="296" y1="88" x2="1020" y2="88" stroke="#1e263b" stroke-width="1"/>
+  <text x="316" y="76" fill="#eef2ff" font-family="system-ui, PingFang SC, sans-serif" font-size="12" font-weight="600">排查网关超时与重试逻辑</text>
+  <text x="470" y="76" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">~/QcinSpace/gateway-timeout-fix</text>
+  <rect x="916" y="63" width="88" height="18" rx="9" fill="rgba(74,242,161,0.14)"/>
+  <text x="960" y="76" text-anchor="middle" fill="#4af2a1" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5">● running</text>
+
+  <!-- Simulated Agent Terminal Output -->
+  <text x="318" y="118" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12">❯ 帮我排查网关 504 超时原因，补一个带指数退避的纯 Rust 重试封装</text>
+
+  <rect x="316" y="136" width="682" height="62" rx="8" fill="#131929" stroke="#212a42" stroke-width="1"/>
+  <text x="332" y="158" fill="#38d9ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">⚡ Qcin Sidecar Naming (inherit · 1.8s)</text>
+  <text x="332" y="180" fill="#94a0be" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">title: "排查网关超时与重试逻辑"   dir: ~/QcinSpace/gateway-timeout-fix</text>
+
+  <text x="318" y="226" fill="#b682ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12" font-weight="600">◆ pi-pure</text>
+  <text x="394" y="226" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">· deepseek-v4.x · 1.2k ctx · SGR 1006 PTY passthrough</text>
+
+  <text x="318" y="256" fill="#dbe3f8" font-family="system-ui, PingFang SC, sans-serif" font-size="12.5">已定位到上游连接池在空闲 60s 后未开启 TCP Keepalive 导致半开连接超时。</text>
+  <text x="318" y="280" fill="#dbe3f8" font-family="system-ui, PingFang SC, sans-serif" font-size="12.5">正在生成零 tokio 依赖的同步指数退避重试器与单测：</text>
+
+  <!-- Code Block inside PTY -->
+  <rect x="318" y="298" width="680" height="114" rx="8" fill="#090c14" stroke="#1e2740" stroke-width="1"/>
+  <text x="334" y="322" fill="#b682ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">pub fn</text>
+  <text x="382" y="322" fill="#38d9ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">with_backoff</text>
+  <text x="468" y="322" fill="#cbd5f5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">&lt;T, E, F: FnMut() -&gt; Result&lt;T, E&gt;&gt;(max: usize, mut f: F) -&gt; Result&lt;T, E&gt; {</text>
+  <text x="350" y="346" fill="#cbd5f5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">for attempt in 0..max {</text>
+  <text x="366" y="368" fill="#4af2a1" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">if let Ok(v) = f() { return Ok(v); }</text>
+  <text x="366" y="390" fill="#facc15" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">std::thread::sleep(Duration::from_millis(120 &lt;&lt; attempt.min(5)));</text>
+  <text x="350" y="406" fill="#cbd5f5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">}</text>
+
+  <!-- PTY Input Prompt -->
+  <rect x="318" y="428" width="680" height="44" rx="8" fill="#121828" stroke="#283454" stroke-width="1"/>
+  <text x="334" y="454" fill="#4af2a1" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5">❯</text>
+  <text x="352" y="454" fill="#94a0be" font-family="system-ui, PingFang SC, sans-serif" font-size="12">继续对话，或按 Alt+N 秒开下一个新任务...</text>
+  <rect x="614" y="442" width="7" height="16" rx="1" fill="#38d9ff"/>
+
+  <!-- Bottom Status Bar -->
+  <path d="M 20 488 H 1020 V 504 A 16 16 0 0 1 1004 520 H 36 A 16 16 0 0 1 20 504 Z" fill="#101524"/>
+  <line x1="20" y1="488" x2="1020" y2="488" stroke="#1e263b" stroke-width="1"/>
+  <text x="38" y="508" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">Alt+N 新建  ·  Alt+M 切换 Harness  ·  Alt+/ 搜索  ·  Alt+B 折叠侧栏  ·  Alt+, 设置  ·  Ctrl+* 原生透传</text>
+  <text x="998" y="508" text-anchor="end" fill="#38d9ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">DEC 2026 Sync ✓</text>
+</svg>
