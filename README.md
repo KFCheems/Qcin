@@ -15,7 +15,25 @@
   - 右侧草稿态支持多行编辑、粘贴、点击切换 Harness 与点击发送；会话态支持 **SGR 鼠标事件透传**（Pi/Codex 内部复制按钮与滚轮原生可用）、主屏幕 `vt100` 回滚缓冲以及 DEC 2026 Synchronized Output 防闪烁帧合并。
 - **零项目污染**：会话元数据集中存在 `~/.local/state/qcin/sessions.json`，不往项目目录写入任何隐藏文件；删除会话时连带清理目录文件与 Pi 对应会话历史。
 
-## 安装与构建
+## 下载与安装
+
+### 方式一：直接下载预编译二进制（推荐）
+
+前往 **[GitHub Releases](https://github.com/KFCheems/qcin/releases/latest)** 下载对应平台的单二进制包（含 `SHA256SUMS.txt`）：
+
+- **Linux x86_64**：`qcin-linux-x86_64.tar.gz`
+- **Windows x86_64**：`qcin-windows-x86_64.zip`
+- **macOS Apple Silicon (arm64)**：`qcin-macos-arm64.tar.gz`
+
+Linux / macOS 解压即用：
+
+```bash
+tar -xzf qcin-*.tar.gz
+chmod +x qcin
+mv qcin ~/.local/bin/qcin
+```
+
+### 方式二：从源码编译
 
 ```bash
 git clone https://github.com/KFCheems/qcin.git
