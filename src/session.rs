@@ -57,11 +57,16 @@ pub struct SessionRuntime {
     child: Box<dyn Child + Send + Sync>,
     pub alive: Arc<AtomicBool>,
     pub last_output_ms: Arc<AtomicU64>,
+    pub dirty_gen: Arc<AtomicU64>,
     pub cols: u16,
     pub rows: u16,
 }
 
 impl SessionRuntime {
+    pub fn dirty_generation(&self) -> u64 {
+        self.dirty_gen.load(Ordering::Acquire)
+    }
+
     pub fn write_bytes(&self, bytes: &[u8]) {
         if let Ok(mut w) = self.writer.lock() {
             let _ = w.write_all(bytes);
@@ -86,6 +91,7 @@ impl SessionRuntime {
         if let Ok(mut p) = self.parser.lock() {
             p.set_size(rows, cols);
         }
+        self.dirty_gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn poll_status(&mut self) -> SessionStatus {
@@ -341,10 +347,12 @@ pub fn spawn_harness_pty(
     let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 2000)));
     let alive = Arc::new(AtomicBool::new(true));
     let last_output_ms = Arc::new(AtomicU64::new(now_millis()));
+    let dirty_gen = Arc::new(AtomicU64::new(1));
 
     let parser_bg = Arc::clone(&parser);
     let alive_bg = Arc::clone(&alive);
     let last_out_bg = Arc::clone(&last_output_ms);
+    let dirty_gen_bg = Arc::clone(&dirty_gen);
 
     // Background reader thread with Synchronized Output (DEC 2026) anti-flicker coalescing
     thread::spawn(move || {
@@ -352,7 +360,7 @@ pub fn spawn_harness_pty(
         const SYNC_END: &[u8] = b"\x1b[?2026l";
         const MAX_SYNC_BUF: usize = 256 * 1024;
 
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; 32768];
         let mut sync_buf: Vec<u8> = Vec::new();
         let mut in_sync = false;
 
@@ -370,6 +378,7 @@ pub fn spawn_harness_pty(
                                 if let Ok(mut p) = parser_bg.lock() {
                                     p.process(before);
                                 }
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
                             }
                             sync_buf.clear();
                             sync_buf.extend_from_slice(&chunk[pos..]);
@@ -379,12 +388,16 @@ pub fn spawn_harness_pty(
                                 if let Ok(mut p) = parser_bg.lock() {
                                     p.process(&sync_buf);
                                 }
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
                                 sync_buf.clear();
                             } else {
                                 in_sync = true;
                             }
-                        } else if let Ok(mut p) = parser_bg.lock() {
-                            p.process(chunk);
+                        } else {
+                            if let Ok(mut p) = parser_bg.lock() {
+                                p.process(chunk);
+                            }
+                            dirty_gen_bg.fetch_add(1, Ordering::Release);
                         }
                     } else {
                         sync_buf.extend_from_slice(chunk);
@@ -394,6 +407,7 @@ pub fn spawn_harness_pty(
                             if let Ok(mut p) = parser_bg.lock() {
                                 p.process(&sync_buf);
                             }
+                            dirty_gen_bg.fetch_add(1, Ordering::Release);
                             sync_buf.clear();
                             in_sync = false;
                         }
@@ -408,6 +422,7 @@ pub fn spawn_harness_pty(
             }
         }
         alive_bg.store(false, Ordering::Relaxed);
+        dirty_gen_bg.fetch_add(1, Ordering::Release);
     });
 
     if !is_resume {
@@ -435,6 +450,7 @@ pub fn spawn_harness_pty(
         child,
         alive,
         last_output_ms,
+        dirty_gen,
         cols,
         rows,
     })

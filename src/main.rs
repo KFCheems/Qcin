@@ -36,6 +36,26 @@ use ui::{
     CONTEXT_MENU_COUNT,
 };
 
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let mut stdout = io::stdout();
+    let _ = execute!(
+        stdout,
+        crossterm::cursor::Show,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        prev(info);
+    }));
+}
+
 struct TerminalGuard;
 
 impl TerminalGuard {
@@ -54,14 +74,81 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let mut stdout = io::stdout();
-        let _ = execute!(
-            stdout,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        );
+        restore_terminal();
+    }
+}
+
+/// Tracks frame-level dirty state so Qcin skips redundant redraws when idle
+/// while maintaining 60 FPS responsiveness during active PTY streaming.
+struct RenderScheduler {
+    dirty: bool,
+    last_pty_gen: u64,
+    last_frame: Rect,
+    last_toast_visible: bool,
+    last_minute_bucket: u64,
+    last_naming_tick: Option<Instant>,
+}
+
+impl RenderScheduler {
+    fn new(now_secs: u64) -> Self {
+        Self {
+            dirty: true,
+            last_pty_gen: 0,
+            last_frame: Rect::default(),
+            last_toast_visible: false,
+            last_minute_bucket: now_secs / 60,
+            last_naming_tick: None,
+        }
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn should_draw(
+        &mut self,
+        frame: Rect,
+        active_pty_gen: u64,
+        toast_visible: bool,
+        now_secs: u64,
+        active_naming: bool,
+        now: Instant,
+    ) -> bool {
+        let minute_bucket = now_secs / 60;
+        let naming_tick_due = active_naming
+            && self
+                .last_naming_tick
+                .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(100))
+                .unwrap_or(true);
+
+        let need = self.dirty
+            || frame != self.last_frame
+            || active_pty_gen != self.last_pty_gen
+            || toast_visible != self.last_toast_visible
+            || minute_bucket != self.last_minute_bucket
+            || naming_tick_due;
+
+        if need {
+            self.dirty = false;
+            self.last_frame = frame;
+            self.last_pty_gen = active_pty_gen;
+            self.last_toast_visible = toast_visible;
+            self.last_minute_bucket = minute_bucket;
+            self.last_naming_tick = if active_naming { Some(now) } else { None };
+        }
+        need
+    }
+
+    fn poll_timeout(any_working: bool, any_pending_rename: bool, toast_visible: bool) -> Duration {
+        if any_working {
+            Duration::from_millis(16)
+        } else if any_pending_rename {
+            Duration::from_millis(50)
+        } else if toast_visible {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(120)
+        }
     }
 }
 
@@ -314,17 +401,19 @@ impl App {
         }
     }
 
-    fn poll_pending_renames(&mut self) {
+    fn poll_pending_renames(&mut self) -> bool {
         if self.pending_renames.is_empty() {
-            return;
+            return false;
         }
         let mut dirty = false;
+        let mut changed = false;
         let mut toast_msg: Option<String> = None;
         let mut i = 0;
         while i < self.pending_renames.len() {
             match self.pending_renames[i].rx.try_recv() {
                 Ok(Some(res)) => {
                     let pending = self.pending_renames.remove(i);
+                    changed = true;
                     if apply_async_title_update(
                         &mut self.sessions,
                         &pending.slug,
@@ -340,6 +429,7 @@ impl App {
                 }
                 Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending_renames.remove(i);
+                    changed = true;
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     i += 1;
@@ -352,6 +442,7 @@ impl App {
         if let Some(msg) = toast_msg {
             self.set_toast(msg);
         }
+        changed
     }
 
     fn ensure_visible_in_sidebar(&mut self, real_idx: usize) {
@@ -1678,6 +1769,7 @@ fn main() -> io::Result<()> {
         i += 1;
     }
 
+    install_panic_hook();
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -1691,17 +1783,28 @@ fn main() -> io::Result<()> {
         app.trigger_draft_launch();
     }
 
+    let mut scheduler = RenderScheduler::new(now_secs());
+
     while !app.should_quit {
-        app.poll_pending_renames();
+        if app.poll_pending_renames() {
+            scheduler.mark_dirty();
+        }
 
         let active_idx = match app.active_view {
             ActiveView::Session(idx) => Some(idx),
             ActiveView::Draft => None,
         };
         let mut notify_toast: Option<String> = None;
+        let mut any_working = false;
         for (idx, item) in app.sessions.iter_mut().enumerate() {
             let prev = item.cached_status;
             let next = item.status();
+            if prev != next {
+                scheduler.mark_dirty();
+            }
+            if next == SessionStatus::Working {
+                any_working = true;
+            }
             if active_idx != Some(idx)
                 && prev == SessionStatus::Working
                 && matches!(
@@ -1723,6 +1826,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(msg) = notify_toast {
             app.set_toast(msg);
+            scheduler.mark_dirty();
         }
 
         let size = terminal.size()?;
@@ -1737,11 +1841,17 @@ fn main() -> io::Result<()> {
         if new_areas.pty_area != app.last_areas.pty_area {
             app.last_areas = new_areas;
             app.resize_active_pty();
+            scheduler.mark_dirty();
         } else {
             app.last_areas = new_areas;
         }
 
-        let visible_indices = app.visible_session_indices();
+        let active_pty_gen = active_idx
+            .and_then(|idx| app.sessions.get(idx))
+            .and_then(|item| item.runtime.as_ref())
+            .map(|rt| rt.dirty_generation())
+            .unwrap_or(0);
+
         let naming_ms = app.active_session_index().and_then(|idx| {
             let slug = &app.sessions.get(idx)?.meta.name;
             app.pending_renames
@@ -1751,34 +1861,55 @@ fn main() -> io::Result<()> {
         });
         let toast = app.current_toast().map(|s| s.to_string());
 
-        terminal.draw(|frame| {
-            let rs = RenderState {
-                config: &app.config,
-                sessions: &app.sessions,
-                visible_indices: &visible_indices,
-                search_active: app.search_active,
-                search_query: &app.search_query,
-                active_view: app.active_view,
-                focus: app.focus,
-                sidebar_visible: app.sidebar_visible,
-                sidebar_width: app.sidebar_width,
-                sidebar_scroll: app.sidebar_scroll,
-                draft: &app.draft,
-                draft_harness: &app.draft_harness,
-                naming_in_progress: naming_ms,
-                status_toast: toast.as_deref(),
-                modal: &app.modal,
-            };
-            let _ = draw(frame, &rs);
-        })?;
+        if scheduler.should_draw(
+            total,
+            active_pty_gen,
+            toast.is_some(),
+            now_secs(),
+            naming_ms.is_some(),
+            Instant::now(),
+        ) {
+            let visible_indices = app.visible_session_indices();
+            terminal.draw(|frame| {
+                let rs = RenderState {
+                    config: &app.config,
+                    sessions: &app.sessions,
+                    visible_indices: &visible_indices,
+                    search_active: app.search_active,
+                    search_query: &app.search_query,
+                    active_view: app.active_view,
+                    focus: app.focus,
+                    sidebar_visible: app.sidebar_visible,
+                    sidebar_width: app.sidebar_width,
+                    sidebar_scroll: app.sidebar_scroll,
+                    draft: &app.draft,
+                    draft_harness: &app.draft_harness,
+                    naming_in_progress: naming_ms,
+                    status_toast: toast.as_deref(),
+                    modal: &app.modal,
+                };
+                let _ = draw(frame, &rs);
+            })?;
+        }
 
-        if event::poll(Duration::from_millis(33))? {
-            match event::read()? {
-                Event::Key(k) => app.handle_key(k),
-                Event::Mouse(m) => app.handle_mouse(m),
-                Event::Paste(s) => app.handle_paste(s),
-                Event::Resize(_, _) => {}
-                _ => {}
+        let poll_ms = RenderScheduler::poll_timeout(
+            any_working,
+            !app.pending_renames.is_empty(),
+            toast.is_some(),
+        );
+        if event::poll(poll_ms)? {
+            loop {
+                match event::read()? {
+                    Event::Key(k) => app.handle_key(k),
+                    Event::Mouse(m) => app.handle_mouse(m),
+                    Event::Paste(s) => app.handle_paste(s),
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+                scheduler.mark_dirty();
+                if app.should_quit || !event::poll(Duration::ZERO)? {
+                    break;
+                }
             }
         }
     }
@@ -1951,6 +2082,36 @@ mod tests {
             "旧标题",
             "新标题"
         ));
+    }
+
+    #[test]
+    fn render_scheduler_skips_idle_frames_and_wakes_on_dirty_signals() {
+        let base_t = Instant::now();
+        let frame = Rect::new(0, 0, 120, 40);
+        let mut sched = RenderScheduler::new(1000);
+
+        // Initial frame must draw
+        assert!(sched.should_draw(frame, 1, false, 1000, false, base_t));
+        // Identical idle state must skip redraw
+        assert!(!sched.should_draw(frame, 1, false, 1005, false, base_t));
+        // PTY dirty generation increment triggers redraw
+        assert!(sched.should_draw(frame, 2, false, 1005, false, base_t));
+        assert!(!sched.should_draw(frame, 2, false, 1005, false, base_t));
+        // Toast appearing or disappearing triggers redraw
+        assert!(sched.should_draw(frame, 2, true, 1005, false, base_t));
+        assert!(sched.should_draw(frame, 2, false, 1006, false, base_t));
+        // Resize triggers redraw
+        assert!(sched.should_draw(Rect::new(0, 0, 140, 40), 2, false, 1006, false, base_t));
+        // Minute bucket rollover updates sidebar relative timestamps
+        assert!(sched.should_draw(Rect::new(0, 0, 140, 40), 2, false, 1080, false, base_t));
+    }
+
+    #[test]
+    fn render_scheduler_adapts_poll_timeout_to_activity() {
+        assert_eq!(RenderScheduler::poll_timeout(true, false, false), Duration::from_millis(16));
+        assert_eq!(RenderScheduler::poll_timeout(false, true, false), Duration::from_millis(50));
+        assert_eq!(RenderScheduler::poll_timeout(false, false, true), Duration::from_millis(100));
+        assert_eq!(RenderScheduler::poll_timeout(false, false, false), Duration::from_millis(120));
     }
 }
 
