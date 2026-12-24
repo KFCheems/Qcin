@@ -30,9 +30,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
-    compute_layout, confirm_delete_rects, context_menu_rect, draw, settings_modal_rects,
-    ActiveView, FocusPane, LayoutAreas, ModalState, RenderState, SettingsModal,
-    CONTEXT_MENU_COUNT,
+    compute_layout, confirm_delete_rects, context_menu_rect, draw, help_modal_rects,
+    rename_modal_rects, settings_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState,
+    RenderState, SettingsModal, CONTEXT_MENU_COUNT,
 };
 
 struct TerminalGuard;
@@ -77,8 +77,11 @@ struct App {
     search_active: bool,
     search_query: String,
     active_view: ActiveView,
+    last_active_session: Option<usize>,
     focus: FocusPane,
     sidebar_visible: bool,
+    sidebar_width: u16,
+    dragging_sidebar: bool,
     sidebar_scroll: usize,
     draft: DraftInput,
     draft_harness: String,
@@ -91,19 +94,24 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(harness_override: Option<String>) -> Self {
         let config = QcinConfig::load_or_create();
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
-        let draft_harness = config.default_harness.clone();
+        let draft_harness = harness_override
+            .filter(|h| config.harnesses.contains_key(h))
+            .unwrap_or_else(|| config.default_harness.clone());
         Self {
             config,
             sessions,
             search_active: false,
             search_query: String::new(),
             active_view: ActiveView::Draft,
+            last_active_session: None,
             focus: FocusPane::Main,
             sidebar_visible: true,
+            sidebar_width: 28,
+            dragging_sidebar: false,
             sidebar_scroll: 0,
             draft: DraftInput::default(),
             draft_harness,
@@ -114,6 +122,60 @@ impl App {
             last_frame: Rect::default(),
             should_quit: false,
         }
+    }
+
+    fn attach_external_dir(&mut self, dir: &Path) {
+        let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !abs.is_dir() {
+            self.set_toast(format!("目录不存在: {}", dir.display()));
+            return;
+        }
+        if let Some(existing) = self.sessions.iter().position(|s| s.path == abs) {
+            self.select_session(existing);
+            self.set_toast(format!("已切换到项目: {}", self.sessions[existing].meta.display_title()));
+            return;
+        }
+        let base_name = abs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string();
+        let mut slug = naming::sanitize_slug(&base_name);
+        if slug.is_empty() {
+            slug = format!("ext-{}", now_secs() % 100_000);
+        }
+        let mut unique_slug = slug.clone();
+        let mut n = 2usize;
+        while self.sessions.iter().any(|s| s.meta.name == unique_slug) {
+            unique_slug = format!("{slug}-{n}");
+            n += 1;
+        }
+        let now = now_secs();
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: unique_slug.clone(),
+                title: base_name.clone(),
+                harness: self.draft_harness.clone(),
+                created_at: now,
+                last_active_at: now,
+                pinned: false,
+                custom_path: Some(abs.to_string_lossy().to_string()),
+            },
+            path: abs,
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        };
+        self.sessions.push(item);
+        sort_sessions(&mut self.sessions);
+        let idx = self
+            .sessions
+            .iter()
+            .position(|s| s.meta.name == unique_slug)
+            .unwrap_or(0);
+        save_sessions(&self.sessions);
+        self.select_session(idx);
+        self.set_toast(format!("已挂载外部目录: {base_name}"));
     }
 
     fn visible_session_indices(&self) -> Vec<usize> {
@@ -220,10 +282,12 @@ impl App {
                                 created_at: now,
                                 last_active_at: now,
                                 pinned: false,
+                                custom_path: None,
                             },
                             path: named.path,
                             runtime: Some(rt),
                             cached_status: SessionStatus::Working,
+                            has_unread: false,
                         };
                         self.sessions.push(item);
                         sort_sessions(&mut self.sessions);
@@ -273,10 +337,53 @@ impl App {
         if idx >= self.sessions.len() {
             return;
         }
+        if let ActiveView::Session(prev) = self.active_view {
+            if prev != idx {
+                self.last_active_session = Some(prev);
+            }
+        }
         self.active_view = ActiveView::Session(idx);
+        if let Some(item) = self.sessions.get_mut(idx) {
+            item.has_unread = false;
+        }
         self.ensure_visible_in_sidebar(idx);
         self.ensure_session_running(idx, false);
         self.resize_active_pty();
+    }
+
+    fn jump_to_visible_slot(&mut self, slot: usize) {
+        let vis = self.visible_session_indices();
+        if let Some(&real_idx) = vis.get(slot) {
+            self.select_session(real_idx);
+            self.focus = FocusPane::Main;
+        }
+    }
+
+    fn toggle_mru_session(&mut self) {
+        if let Some(prev) = self.last_active_session {
+            if prev < self.sessions.len() && self.active_view != ActiveView::Session(prev) {
+                self.select_session(prev);
+                self.focus = FocusPane::Main;
+                return;
+            }
+        }
+        // Fallback: switch to first visible session if currently in Draft, or second if in first
+        let vis = self.visible_session_indices();
+        if vis.is_empty() {
+            return;
+        }
+        match self.active_view {
+            ActiveView::Draft => {
+                self.select_session(vis[0]);
+                self.focus = FocusPane::Main;
+            }
+            ActiveView::Session(cur) => {
+                if let Some(&other) = vis.iter().find(|&&i| i != cur) {
+                    self.select_session(other);
+                    self.focus = FocusPane::Main;
+                }
+            }
+        }
     }
 
     fn ensure_session_running(&mut self, idx: usize, force_restart: bool) {
@@ -400,11 +507,26 @@ impl App {
             }
             3 => {
                 if let Some(item) = self.sessions.get(idx) {
+                    if let Some(ref rt) = item.runtime {
+                        let text = rt.dump_screen_text();
+                        if text.is_empty() {
+                            self.set_toast("当前终端画面为空");
+                        } else {
+                            copy_to_clipboard_osc52(&text);
+                            self.set_toast(format!("已复制终端内容 ({} 字节)", text.len()));
+                        }
+                    } else {
+                        self.set_toast("会话未运行，无终端输出");
+                    }
+                }
+            }
+            4 => {
+                if let Some(item) = self.sessions.get(idx) {
                     open_in_file_manager(&item.path);
                     self.set_toast(format!("已打开目录: {}", item.meta.name));
                 }
             }
-            4 => {
+            5 => {
                 if idx < self.sessions.len() {
                     self.active_view = ActiveView::Session(idx);
                     self.ensure_session_running(idx, true);
@@ -413,7 +535,7 @@ impl App {
                     self.set_toast("已重启会话");
                 }
             }
-            5 => {
+            6 => {
                 if idx < self.sessions.len() {
                     self.modal = ModalState::ConfirmDelete(idx);
                 }
@@ -427,11 +549,14 @@ impl App {
             return;
         }
         let mut item = self.sessions.remove(target_idx);
+        let is_ext = item.is_external();
         if let Some(ref mut rt) = item.runtime {
             rt.kill();
         }
-        cleanup_pi_session_history(&item.path);
-        let _ = fs::remove_dir_all(&item.path);
+        if !is_ext {
+            cleanup_pi_session_history(&item.path);
+            let _ = fs::remove_dir_all(&item.path);
+        }
         save_sessions(&self.sessions);
 
         self.active_view = match self.active_view {
@@ -439,15 +564,20 @@ impl App {
             ActiveView::Session(cur) if cur > target_idx => ActiveView::Session(cur - 1),
             other => other,
         };
+        self.last_active_session = match self.last_active_session {
+            Some(prev) if prev == target_idx => None,
+            Some(prev) if prev > target_idx => Some(prev - 1),
+            other => other,
+        };
         if self.sidebar_scroll > 0 && self.sidebar_scroll >= self.sessions.len() {
             self.sidebar_scroll = self.sessions.len().saturating_sub(1);
         }
         self.focus = FocusPane::Main;
-        self.set_toast(format!(
-            "已删除 {} ({})",
-            item.meta.display_title(),
-            item.meta.name
-        ));
+        self.set_toast(if is_ext {
+            format!("已移除外部项目 {} (保留原目录)", item.meta.display_title())
+        } else {
+            format!("已删除 {} ({})", item.meta.display_title(), item.meta.name)
+        });
     }
 
     fn save_settings_modal(&mut self, sm: &SettingsModal) {
@@ -483,6 +613,11 @@ impl App {
             return;
         }
 
+        if key.code == KeyCode::F(1) {
+            self.modal = ModalState::Help;
+            return;
+        }
+
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
         if alt {
@@ -506,6 +641,29 @@ impl App {
                     self.search_active = true;
                     self.sidebar_scroll = 0;
                     self.focus = FocusPane::Sidebar;
+                    return;
+                }
+                KeyCode::Char('?') => {
+                    self.modal = ModalState::Help;
+                    return;
+                }
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    if let ActiveView::Session(idx) = self.active_view {
+                        if let Some(item) = self.sessions.get(idx) {
+                            let path_str = item.path.display().to_string();
+                            copy_to_clipboard_osc52(&path_str);
+                            self.set_toast(format!("已复制路径: {path_str}"));
+                            return;
+                        }
+                    }
+                }
+                KeyCode::Tab | KeyCode::Char('`') => {
+                    self.toggle_mru_session();
+                    return;
+                }
+                KeyCode::Char(d @ '1'..='9') => {
+                    let slot = (d as u8 - b'1') as usize;
+                    self.jump_to_visible_slot(slot);
                     return;
                 }
                 KeyCode::Char('j') | KeyCode::Char('J') | KeyCode::Down => {
@@ -696,7 +854,8 @@ impl App {
                 KeyCode::Char('p') | KeyCode::Char('P') => exec_ctx = Some((*idx, 0)),
                 KeyCode::Char('r') | KeyCode::Char('R') => exec_ctx = Some((*idx, 1)),
                 KeyCode::Char('c') | KeyCode::Char('C') => exec_ctx = Some((*idx, 2)),
-                KeyCode::Char('o') | KeyCode::Char('O') => exec_ctx = Some((*idx, 3)),
+                KeyCode::Char('y') | KeyCode::Char('Y') => exec_ctx = Some((*idx, 3)),
+                KeyCode::Char('o') | KeyCode::Char('O') => exec_ctx = Some((*idx, 4)),
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     exec_ctx = Some((*idx, CONTEXT_MENU_COUNT - 1))
                 }
@@ -788,6 +947,12 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::Help => match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
+                    next_modal = Some(ModalState::None);
+                }
+                _ => {}
+            },
         }
 
         if let Some(m) = next_modal {
@@ -818,6 +983,42 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // 0. Help modal mouse click
+        if matches!(self.modal, ModalState::Help) {
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                let (modal, close_btn) = help_modal_rects(self.last_frame);
+                if in_rect(close_btn, mouse.column, mouse.row)
+                    || !in_rect(modal, mouse.column, mouse.row)
+                {
+                    self.modal = ModalState::None;
+                }
+            }
+            return;
+        }
+
+        // 0.5 Rename modal mouse buttons
+        if let ModalState::Rename { idx, ref input } = self.modal {
+            let idx = idx;
+            let current_input = input.clone();
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                let (modal, save_btn, cancel_btn) = rename_modal_rects(self.last_frame);
+                if in_rect(save_btn, mouse.column, mouse.row) {
+                    let new_title = current_input.trim().to_string();
+                    if !new_title.is_empty() && idx < self.sessions.len() {
+                        self.sessions[idx].meta.title = new_title.clone();
+                        save_sessions(&self.sessions);
+                        self.set_toast(format!("标题已更新 -> {new_title}"));
+                    }
+                    self.modal = ModalState::None;
+                } else if in_rect(cancel_btn, mouse.column, mouse.row)
+                    || !in_rect(modal, mouse.column, mouse.row)
+                {
+                    self.modal = ModalState::None;
+                }
+            }
+            return;
+        }
+
         // 1. ConfirmDelete modal mouse buttons
         if let ModalState::ConfirmDelete(idx) = self.modal {
             if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
@@ -931,6 +1132,26 @@ impl App {
             return;
         }
 
+        // Sidebar drag-resize handling
+        if self.dragging_sidebar {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let new_w = mouse.column.saturating_add(1).clamp(20, 52);
+                    if new_w != self.sidebar_width {
+                        self.sidebar_width = new_w;
+                    }
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.dragging_sidebar = false;
+                    return;
+                }
+                _ => {
+                    self.dragging_sidebar = false;
+                }
+            }
+        }
+
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
                 if let Some(idx) = self.sidebar_session_at(mouse.column, mouse.row) {
@@ -945,6 +1166,13 @@ impl App {
                 self.forward_mouse_to_pty(mouse);
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.sidebar_visible
+                    && self.last_areas.sidebar.width > 0
+                    && mouse.column.abs_diff(self.last_areas.sidebar_border_x) <= 1
+                {
+                    self.dragging_sidebar = true;
+                    return;
+                }
                 if in_rect(self.last_areas.header_toggle_btn, mouse.column, mouse.row) {
                     self.sidebar_visible = !self.sidebar_visible;
                     return;
@@ -953,6 +1181,12 @@ impl App {
                     && in_rect(self.last_areas.sidebar_settings_btn, mouse.column, mouse.row)
                 {
                     self.modal = ModalState::Settings(SettingsModal::from_config(&self.config));
+                    return;
+                }
+                if self.sidebar_visible
+                    && in_rect(self.last_areas.sidebar_help_btn, mouse.column, mouse.row)
+                {
+                    self.modal = ModalState::Help;
                     return;
                 }
                 if self.sidebar_visible
@@ -1142,9 +1376,14 @@ fn main() -> io::Result<()> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "qcin {} — instant-capture, harness-agnostic dual-pane TUI\n\
-             Usage: qcin [--check | --version | --help]\n\
+             Usage:\n\
+               qcin                              Open directly in Draft mode\n\
+               qcin <prompt>                     Auto-name & launch a new session immediately\n\
+               qcin --dir <path> | qcin .        Attach & open an existing project directory\n\
+               qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
+               qcin --check | --version | --help\n\
              Config: {}\n\
-             Shortcuts: Alt+N new | Alt+J/K switch | Alt+/ search | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+Q quit",
+             Shortcuts: Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
             env!("CARGO_PKG_VERSION"),
             QcinConfig::config_path().display()
         );
@@ -1167,24 +1406,103 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
+    // Parse optional CLI flags: --dir <path>, -H/--harness <name>, -p/--prompt <text>, or positional dir/prompt
+    let mut cli_dir: Option<PathBuf> = None;
+    let mut cli_harness: Option<String> = None;
+    let mut cli_prompt_parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" | "-d" => {
+                if let Some(val) = args.get(i + 1) {
+                    cli_dir = Some(config::expand_tilde(val));
+                    i += 2;
+                    continue;
+                }
+            }
+            "--harness" | "-H" => {
+                if let Some(val) = args.get(i + 1) {
+                    cli_harness = Some(val.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "--prompt" | "-p" => {
+                if let Some(val) = args.get(i + 1) {
+                    cli_prompt_parts.push(val.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            other if !other.starts_with('-') => {
+                let candidate = config::expand_tilde(other);
+                if cli_dir.is_none() && cli_prompt_parts.is_empty() && candidate.is_dir() {
+                    cli_dir = Some(candidate);
+                } else {
+                    cli_prompt_parts.push(other.to_string());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
-    let mut app = App::new();
+    let mut app = App::new(cli_harness);
+    if let Some(ref dir) = cli_dir {
+        app.attach_external_dir(dir);
+    } else if !cli_prompt_parts.is_empty() {
+        app.draft.insert_str(&cli_prompt_parts.join(" "));
+        app.trigger_draft_launch();
+    }
 
     while !app.should_quit {
         app.poll_pending_launch();
 
-        for item in &mut app.sessions {
-            let _ = item.status();
+        let active_idx = match app.active_view {
+            ActiveView::Session(idx) => Some(idx),
+            ActiveView::Draft => None,
+        };
+        let mut notify_toast: Option<String> = None;
+        for (idx, item) in app.sessions.iter_mut().enumerate() {
+            let prev = item.cached_status;
+            let next = item.status();
+            if active_idx != Some(idx)
+                && prev == SessionStatus::Working
+                && matches!(
+                    next,
+                    SessionStatus::Blocked | SessionStatus::Idle | SessionStatus::Exited
+                )
+            {
+                item.has_unread = true;
+                let tag = match next {
+                    SessionStatus::Blocked => "🔔 待确认",
+                    SessionStatus::Idle => "✓ 已完成",
+                    SessionStatus::Exited => "× 已退出",
+                    _ => "",
+                };
+                notify_toast = Some(format!("{tag}: {}", item.meta.display_title()));
+                let _ = write!(io::stdout(), "\x07");
+                let _ = io::stdout().flush();
+            }
+        }
+        if let Some(msg) = notify_toast {
+            app.set_toast(msg);
         }
 
         let size = terminal.size()?;
         let total = Rect::new(0, 0, size.width, size.height);
         app.last_frame = total;
-        let new_areas = compute_layout(total, app.sidebar_visible, app.search_active);
+        let new_areas = compute_layout(
+            total,
+            app.sidebar_visible,
+            app.sidebar_width,
+            app.search_active,
+        );
         if new_areas.pty_area != app.last_areas.pty_area {
             app.last_areas = new_areas;
             app.resize_active_pty();
@@ -1209,6 +1527,7 @@ fn main() -> io::Result<()> {
                 active_view: app.active_view,
                 focus: app.focus,
                 sidebar_visible: app.sidebar_visible,
+                sidebar_width: app.sidebar_width,
                 sidebar_scroll: app.sidebar_scroll,
                 draft: &app.draft,
                 draft_harness: &app.draft_harness,

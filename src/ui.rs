@@ -47,11 +47,12 @@ pub enum ModalState {
     },
     ConfirmDelete(usize),
     Rename { idx: usize, input: String },
+    Help,
 }
 
-pub const CONTEXT_MENU_COUNT: usize = 6;
+pub const CONTEXT_MENU_COUNT: usize = 7;
 
-pub fn context_menu_labels(pinned: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
+pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
     [
         if pinned {
             "取消置顶 (Unpin)"
@@ -59,19 +60,53 @@ pub fn context_menu_labels(pinned: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
             "置顶会话 (Pin)"
         },
         "重命名标题 (Rename)",
-        "复制目录路径 (Copy)",
+        "复制目录路径 (Copy Path)",
+        "复制终端内容 (Copy Output)",
         "打开目录 (Open Dir)",
         "重启会话 (Restart)",
-        "删除对话及内容 (Delete)",
+        if is_external {
+            "从列表移除 (Unlink)"
+        } else {
+            "删除对话及内容 (Delete)"
+        },
     ]
 }
 
 pub fn context_menu_rect(x: u16, y: u16, frame: Rect) -> Rect {
-    let w: u16 = 29;
+    let w: u16 = 31;
     let h: u16 = (CONTEXT_MENU_COUNT as u16) + 2;
     let rx = x.min(frame.width.saturating_sub(w));
     let ry = y.min(frame.height.saturating_sub(h));
     Rect::new(rx, ry, w.min(frame.width), h.min(frame.height))
+}
+
+pub fn rename_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
+    let w: u16 = 54.min(frame.width);
+    let h: u16 = 8.min(frame.height);
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + frame.height.saturating_sub(h) / 2;
+    let modal = Rect::new(x, y, w, h);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let save_btn = Rect::new(modal.x + 4, btn_y, 17.min(modal.width.saturating_sub(6)), 1);
+    let cancel_btn = Rect::new(
+        save_btn.x + save_btn.width + 4,
+        btn_y,
+        15.min(modal.width.saturating_sub(save_btn.width + 8)),
+        1,
+    );
+    (modal, save_btn, cancel_btn)
+}
+
+pub fn help_modal_rects(frame: Rect) -> (Rect, Rect) {
+    let modal = centered_rect(74, 72, frame);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let close_btn = Rect::new(
+        modal.x + modal.width.saturating_sub(17) / 2,
+        btn_y,
+        17.min(modal.width.saturating_sub(4)),
+        1,
+    );
+    (modal, close_btn)
 }
 
 pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
@@ -147,6 +182,7 @@ pub struct RenderState<'a> {
     pub active_view: ActiveView,
     pub focus: FocusPane,
     pub sidebar_visible: bool,
+    pub sidebar_width: u16,
     pub sidebar_scroll: usize,
     pub draft: &'a DraftInput,
     pub draft_harness: &'a str,
@@ -158,9 +194,11 @@ pub struct RenderState<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LayoutAreas {
     pub sidebar: Rect,
+    pub sidebar_border_x: u16,
     pub sidebar_new_btn: Rect,
     pub sidebar_list_area: Rect,
     pub sidebar_settings_btn: Rect,
+    pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
     pub draft_harness_btn: Rect,
@@ -168,18 +206,30 @@ pub struct LayoutAreas {
     pub pty_area: Rect,
 }
 
-pub fn compute_layout(total: Rect, sidebar_visible: bool, search_active: bool) -> LayoutAreas {
+pub fn compute_layout(
+    total: Rect,
+    sidebar_visible: bool,
+    sidebar_width: u16,
+    search_active: bool,
+) -> LayoutAreas {
+    let clamped_w = sidebar_width.clamp(20, 52).min(total.width.saturating_sub(30).max(20));
     let (sidebar, main_pane) = if sidebar_visible && total.width >= 60 {
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(28), Constraint::Min(30)])
+            .constraints([Constraint::Length(clamped_w), Constraint::Min(30)])
             .split(total);
         (chunks[0], chunks[1])
     } else {
         (Rect::default(), total)
     };
 
-    let (sidebar_new_btn, sidebar_list_area, sidebar_settings_btn) =
+    let sidebar_border_x = if sidebar.width > 0 {
+        sidebar.x + sidebar.width.saturating_sub(1)
+    } else {
+        0
+    };
+
+    let (sidebar_new_btn, sidebar_list_area, sidebar_settings_btn, sidebar_help_btn) =
         if sidebar.width > 2 && sidebar.height > 6 {
             let inner = Rect::new(
                 sidebar.x + 1,
@@ -193,10 +243,16 @@ pub fn compute_layout(total: Rect, sidebar_visible: bool, search_active: bool) -
             let list_y = inner.y + 1 + search_h;
             let list_h = inner.height.saturating_sub(1 + search_h + footer_h);
             let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
-            let settings_btn = Rect::new(inner.x, inner.y + inner.height - 1, 12.min(inner.width), 1);
-            (new_btn, list_area, settings_btn)
+            let settings_btn = Rect::new(inner.x, inner.y + inner.height - 1, 10.min(inner.width), 1);
+            let help_btn = Rect::new(
+                inner.x + 11.min(inner.width),
+                inner.y + inner.height - 1,
+                9.min(inner.width.saturating_sub(11)),
+                1,
+            );
+            (new_btn, list_area, settings_btn, help_btn)
         } else {
-            (Rect::default(), Rect::default(), Rect::default())
+            (Rect::default(), Rect::default(), Rect::default(), Rect::default())
         };
 
     let header_toggle_btn = if main_pane.width >= 4 && main_pane.height >= 1 {
@@ -234,9 +290,11 @@ pub fn compute_layout(total: Rect, sidebar_visible: bool, search_active: bool) -
 
     LayoutAreas {
         sidebar,
+        sidebar_border_x,
         sidebar_new_btn,
         sidebar_list_area,
         sidebar_settings_btn,
+        sidebar_help_btn,
         main_pane,
         header_toggle_btn,
         draft_harness_btn,
@@ -246,7 +304,12 @@ pub fn compute_layout(total: Rect, sidebar_visible: bool, search_active: bool) -
 }
 
 pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
-    let areas = compute_layout(frame.area(), state.sidebar_visible, state.search_active);
+    let areas = compute_layout(
+        frame.area(),
+        state.sidebar_visible,
+        state.sidebar_width,
+        state.search_active,
+    );
 
     if state.sidebar_visible && areas.sidebar.width > 0 {
         draw_sidebar(frame, areas, state);
@@ -266,6 +329,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                     frame,
                     item.meta.display_title(),
                     item.meta.pinned,
+                    item.is_external(),
                     *x,
                     *y,
                     *selected,
@@ -274,10 +338,16 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
         }
         ModalState::ConfirmDelete(idx) => {
             if let Some(item) = state.sessions.get(*idx) {
-                draw_confirm_delete(frame, item.meta.display_title(), &item.meta.name);
+                draw_confirm_delete(
+                    frame,
+                    item.meta.display_title(),
+                    &item.meta.name,
+                    item.is_external(),
+                );
             }
         }
         ModalState::Rename { input, .. } => draw_rename_modal(frame, input),
+        ModalState::Help => draw_help_modal(frame),
     }
 
     areas
@@ -383,11 +453,14 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             }
         };
 
-        let prefix_title = if item.meta.pinned && item.cached_status != SessionStatus::Dormant {
-            format!("★{}", item.meta.display_title())
-        } else {
-            item.meta.display_title().to_string()
-        };
+        let mut prefix_title = String::new();
+        if item.meta.pinned && item.cached_status != SessionStatus::Dormant {
+            prefix_title.push('★');
+        }
+        if item.is_external() {
+            prefix_title.push('↗');
+        }
+        prefix_title.push_str(item.meta.display_title());
 
         let (display_title, used_w) = truncate_display_width(&prefix_title, max_name_w);
         let pad = max_name_w.saturating_sub(used_w);
@@ -397,18 +470,36 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         let row_bg = if selected { BG_SELECTED } else { BG_PANEL };
         let name_fg = if selected {
             TEXT_MAIN
+        } else if item.has_unread {
+            STATUS_BLOCKED
         } else {
             Color::Rgb(195, 202, 220)
         };
+        let dot_display = if item.has_unread && !selected { "!" } else { dot };
+        let dot_fg = if item.has_unread && !selected {
+            STATUS_BLOCKED
+        } else {
+            dot_color
+        };
 
         lines.push(Line::from(vec![
-            Span::styled(format!(" {dot} "), Style::default().fg(dot_color).bg(row_bg)),
+            Span::styled(
+                format!(" {dot_display} "),
+                Style::default()
+                    .fg(dot_fg)
+                    .bg(row_bg)
+                    .add_modifier(if item.has_unread {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
             Span::styled(
                 display_title,
                 Style::default()
                     .fg(name_fg)
                     .bg(row_bg)
-                    .add_modifier(if selected {
+                    .add_modifier(if selected || item.has_unread {
                         Modifier::BOLD
                     } else {
                         Modifier::empty()
@@ -456,7 +547,12 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
                     .fg(ACCENT_VIOLET)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("   Alt+Q 退出", Style::default().fg(TEXT_MUTED)),
+            Span::styled(
+                " [? 帮助] ",
+                Style::default()
+                    .fg(ACCENT_CYAN)
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]),
     ];
     frame.render_widget(Paragraph::new(footer), footer_area);
@@ -808,6 +904,7 @@ fn draw_context_menu(
     frame: &mut Frame,
     title: &str,
     pinned: bool,
+    is_external: bool,
     x: u16,
     y: u16,
     selected: usize,
@@ -815,7 +912,7 @@ fn draw_context_menu(
     let area = context_menu_rect(x, y, frame.area());
     frame.render_widget(Clear, area);
 
-    let (short_title, _) = truncate_display_width(title, 21);
+    let (short_title, _) = truncate_display_width(title, 23);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT_CYAN))
@@ -829,7 +926,7 @@ fn draw_context_menu(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let labels = context_menu_labels(pinned);
+    let labels = context_menu_labels(pinned, is_external);
     let lines: Vec<Line> = labels
         .iter()
         .enumerate()
@@ -846,7 +943,7 @@ fn draw_context_menu(
             let bg = if is_sel { BG_SELECTED } else { BG_HEADER };
             let prefix = if is_sel { " ▶ " } else { "   " };
             Line::from(Span::styled(
-                format!("{prefix}{label:<24}"),
+                format!("{prefix}{label:<26}"),
                 Style::default()
                     .fg(fg)
                     .bg(bg)
@@ -862,42 +959,56 @@ fn draw_context_menu(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
+fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str, is_external: bool) {
     let (area, confirm_btn, cancel_btn) = confirm_delete_rects(frame.area());
     frame.render_widget(Clear, area);
+    let (border_fg, bg, modal_title, desc, btn_label) = if is_external {
+        (
+            STATUS_BLOCKED,
+            Color::Rgb(24, 24, 34),
+            " 从列表移除外部项目 ",
+            "  仅从 Qcin 侧栏移除，不会删除外部项目目录内任何文件。",
+            "  [ 确认移除 (Y) ] ",
+        )
+    } else {
+        (
+            ACCENT_PINK,
+            Color::Rgb(28, 18, 28),
+            " 删除对话及全部内容 ",
+            "  将同时删除工作目录内全部文件与会话记录。",
+            "  [ 确认删除 (Y) ] ",
+        )
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_PINK))
-        .style(Style::default().bg(Color::Rgb(28, 18, 28)))
-        .title(" 删除对话及全部内容 ");
+        .border_style(Style::default().fg(border_fg))
+        .style(Style::default().bg(bg))
+        .title(modal_title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  确认删除 ", Style::default().fg(TEXT_MAIN)),
+            Span::styled("  确认操作 ", Style::default().fg(TEXT_MAIN)),
             Span::styled(
                 format!("{title} ({slug})"),
                 Style::default()
-                    .fg(ACCENT_PINK)
+                    .fg(border_fg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" ?", Style::default().fg(TEXT_MAIN)),
         ]),
-        Line::from(Span::styled(
-            "  将同时删除工作目录内全部文件与会话记录。",
-            Style::default().fg(TEXT_MUTED),
-        )),
+        Line::from(Span::styled(desc, Style::default().fg(TEXT_MUTED))),
     ];
     frame.render_widget(Paragraph::new(text), inner);
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "  [ 确认删除 (Y) ] ",
+            btn_label,
             Style::default()
                 .fg(Color::Rgb(16, 12, 18))
-                .bg(ACCENT_PINK)
+                .bg(border_fg)
                 .add_modifier(Modifier::BOLD),
         ))),
         confirm_btn,
@@ -915,7 +1026,7 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
 }
 
 fn draw_rename_modal(frame: &mut Frame, input: &str) {
-    let area = centered_rect(54, 24, frame.area());
+    let (area, save_btn, cancel_btn) = rename_modal_rects(frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -930,17 +1041,91 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
         Line::from(vec![
             Span::styled("  新标题: ", Style::default().fg(TEXT_MUTED)),
             Span::styled(
-                format!(" {input} "),
+                format!(" {input}▏"),
                 Style::default().fg(TEXT_MAIN).bg(BG_SELECTED),
             ),
         ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            "  [Enter] 保存    [Esc] 取消",
-            Style::default().fg(TEXT_MUTED),
-        )),
     ];
     frame.render_widget(Paragraph::new(text), inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 保存 (Enter) ] ",
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(STATUS_WORKING)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        save_btn,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 取消 (Esc) ] ",
+            Style::default()
+                .fg(TEXT_MAIN)
+                .bg(Color::Rgb(54, 60, 82))
+                .add_modifier(Modifier::BOLD),
+        ))),
+        cancel_btn,
+    );
+}
+
+fn draw_help_modal(frame: &mut Frame) {
+    let (area, close_btn) = help_modal_rects(frame.area());
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT_CYAN))
+        .style(Style::default().bg(Color::Rgb(18, 21, 32)))
+        .title(Span::styled(
+            " ⚡ Qcin 快捷键与鼠标速查 (v0.3.0) ",
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let rows: &[(&str, &str)] = &[
+        ("Enter / Shift+Enter", "草稿态发送启动 / 多行换行"),
+        ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
+        ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
+        ("Alt+Tab / Alt+`", "在最近两个活跃会话之间极速闪切 (MRU)"),
+        ("Alt+J / Alt+K", "上下切换会话"),
+        ("Alt+M", "草稿态切换 Harness (pi/codex/claude/opencode)"),
+        ("Alt+/", "实时搜索过滤会话（标题 / 目录 / Harness）"),
+        ("Alt+C", "OSC 52 一键复制当前会话目录路径（支持 SSH）"),
+        ("Alt+B / 拖拽边框", "折叠侧栏 / 鼠标拖拽侧栏右边框实时调宽"),
+        ("Alt+, / [⚙ 设置]", "打开可视化设置浮层"),
+        ("Alt+? / F1", "打开或关闭本快捷键帮助页"),
+        ("右键会话", "置顶 / 重命名 / 复制路径 / 复制输出 / 打开 / 重启 / 删除"),
+        ("Alt+Q", "退出 Qcin（所有 Ctrl+* / Esc / Tab 均原生透传给 CLI）"),
+    ];
+
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    for (k, desc) in rows {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {k:<20}"),
+                Style::default()
+                    .fg(ACCENT_CYAN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(*desc, Style::default().fg(TEXT_MAIN)),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 关闭 (Esc) ] ",
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        close_btn,
+    );
 }
 
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {

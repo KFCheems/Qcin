@@ -29,6 +29,10 @@ pub struct SessionMeta {
     pub last_active_at: u64,
     #[serde(default)]
     pub pinned: bool,
+    /// Present when attached to an existing external project directory (e.g. `qcin --dir .`).
+    /// External directories are never deleted on session removal.
+    #[serde(default)]
+    pub custom_path: Option<String>,
 }
 
 impl SessionMeta {
@@ -122,6 +126,16 @@ impl SessionRuntime {
         self.alive.store(false, Ordering::Relaxed);
         let _ = self.child.kill();
     }
+
+    pub fn dump_screen_text(&self) -> String {
+        if let Ok(p) = self.parser.lock() {
+            let contents = p.screen().contents();
+            let lines: Vec<&str> = contents.lines().map(|l| l.trim_end()).collect();
+            let trimmed = lines.join("\n").trim().to_string();
+            return trimmed;
+        }
+        String::new()
+    }
 }
 
 impl Drop for SessionRuntime {
@@ -135,9 +149,14 @@ pub struct SessionItem {
     pub path: PathBuf,
     pub runtime: Option<SessionRuntime>,
     pub cached_status: SessionStatus,
+    pub has_unread: bool,
 }
 
 impl SessionItem {
+    pub fn is_external(&self) -> bool {
+        self.meta.custom_path.is_some()
+    }
+
     pub fn status(&mut self) -> SessionStatus {
         if let Some(ref mut rt) = self.runtime {
             let st = rt.poll_status();
@@ -213,6 +232,7 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
                     created_at: mtime,
                     last_active_at: mtime,
                     pinned: false,
+                    custom_path: None,
                 });
 
             items.push(SessionItem {
@@ -220,8 +240,30 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
                 path,
                 runtime: None,
                 cached_status: SessionStatus::Dormant,
+                has_unread: false,
             });
         }
+    }
+
+    // Also restore persisted externally-attached project directories if they still exist
+    for meta in persisted.sessions.values() {
+        let Some(ref raw_path) = meta.custom_path else {
+            continue;
+        };
+        let ext_path = PathBuf::from(raw_path);
+        if !ext_path.is_dir() {
+            continue;
+        }
+        if items.iter().any(|it| it.meta.name == meta.name || it.path == ext_path) {
+            continue;
+        }
+        items.push(SessionItem {
+            meta: meta.clone(),
+            path: ext_path,
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        });
     }
 
     sort_sessions(&mut items);

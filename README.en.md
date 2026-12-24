@@ -65,12 +65,16 @@ All `Ctrl+*`, `Esc`, and `Tab` keys pass straight through to the active agent CL
 | `Enter` / Click `[Send]` | Name, create directory, and launch selected harness |
 | `Shift+Enter` / `Alt+Enter` | Insert newline in multi-line draft editor |
 | `Alt+N` / Click `+ New Session` | Open a new draft (existing sessions keep running in background PTYs) |
+| `Alt+1` ~ `Alt+9` | Jump directly to sidebar sessions 1–9 |
+| `Alt+Tab` / `Alt+\`` | Instant MRU bounce between the last two active sessions |
 | `Alt+M` / Click `[Harness ▾]` | Cycle active harness in draft mode |
 | `Alt+J` / `Alt+K` or Click | Switch / resume session |
 | `Alt+/` or `/` | Live filter sessions by title, directory, or harness |
-| **Right-click session** | Context menu: Pin / Rename / Copy Path (OSC 52) / Open Dir / Restart / Delete |
-| `Alt+B` / Click `◀/▶` | Toggle sidebar visibility |
+| `Alt+C` | Copy active session directory path via OSC 52 |
+| **Right-click session** | Pin / Rename / Copy Path / Copy Output / Open Dir / Restart / Delete (external dirs safely unlink) |
+| `Alt+B` / Drag border | Toggle sidebar / drag right border to resize width live |
 | `Alt+,` / Click `[⚙ Settings]` | Open interactive settings overlay |
+| `Alt+?` / `F1` | Open interactive keybinding help modal |
 | `Alt+Q` | Quit Qcin |
 
 ## 📄 License
