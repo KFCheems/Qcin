@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qcin — 打开即输入，秒启你的 Coding Agent</title>
+  <meta name="description" content="Qcin 是一个 3.1MB 纯 Rust 单二进制、无特定 Agent 绑定的双栏终端 TUI，支持 Pi、Codex、Claude、OpenCode，打开即输入、AI 自动命名建目录。" />
+  <style>
+    :root {
+      --bg: #0b0d14;
+      --bg-card: #161a29;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(56, 217, 255, 0.35);
+      --text: #eef2ff;
+      --muted: #94a0be;
+      --dim: #64708f;
+      --cyan: #38d9ff;
+      --violet: #b682ff;
+      --green: #4af2a1;
+      --amber: #ffc840;
+      --pink: #ff69b4;
+      --radius: 16px;
+      --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 500px at 50% -120px, rgba(56, 217, 255, 0.14), transparent 70%),
+        radial-gradient(700px 420px at 85% 12%, rgba(182, 130, 255, 0.12), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    nav {
+      position: sticky; top: 0; z-index: 50;
+      backdrop-filter: blur(16px);
+      background: rgba(11, 13, 20, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+    .brand-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg, var(--cyan), var(--violet));
+      color: #090b12; font-family: var(--mono); font-weight: 800; font-size: 14px;
+    }
+
+    .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+
+    .lang-btn {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      padding: 6px 12px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    }
+    .lang-btn:hover { color: var(--text); border-color: rgba(255,255,255,0.22); }
+
+    .btn-primary {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      background: linear-gradient(135deg, var(--cyan), #6be5ff);
+      color: #080a10; font-weight: 600; font-size: 14px; padding: 9px 18px;
+      border-radius: 999px; border: none; cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+      box-shadow: 0 6px 24px rgba(56, 217, 255, 0.22);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 10px 30px rgba(56, 217, 255, 0.34); }
+
+    .btn-secondary {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      background: rgba(255, 255, 255, 0.05); color: var(--text);
+      font-weight: 500; font-size: 14px; padding: 12px 22px;
+      border-radius: 999px; border: 1px solid var(--border); cursor: pointer;
+    }
+    .btn-secondary:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.2); }
+
+    .hero { padding: 84px 0 48px; text-align: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px;
+      border-radius: 999px; background: rgba(56, 217, 255, 0.08);
+      border: 1px solid rgba(56, 217, 255, 0.24);
+      font-size: 13px; color: var(--cyan); font-family: var(--mono); margin-bottom: 24px;
+    }
+    .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+
+    h1 {
+      font-size: clamp(36px, 6vw, 60px); font-weight: 800; letter-spacing: -0.035em;
+      line-height: 1.12; max-width: 820px; margin: 0 auto 20px;
+      background: linear-gradient(180deg, #ffffff 30%, #a5b4d4 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero-sub { font-size: clamp(16px, 2vw, 19px); color: var(--muted); max-width: 680px; margin: 0 auto 32px; }
+    .hero-cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-bottom: 18px; }
+    .hero-cta .btn-primary { padding: 13px 26px; font-size: 15px; }
+    .hero-meta { font-size: 13px; color: var(--dim); font-family: var(--mono); }
+
+    .preview-wrap { margin: 48px auto 0; max-width: 960px; text-align: left; }
+    .preview-tabs { display: flex; justify-content: center; gap: 8px; margin-bottom: 16px; }
+    .preview-tab {
+      background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--muted);
+      padding: 6px 14px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    }
+    .preview-tab.active { background: rgba(56, 217, 255, 0.12); border-color: var(--border-strong); color: var(--cyan); }
+
+    .term-window {
+      border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #10121a; box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
+      overflow: hidden; font-family: var(--mono); font-size: 13px;
+    }
+    .term-titlebar {
+      height: 36px; background: #161926; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; color: var(--dim); font-size: 12px;
+    }
+    .term-dots { display: flex; gap: 7px; }
+    .term-dots span { width: 11px; height: 11px; border-radius: 50%; }
+    .dot-r { background: #ff5f56; } .dot-y { background: #ffbd2e; } .dot-g { background: #27c93f; }
+
+    .term-body { display: grid; grid-template-columns: 240px 1fr; min-height: 340px; }
+    @media (max-width: 720px) {
+      .term-body { grid-template-columns: 1fr; }
+      .term-sidebar, .nav-links { display: none; }
+    }
+
+    .term-sidebar {
+      border-right: 1px solid rgba(56, 217, 255, 0.25); padding: 10px;
+      display: flex; flex-direction: column; justify-content: space-between; background: #0e1018;
+    }
+    .sb-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; }
+    .sb-badge { background: var(--cyan); color: #090b12; font-weight: 700; padding: 1px 6px; border-radius: 3px; }
+    .sb-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 7px; border-radius: 5px; margin-bottom: 2px; color: #c3cade; font-size: 12px;
+    }
+    .sb-row.active { background: #222a42; color: #fff; font-weight: 600; }
+    .sb-row.new-row { color: var(--violet); font-weight: 600; margin-bottom: 6px; }
+    .sb-row.new-row.active { color: var(--cyan); }
+    .sb-left { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+    .sb-tag { color: var(--violet); font-size: 11px; }
+    .sb-time { color: var(--dim); font-size: 11px; margin-left: 4px; }
+    .c-green { color: var(--green); } .c-amber { color: var(--amber); } .c-cyan { color: var(--cyan); }
+    .c-dim { color: var(--dim); } .c-violet { color: var(--violet); }
+    .sb-foot { border-top: 1px solid var(--border); padding-top: 8px; font-size: 11px; color: var(--dim); line-height: 1.5; }
+
+    .term-main { display: flex; flex-direction: column; background: #10121a; }
+    .tm-header {
+      background: #161a28; padding: 6px 12px; font-size: 12px;
+      display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .tm-pill { padding: 1px 7px; border-radius: 3px; font-weight: 700; font-size: 11px; color: #090b12; background: var(--green); }
+    .tm-content { padding: 20px; flex: 1; display: flex; flex-direction: column; justify-content: center; }
+
+    .draft-box { border: 1px solid var(--cyan); border-radius: 8px; padding: 16px; background: #131624; min-height: 140px; position: relative; }
+    .draft-title { position: absolute; top: -10px; left: 12px; background: #10121a; padding: 0 8px; color: var(--cyan); font-size: 12px; font-weight: 600; }
+    .draft-bar { display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; }
+    .draft-chip { background: #222a42; color: var(--cyan); padding: 3px 10px; border-radius: 4px; font-weight: 600; }
+    .draft-send { background: var(--green); color: #090b12; padding: 3px 12px; border-radius: 4px; font-weight: 700; }
+    .session-log { line-height: 1.7; font-size: 12.5px; }
+    .tool-card { margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--cyan); background: #151b2e; border-radius: 0 6px 6px 0; }
+
+    section { padding: 76px 0; }
+    .sec-head { text-align: center; max-width: 640px; margin: 0 auto 44px; }
+    .sec-kicker { font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--cyan); margin-bottom: 10px; }
+    h2 { font-size: clamp(26px, 4vw, 38px); font-weight: 750; letter-spacing: -0.025em; margin-bottom: 12px; }
+    .sec-desc { color: var(--muted); font-size: 16px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    @media (max-width: 860px) { .grid-3 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 24px; transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .card:hover { border-color: rgba(56, 217, 255, 0.28); transform: translateY(-2px); }
+    .card-icon {
+      width: 38px; height: 38px; border-radius: 10px; display: inline-flex;
+      align-items: center; justify-content: center; background: rgba(56, 217, 255, 0.1);
+      color: var(--cyan); font-family: var(--mono); font-weight: 700; font-size: 16px; margin-bottom: 14px;
+    }
+    .card h3 { font-size: 17px; font-weight: 650; margin-bottom: 8px; }
+    .card p { font-size: 14px; color: var(--muted); line-height: 1.65; }
+
+    .download-section {
+      background: linear-gradient(180deg, transparent, rgba(56, 217, 255, 0.04) 40%, transparent);
+      border-top: 1px solid var(--border);
+    }
+    .dl-card { display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
+    .dl-card.recommended { border-color: var(--border-strong); box-shadow: 0 0 0 1px rgba(56, 217, 255, 0.15), 0 18px 40px rgba(0, 0, 0, 0.35); }
+    .dl-head { display: flex; align-items: center; justify-content: space-between; }
+    .dl-badge { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(74, 242, 161, 0.14); color: var(--green); }
+    .dl-file { font-family: var(--mono); font-size: 12px; color: var(--dim); margin-top: 4px; }
+
+    .code-box {
+      background: #0b0d14; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 12px; color: #c8d4f0;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow-x: auto;
+    }
+    .copy-btn {
+      background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border); color: var(--muted);
+      padding: 4px 10px; border-radius: 6px; font-size: 11px; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--cyan); }
+
+    .dl-footer {
+      margin-top: 28px; text-align: center; display: flex; flex-wrap: wrap;
+      justify-content: center; gap: 18px; font-size: 13px; color: var(--muted); font-family: var(--mono);
+    }
+    .dl-footer a:hover { color: var(--cyan); }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--dim); font-size: 13px; }
+    .foot-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .foot-links { display: flex; gap: 20px; }
+    .foot-links a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-badge">Q</span>
+        <span>Qcin</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features" data-i18n="nav_features">特性</a>
+        <a href="#download" data-i18n="nav_download">下载</a>
+        <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="nav-actions">
+        <button class="lang-btn" id="langToggle" type="button">EN</button>
+        <a href="#download" class="btn-primary" data-i18n="nav_cta">下载</a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="pill">
+          <span class="pill-dot"></span>
+          <span id="versionBadge">v0.2.0 · Rust Single Binary (~3.1 MB)</span>
+        </div>
+        <h1 data-i18n="hero_title">打开即输入，秒启你的 Coding Agent。</h1>
+        <p class="hero-sub" data-i18n="hero_sub">
+          专为高频任务打造的极轻双栏终端 TUI。免去建目录与选路径的摩擦——敲下第一句话，AI 自动生成语义题目与不冲突目录并拉起 Pi、Codex、Claude 或 OpenCode。
+        </p>
+        <div class="hero-cta">
+          <a id="heroPrimaryBtn" href="#download" class="btn-primary">下载 Qcin</a>
+          <a href="#download" class="btn-secondary" data-i18n="hero_all_platforms">全部平台</a>
+          <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" class="btn-secondary">GitHub ↗</a>
+        </div>
+        <div class="hero-meta" data-i18n="hero_meta">
+          Linux x64 · Windows x64 · macOS arm64 · 本地与 SSH 通吃 · 零 tokio 零外部依赖
+        </div>
+
+        <div class="preview-wrap">
+          <div class="preview-tabs">
+            <button class="preview-tab active" data-tab="draft" type="button" data-i18n="tab_draft">新建草稿态</button>
+            <button class="preview-tab" data-tab="session" type="button" data-i18n="tab_session">实时 PTY 会话态</button>
+          </div>
+          <div class="term-window">
+            <div class="term-titlebar">
+              <div class="term-dots"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
+              <span>qcin — ~/QcinSpace</span>
+              <span id="termVer">v0.2.0</span>
+            </div>
+            <div class="term-body">
+              <div class="term-sidebar">
+                <div>
+                  <div class="sb-head"><span class="sb-badge">QCIN</span><span class="c-dim">QcinSpace</span></div>
+                  <div class="sb-row new-row active" id="sbNew"><span>+ New Session</span><span class="c-dim">Alt+N</span></div>
+                  <div class="sb-row" id="sbItem1">
+                    <span class="sb-left"><span class="c-green">●</span> ★Rust双栏终端工具</span>
+                    <span><span class="sb-tag">pi</span><span class="sb-time">now</span></span>
+                  </div>
+                  <div class="sb-row">
+                    <span class="sb-left"><span class="c-amber">◐</span> 修复蓝牙固件桥接</span>
+                    <span><span class="sb-tag">cdx</span><span class="sb-time">8m</span></span>
+                  </div>
+                  <div class="sb-row">
+                    <span class="sb-left"><span class="c-cyan">○</span> 优化数据库索引</span>
+                    <span><span class="sb-tag">pi</span><span class="sb-time">2h</span></span>
+                  </div>
+                  <div class="sb-row">
+                    <span class="sb-left"><span class="c-dim">·</span> 自动化构建脚本</span>
+                    <span><span class="sb-tag">cld</span><span class="sb-time">1d</span></span>
+                  </div>
+                </div>
+                <div class="sb-foot">
+                  <div><span class="c-cyan">右键</span> 菜单 · <span class="c-cyan">Alt+/</span> 搜索</div>
+                  <div><span class="c-violet">[⚙ 设置]</span> · Alt+Q 退出</div>
+                </div>
+              </div>
+
+              <div class="term-main" id="panelDraft">
+                <div class="tm-header">
+                  <span class="c-cyan">◀</span>
+                  <span class="tm-pill">NEW</span>
+                  <span>~/QcinSpace/&lt;auto&gt;</span>
+                  <span class="c-cyan">[pi]</span>
+                  <span class="c-dim">Alt+M 切换</span>
+                </div>
+                <div class="tm-content">
+                  <div class="draft-box">
+                    <div class="draft-title">Qcin — 输入任务并回车立即开始 (pi)</div>
+                    <div style="margin-top:6px;color:#eef2ff;">帮我写一个极简纯 Rust 终端双栏工具，左栏管理会话，右栏直通原生 PTY<span class="c-cyan">▏</span></div>
+                    <div style="margin-top:26px;font-size:12px;color:#64708f;">
+                      <span class="c-cyan">Enter</span> 发送启动 &nbsp; <span class="c-cyan">Shift/Alt+Enter</span> 换行 &nbsp; <span class="c-violet">Alt+M</span> 切换 Harness
+                    </div>
+                  </div>
+                  <div class="draft-bar">
+                    <span class="draft-chip">Harness: pi ▾</span>
+                    <span class="draft-send">[ 发送启动 ↵ ]</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="term-main" id="panelSession" style="display:none;">
+                <div class="tm-header">
+                  <span class="c-cyan">◀</span>
+                  <span class="tm-pill">WORKING</span>
+                  <span>Rust双栏终端工具</span>
+                  <span class="c-dim">(rust-dual-pane-tui)</span>
+                  <span class="c-cyan">[pi]</span>
+                </div>
+                <div class="tm-content" style="justify-content:flex-start;">
+                  <div class="session-log">
+                    <div><span class="c-cyan">&gt;_</span> <strong>Pi</strong> <span class="c-dim">(v1.11.0) · DeepSeek V4.x max</span></div>
+                    <div class="c-dim">directory &nbsp; ~/QcinSpace/rust-dual-pane-tui</div>
+                    <div class="tool-card">
+                      <div><span class="c-cyan">$</span> cargo build --release</div>
+                      <div class="c-green">Finished `release` profile [optimized] target(s) in 11.4s</div>
+                    </div>
+                    <div><span class="c-green">✓</span> 已生成单二进制 <strong>3.1 MB</strong>，支持 SGR 鼠标透传、DEC 2026 防闪烁与三端 ConPTY/PTY。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">Architecture</div>
+          <h2 data-i18n="feat_title">只留极致效率，砍掉一切冗余。</h2>
+          <p class="sec-desc" data-i18n="feat_desc">不重造聊天前端，不拖入 Electron 与数据库，把每一毫秒还给你的思考与代码。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-icon">⚡</div>
+            <h3 data-i18n="f1_t">免选目录 + AI 双重命名</h3>
+            <p data-i18n="f1_d">打开即在草稿态就绪。首句回车后自动复用当前模型同时生成中文会话题目与防冲突英文目录名，落盘到 ~/QcinSpace 立即开跑。</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">⌘</div>
+            <h3 data-i18n="f2_t">Harness 无关，一套通吃</h3>
+            <p data-i18n="f2_d">通过 config.toml 声明式接入 Pi、Codex、Claude Code、OpenCode 等任意 CLI，支持草稿态一键切换并自动匹配各自的续聊参数。</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🦀</div>
+            <h3 data-i18n="f3_t">3.1 MB 纯 Rust 单二进制</h3>
+            <p data-i18n="f3_d">标准库多线程架构、零 tokio、零运行时依赖，冷启动毫秒级。本地终端与 SSH 远程开发手感完全一致。</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">▣</div>
+            <h3 data-i18n="f4_t">原生 PTY 透传 + 防闪烁</h3>
+            <p data-i18n="f4_d">右侧直接运行原版 CLI TUI，完整保留你的配色主题、流式输出与快捷键；内置 DEC 2026 同步帧合并与 SGR 鼠标透传。</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">●</div>
+            <h3 data-i18n="f5_t">三态感知 + 完整右键菜单</h3>
+            <p data-i18n="f5_d">左栏实时区分运行中、等待确认、空闲与休眠状态；支持 Alt+/ 实时搜索、置顶、右键重命名、OSC 52 复制路径及一键彻底清理。</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">✦</div>
+            <h3 data-i18n="f6_t">零项目污染</h3>
+            <p data-i18n="f6_d">所有会话元数据集中存在系统状态目录，不在项目文件夹里残留任何隐藏文件；删除对话时连带清理工作目录与历史记录。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="download-section">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">Download</div>
+          <h2 data-i18n="dl_title">获取 Qcin</h2>
+          <p class="sec-desc">最新版本 <span id="dlVersion">v0.2.0</span> · 免费开源（MIT License）</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card dl-card" id="card-linux">
+            <div>
+              <div class="dl-head">
+                <h3>Linux</h3>
+                <span class="dl-badge" id="badge-linux" style="display:none;">当前系统</span>
+              </div>
+              <div class="dl-file">qcin-linux-x86_64.tar.gz</div>
+              <p style="margin-top:10px;" data-i18n="dl_linux_d">适用于 Fedora、Ubuntu、Arch 等主流 x86_64 发行版及 SSH 服务器。</p>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <a id="link-linux" class="btn-primary" href="#download">下载 Linux (x64)</a>
+              <div class="code-box">
+                <span id="cmd-linux">tar -xzf qcin-linux-x86_64.tar.gz && mv qcin ~/.local/bin/</span>
+                <button class="copy-btn" data-copy="cmd-linux" type="button">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card dl-card" id="card-windows">
+            <div>
+              <div class="dl-head">
+                <h3>Windows</h3>
+                <span class="dl-badge" id="badge-windows" style="display:none;">当前系统</span>
+              </div>
+              <div class="dl-file">qcin-windows-x86_64.zip</div>
+              <p style="margin-top:10px;" data-i18n="dl_win_d">原生 ConPTY + Windows Terminal 真彩色支持，自动兼容 npm .cmd CLI。</p>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <a id="link-windows" class="btn-primary" href="#download">下载 Windows (x64)</a>
+              <div class="code-box">
+                <span id="cmd-windows">Expand-Archive qcin-windows-x86_64.zip -DestinationPath $HOME\.local\bin</span>
+                <button class="copy-btn" data-copy="cmd-windows" type="button">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card dl-card" id="card-macos">
+            <div>
+              <div class="dl-head">
+                <h3>macOS</h3>
+                <span class="dl-badge" id="badge-macos" style="display:none;">当前系统</span>
+              </div>
+              <div class="dl-file">qcin-macos-arm64.tar.gz</div>
+              <p style="margin-top:10px;" data-i18n="dl_mac_d">Apple Silicon (arm64) 原生编译，完美适配 Ghostty、iTerm2 与内置终端。</p>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <a id="link-macos" class="btn-primary" href="#download">下载 macOS (arm64)</a>
+              <div class="code-box">
+                <span id="cmd-macos">tar -xzf qcin-macos-arm64.tar.gz && mv qcin /usr/local/bin/</span>
+                <button class="copy-btn" data-copy="cmd-macos" type="button">复制</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dl-footer">
+          <a id="link-sha" href="#download">SHA256SUMS.txt ↗</a>
+          <a id="link-releases" href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" data-i18n="dl_all">查看所有历史版本 ↗</a>
+          <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" data-i18n="dl_docs">快捷键与配置文档 ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>© 2026 Qcin · Built by <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" style="color:var(--text);">KFCheems</a></div>
+      <div class="foot-links">
+        <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">Repository</a>
+        <a id="foot-releases" href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const OWNER = "KFCheems";
+    const REPO_NAME = "qcin";
+    const FALLBACK_TAG = "v0.2.0";
+    const GH_WEB = ["https:/", "github.com", OWNER, REPO_NAME].join("/");
+    const GH_API_LATEST = ["https:/", "api.github.com", "repos", OWNER, REPO_NAME, "releases", "latest"].join("/");
+
+    const I18N = {
+      zh: {
+        nav_features: "特性", nav_download: "下载", nav_cta: "下载",
+        hero_title: "打开即输入，秒启你的 Coding Agent。",
+        hero_sub: "专为高频任务打造的极轻双栏终端 TUI。免去建目录与选路径的摩擦——敲下第一句话，AI 自动生成语义题目与不冲突目录并拉起 Pi、Codex、Claude 或 OpenCode。",
+        hero_all_platforms: "全部平台",
+        hero_meta: "Linux x64 · Windows x64 · macOS arm64 · 本地与 SSH 通吃 · 零 tokio 零外部依赖",
+        tab_draft: "新建草稿态", tab_session: "实时 PTY 会话态",
+        feat_title: "只留极致效率，砍掉一切冗余。",
+        feat_desc: "不重造聊天前端，不拖入 Electron 与数据库，把每一毫秒还给你的思考与代码。",
+        f1_t: "免选目录 + AI 双重命名",
+        f1_d: "打开即在草稿态就绪。首句回车后自动复用当前模型同时生成中文会话题目与防冲突英文目录名，落盘到 ~/QcinSpace 立即开跑。",
+        f2_t: "Harness 无关，一套通吃",
+        f2_d: "通过 config.toml 声明式接入 Pi、Codex、Claude Code、OpenCode 等任意 CLI，支持草稿态一键切换并自动匹配各自的续聊参数。",
+        f3_t: "3.1 MB 纯 Rust 单二进制",
+        f3_d: "标准库多线程架构、零 tokio、零运行时依赖，冷启动毫秒级。本地终端与 SSH 远程开发手感完全一致。",
+        f4_t: "原生 PTY 透传 + 防闪烁",
+        f4_d: "右侧直接运行原版 CLI TUI，完整保留你的配色主题、流式输出与快捷键；内置 DEC 2026 同步帧合并与 SGR 鼠标透传。",
+        f5_t: "三态感知 + 完整右键菜单",
+        f5_d: "左栏实时区分运行中、等待确认、空闲与休眠状态；支持 Alt+/ 实时搜索、置顶、右键重命名、OSC 52 复制路径及一键彻底清理。",
+        f6_t: "零项目污染",
+        f6_d: "所有会话元数据集中存在系统状态目录，不在项目文件夹里残留任何隐藏文件；删除对话时连带清理工作目录与历史记录。",
+        dl_title: "获取 Qcin",
+        dl_linux_d: "适用于 Fedora、Ubuntu、Arch 等主流 x86_64 发行版及 SSH 服务器。",
+        dl_win_d: "原生 ConPTY + Windows Terminal 真彩色支持，自动兼容 npm .cmd CLI。",
+        dl_mac_d: "Apple Silicon (arm64) 原生编译，完美适配 Ghostty、iTerm2 与内置终端。",
+        dl_all: "查看所有历史版本 ↗", dl_docs: "快捷键与配置文档 ↗",
+        dl_btn_linux: "下载 Linux (x64)", dl_btn_windows: "下载 Windows (x64)", dl_btn_macos: "下载 macOS (arm64)"
+      },
+      en: {
+        nav_features: "Features", nav_download: "Download", nav_cta: "Download",
+        hero_title: "Open, type, and launch your coding agent.",
+        hero_sub: "An ultra-light dual-pane terminal TUI built for instant capture. Skip creating folders—type your first prompt and Qcin names the session & directory automatically before spawning Pi, Codex, Claude, or OpenCode.",
+        hero_all_platforms: "All platforms",
+        hero_meta: "Linux x64 · Windows x64 · macOS arm64 · Local & SSH · Zero tokio, single binary",
+        tab_draft: "Instant Draft", tab_session: "Live PTY Session",
+        feat_title: "Built for speed, stripped of bloat.",
+        feat_desc: "No Electron, no re-invented chat bubbles, no database. Pure native terminal velocity.",
+        f1_t: "Zero-Folder Friction + AI Naming",
+        f1_d: "Launches straight into a draft prompt. One sidecar call generates both a readable session title and a collision-free folder slug in ~/QcinSpace.",
+        f2_t: "Harness-Agnostic by Design",
+        f2_d: "Declaratively configure Pi, Codex, Claude Code, OpenCode, or any CLI agent in config.toml with instant switching and automatic resume.",
+        f3_t: "3.1 MB Pure Rust Binary",
+        f3_d: "Standard-library multithreading with zero async runtime overhead. Millisecond startup locally or over SSH.",
+        f4_t: "Native PTY + Anti-Flicker",
+        f4_d: "Passes through your real CLI TUI untouched—preserving themes, streaming output, DEC 2026 synchronized frames, and SGR mouse events.",
+        f5_t: "3-State Status & Context Menu",
+        f5_d: "Live working/waiting/idle sidebar indicators, Alt+/ instant filter, pinning, right-click actions, OSC 52 clipboard copy, and clean deletion.",
+        f6_t: "Zero Workspace Pollution",
+        f6_d: "Session metadata lives cleanly outside your project folders. Deleting a session removes both files and agent history.",
+        dl_title: "Get Qcin.",
+        dl_linux_d: "For Fedora, Ubuntu, Arch, and headless x86_64 Linux servers over SSH.",
+        dl_win_d: "Native ConPTY & Windows Terminal TrueColor with automatic npm .cmd shim handling.",
+        dl_mac_d: "Native Apple Silicon (arm64) binary for Ghostty, iTerm2, and Terminal.app.",
+        dl_all: "All Releases on GitHub ↗", dl_docs: "Shortcuts & Docs ↗",
+        dl_btn_linux: "Download for Linux", dl_btn_windows: "Download for Windows", dl_btn_macos: "Download for macOS"
+      }
+    };
+
+    function detectOS() {
+      const ua = navigator.userAgent.toLowerCase();
+      if (ua.includes("win")) return "windows";
+      if (ua.includes("mac")) return "macos";
+      return "linux";
+    }
+
+    const os = detectOS();
+    let currentLang = "zh";
+    let releaseAssets = {
+      linux: `${GH_WEB}/releases/latest/download/qcin-linux-x86_64.tar.gz`,
+      windows: `${GH_WEB}/releases/latest/download/qcin-windows-x86_64.zip`,
+      macos: `${GH_WEB}/releases/latest/download/qcin-macos-arm64.tar.gz`,
+      sha: `${GH_WEB}/releases/latest/download/SHA256SUMS.txt`
+    };
+
+    function bindLinks() {
+      document.getElementById("link-linux").href = releaseAssets.linux;
+      document.getElementById("link-windows").href = releaseAssets.windows;
+      document.getElementById("link-macos").href = releaseAssets.macos;
+      document.getElementById("link-sha").href = releaseAssets.sha;
+      document.getElementById("link-releases").href = `${GH_WEB}/releases`;
+      document.getElementById("foot-releases").href = `${GH_WEB}/releases`;
+    }
+
+    function applyOSHighlight() {
+      const card = document.getElementById(`card-${os}`);
+      const badge = document.getElementById(`badge-${os}`);
+      if (card) card.classList.add("recommended");
+      if (badge) badge.style.display = "inline-block";
+      const heroBtn = document.getElementById("heroPrimaryBtn");
+      heroBtn.href = releaseAssets[os];
+      heroBtn.textContent = I18N[currentLang][`dl_btn_${os}`];
+    }
+
+    function applyLang(lang) {
+      currentLang = lang;
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.getElementById("langToggle").textContent = lang === "zh" ? "EN" : "中文";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (I18N[lang][key]) el.textContent = I18N[lang][key];
+      });
+      applyOSHighlight();
+    }
+
+    document.getElementById("langToggle").addEventListener("click", () => {
+      applyLang(currentLang === "zh" ? "en" : "zh");
+    });
+
+    document.querySelectorAll(".preview-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".preview-tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const isDraft = btn.dataset.tab === "draft";
+        document.getElementById("panelDraft").style.display = isDraft ? "flex" : "none";
+        document.getElementById("panelSession").style.display = isDraft ? "none" : "flex";
+        document.getElementById("sbNew").classList.toggle("active", isDraft);
+        document.getElementById("sbItem1").classList.toggle("active", !isDraft);
+      });
+    });
+
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = document.getElementById(btn.dataset.copy);
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.textContent.trim());
+          const orig = btn.textContent;
+          btn.textContent = currentLang === "zh" ? "已复制 ✓" : "Copied ✓";
+          setTimeout(() => (btn.textContent = orig), 1500);
+        } catch {}
+      });
+    });
+
+    async function loadLatestRelease() {
+      try {
+        const res = await fetch(GH_API_LATEST);
+        if (!res.ok) return;
+        const data = await res.json();
+        const tag = data.tag_name || FALLBACK_TAG;
+        document.getElementById("versionBadge").textContent = `${tag} · Rust Single Binary (~3.1 MB)`;
+        document.getElementById("termVer").textContent = tag;
+        document.getElementById("dlVersion").textContent = tag;
+        for (const a of data.assets || []) {
+          if (a.name.includes("linux")) releaseAssets.linux = a.browser_download_url;
+          if (a.name.includes("windows")) releaseAssets.windows = a.browser_download_url;
+          if (a.name.includes("macos")) releaseAssets.macos = a.browser_download_url;
+          if (a.name === "SHA256SUMS.txt") releaseAssets.sha = a.browser_download_url;
+        }
+        bindLinks();
+        applyOSHighlight();
+      } catch {}
+    }
+
+    bindLinks();
+    applyLang("zh");
+    loadLatestRelease();
+  </script>
+</body>
+</html>
