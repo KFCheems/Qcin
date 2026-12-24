@@ -35,6 +35,31 @@ pub enum ActiveView {
     Session(usize),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteAction {
+    NewDraft,
+    CycleHarness,
+    CopyPath,
+    CopyOutput,
+    RestartActive,
+    TogglePinActive,
+    RenameActive,
+    OpenActiveDir,
+    ToggleSidebar,
+    OpenSettings,
+    OpenHelp,
+    Quit,
+    JumpSession(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteEntry {
+    pub label: String,
+    pub hint: String,
+    pub category: &'static str,
+    pub action: PaletteAction,
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     None,
@@ -48,6 +73,183 @@ pub enum ModalState {
     ConfirmDelete(usize),
     Rename { idx: usize, input: String },
     Help,
+    CommandPalette {
+        query: String,
+        selected: usize,
+        scroll: usize,
+    },
+}
+
+pub fn palette_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
+    let w: u16 = 66.min(frame.width.saturating_sub(4)).max(36.min(frame.width));
+    let h: u16 = 18.min(frame.height.saturating_sub(2)).max(8.min(frame.height));
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let modal = Rect::new(x, y, w, h);
+    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
+    let list_rect = Rect::new(
+        modal.x + 1,
+        modal.y + 3,
+        modal.width.saturating_sub(2),
+        modal.height.saturating_sub(5),
+    );
+    (modal, input_rect, list_rect)
+}
+
+fn fuzzy_score(haystack: &str, needle: &str) -> Option<u8> {
+    if needle.is_empty() {
+        return Some(100);
+    }
+    let h = haystack.to_ascii_lowercase();
+    let n = needle.to_ascii_lowercase();
+    if h.starts_with(&n) {
+        return Some(100);
+    }
+    if h.contains(&n) {
+        return Some(80);
+    }
+    // Subsequence fuzzy match
+    let mut n_chars = n.chars().peekable();
+    for ch in h.chars() {
+        if let Some(&nc) = n_chars.peek() {
+            if ch == nc {
+                n_chars.next();
+            }
+        } else {
+            break;
+        }
+    }
+    if n_chars.peek().is_none() {
+        Some(50)
+    } else {
+        None
+    }
+}
+
+pub fn filter_palette_entries(
+    sessions: &[SessionItem],
+    active_session: Option<usize>,
+    query: &str,
+) -> Vec<PaletteEntry> {
+    let mut all: Vec<PaletteEntry> = vec![
+        PaletteEntry {
+            label: "新建草稿会话 (New Session)".to_string(),
+            hint: "Alt+N".to_string(),
+            category: "操作",
+            action: PaletteAction::NewDraft,
+        },
+        PaletteEntry {
+            label: "切换默认 Harness (Cycle Harness)".to_string(),
+            hint: "Alt+M".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleHarness,
+        },
+        PaletteEntry {
+            label: "折叠 / 展开左侧栏 (Toggle Sidebar)".to_string(),
+            hint: "Alt+B".to_string(),
+            category: "操作",
+            action: PaletteAction::ToggleSidebar,
+        },
+        PaletteEntry {
+            label: "打开设置浮层 (Settings)".to_string(),
+            hint: "Alt+,".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenSettings,
+        },
+        PaletteEntry {
+            label: "打开快捷键速查 (Help)".to_string(),
+            hint: "Alt+?".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenHelp,
+        },
+    ];
+
+    if let Some(idx) = active_session {
+        if let Some(item) = sessions.get(idx) {
+            let pin_label = if item.meta.pinned {
+                "取消置顶当前会话 (Unpin)"
+            } else {
+                "置顶当前会话 (Pin)"
+            };
+            all.push(PaletteEntry {
+                label: "复制当前会话目录路径 (Copy Path)".to_string(),
+                hint: "Alt+C".to_string(),
+                category: "当前",
+                action: PaletteAction::CopyPath,
+            });
+            all.push(PaletteEntry {
+                label: "复制当前终端画面内容 (Copy Output)".to_string(),
+                hint: "OSC52".to_string(),
+                category: "当前",
+                action: PaletteAction::CopyOutput,
+            });
+            all.push(PaletteEntry {
+                label: pin_label.to_string(),
+                hint: "Pin".to_string(),
+                category: "当前",
+                action: PaletteAction::TogglePinActive,
+            });
+            all.push(PaletteEntry {
+                label: "重命名当前会话标题 (Rename)".to_string(),
+                hint: "Rename".to_string(),
+                category: "当前",
+                action: PaletteAction::RenameActive,
+            });
+            all.push(PaletteEntry {
+                label: "在文件管理器打开当前目录 (Open Dir)".to_string(),
+                hint: "Open".to_string(),
+                category: "当前",
+                action: PaletteAction::OpenActiveDir,
+            });
+            all.push(PaletteEntry {
+                label: "重启当前会话进程 (Restart)".to_string(),
+                hint: "Restart".to_string(),
+                category: "当前",
+                action: PaletteAction::RestartActive,
+            });
+        }
+    }
+
+    for (i, item) in sessions.iter().enumerate() {
+        let st_icon = match item.cached_status {
+            SessionStatus::Working => "●",
+            SessionStatus::Blocked => "◐",
+            SessionStatus::Idle => "○",
+            SessionStatus::Dormant => "·",
+            SessionStatus::Exited => "×",
+        };
+        all.push(PaletteEntry {
+            label: format!("{st_icon} {}", item.meta.display_title()),
+            hint: format!("{} · {}", item.meta.harness, item.meta.name),
+            category: "会话",
+            action: PaletteAction::JumpSession(i),
+        });
+    }
+
+    all.push(PaletteEntry {
+        label: "退出 Qcin (Quit)".to_string(),
+        hint: "Alt+Q".to_string(),
+        category: "操作",
+        action: PaletteAction::Quit,
+    });
+
+    let q = query.trim();
+    if q.is_empty() {
+        return all;
+    }
+
+    let mut scored: Vec<(u8, usize, PaletteEntry)> = all
+        .into_iter()
+        .enumerate()
+        .filter_map(|(ord, entry)| {
+            let combined = format!("{} {} {}", entry.label, entry.hint, entry.category);
+            let score = fuzzy_score(&entry.label, q)
+                .or_else(|| fuzzy_score(&combined, q))?;
+            Some((score, ord, entry))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, e)| e).collect()
 }
 
 pub const CONTEXT_MENU_COUNT: usize = 7;
@@ -348,6 +550,24 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
         }
         ModalState::Rename { input, .. } => draw_rename_modal(frame, input),
         ModalState::Help => draw_help_modal(frame),
+        ModalState::CommandPalette {
+            query,
+            selected,
+            scroll,
+        } => {
+            let active_session = match state.active_view {
+                ActiveView::Session(i) => Some(i),
+                ActiveView::Draft => None,
+            };
+            draw_command_palette(
+                frame,
+                state.sessions,
+                active_session,
+                query,
+                *selected,
+                *scroll,
+            );
+        }
     }
 
     areas
@@ -368,20 +588,49 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         .unwrap_or("QcinSpace")
         .to_string();
 
+    let working_cnt = state
+        .sessions
+        .iter()
+        .filter(|s| s.cached_status == SessionStatus::Working)
+        .count();
+    let blocked_cnt = state
+        .sessions
+        .iter()
+        .filter(|s| s.cached_status == SessionStatus::Blocked)
+        .count();
+
+    let mut title_spans = vec![
+        Span::styled(
+            " QCIN ",
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {ws_name} "), Style::default().fg(TEXT_MUTED)),
+    ];
+    if working_cnt > 0 {
+        title_spans.push(Span::styled(
+            format!("●{working_cnt} "),
+            Style::default()
+                .fg(STATUS_WORKING)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if blocked_cnt > 0 {
+        title_spans.push(Span::styled(
+            format!("◐{blocked_cnt} "),
+            Style::default()
+                .fg(STATUS_BLOCKED)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(BG_PANEL))
-        .title(Line::from(vec![
-            Span::styled(
-                " QCIN ",
-                Style::default()
-                    .fg(Color::Rgb(12, 14, 22))
-                    .bg(ACCENT_CYAN)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" {ws_name} "), Style::default().fg(TEXT_MUTED)),
-        ]));
+        .title(Line::from(title_spans));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1087,6 +1336,7 @@ fn draw_help_modal(frame: &mut Frame) {
     frame.render_widget(block, area);
 
     let rows: &[(&str, &str)] = &[
+        ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
         ("Enter / Shift+Enter", "草稿态发送启动 / 多行换行"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
@@ -1126,6 +1376,129 @@ fn draw_help_modal(frame: &mut Frame) {
         ))),
         close_btn,
     );
+}
+
+fn draw_command_palette(
+    frame: &mut Frame,
+    sessions: &[SessionItem],
+    active_session: Option<usize>,
+    query: &str,
+    selected: usize,
+    scroll: usize,
+) {
+    let (modal, input_rect, list_rect) = palette_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let entries = filter_palette_entries(sessions, active_session, query);
+    let total = entries.len();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT_CYAN))
+        .style(Style::default().bg(Color::Rgb(16, 20, 32)))
+        .title(Span::styled(
+            format!(" ⚡ 命令面板 ({total}) · ↑↓/鼠标选择 · Enter 执行 · Esc 关闭 "),
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    // Search input line
+    let input_line = Line::from(vec![
+        Span::styled(
+            " ❯ ",
+            Style::default()
+                .fg(STATUS_WORKING)
+                .add_modifier(Modifier::BOLD),
+        ),
+        if query.is_empty() {
+            Span::styled("输入命令或会话关键词...", Style::default().fg(TEXT_MUTED))
+        } else {
+            Span::styled(query, Style::default().fg(TEXT_MAIN))
+        },
+        Span::styled("▏", Style::default().fg(ACCENT_CYAN)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(input_line).style(Style::default().bg(Color::Rgb(24, 30, 48))),
+        input_rect,
+    );
+
+    // Subtle divider
+    if modal.height > 4 {
+        let div_rect = Rect::new(modal.x + 1, modal.y + 2, modal.width.saturating_sub(2), 1);
+        let div = "─".repeat(div_rect.width as usize);
+        frame.render_widget(
+            Paragraph::new(Span::styled(div, Style::default().fg(BORDER_DIM))),
+            div_rect,
+        );
+    }
+
+    // Filtered list
+    let list_h = list_rect.height as usize;
+    let inner_w = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for (rel_idx, entry) in entries.iter().skip(scroll).take(list_h).enumerate() {
+        let abs_idx = scroll + rel_idx;
+        let is_sel = abs_idx == selected;
+        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let cat_fg = match entry.category {
+            "当前" => STATUS_WORKING,
+            "会话" => ACCENT_VIOLET,
+            _ => ACCENT_CYAN,
+        };
+        let hint_max = 22usize.min(inner_w / 3);
+        let (hint_txt, hint_w) = truncate_display_width(&entry.hint, hint_max);
+        let label_max = inner_w.saturating_sub(10 + hint_w);
+        let (label_txt, label_w) = truncate_display_width(&entry.label, label_max);
+        let pad = inner_w.saturating_sub(9 + label_w + hint_w);
+        let prefix = if is_sel { " ▶ " } else { "   " };
+
+        lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(ACCENT_CYAN).bg(row_bg)),
+            Span::styled(
+                format!("[{}] ", entry.category),
+                Style::default().fg(cat_fg).bg(row_bg),
+            ),
+            Span::styled(
+                label_txt,
+                Style::default()
+                    .fg(if is_sel { TEXT_MAIN } else { Color::Rgb(205, 212, 230) })
+                    .bg(row_bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)),
+            Span::styled(hint_txt, Style::default().fg(TEXT_MUTED).bg(row_bg)),
+        ]));
+    }
+
+    if entries.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   (未找到匹配的命令或会话)",
+            Style::default().fg(TEXT_MUTED),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    // Bottom hint line
+    if modal.height > 5 {
+        let foot = Rect::new(
+            modal.x + 1,
+            modal.y + modal.height - 2,
+            modal.width.saturating_sub(2),
+            1,
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "  支持中文/英文子串与首字母模糊匹配 · 滚轮翻页 · 点击即执行",
+                Style::default().fg(TEXT_MUTED),
+            )),
+            foot,
+        );
+    }
 }
 
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
@@ -1205,4 +1578,64 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(v[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::SessionMeta;
+    use std::path::PathBuf;
+
+    fn mock_session(name: &str, title: &str, harness: &str) -> SessionItem {
+        SessionItem {
+            meta: SessionMeta {
+                name: name.to_string(),
+                title: title.to_string(),
+                harness: harness.to_string(),
+                created_at: 100,
+                last_active_at: 100,
+                pinned: false,
+                custom_path: None,
+            },
+            path: PathBuf::from(format!("/tmp/{name}")),
+            runtime: None,
+            cached_status: SessionStatus::Idle,
+            has_unread: false,
+        }
+    }
+
+    #[test]
+    fn palette_filters_chinese_and_fuzzy_queries() {
+        let sessions = vec![
+            mock_session("gateway-timeout", "排查网关超时", "pi"),
+            mock_session("rust-pty-fix", "修复PTY防闪烁", "codex"),
+        ];
+        // Active session exposes session-scoped actions
+        let all = filter_palette_entries(&sessions, Some(0), "");
+        assert!(all.iter().any(|e| e.action == PaletteAction::CopyOutput));
+        assert!(all.iter().any(|e| e.action == PaletteAction::JumpSession(1)));
+
+        // Draft mode hides session-scoped actions
+        let draft_only = filter_palette_entries(&sessions, None, "");
+        assert!(!draft_only.iter().any(|e| e.action == PaletteAction::CopyOutput));
+
+        // Chinese substring match finds session directly
+        let cn = filter_palette_entries(&sessions, Some(0), "网关");
+        assert_eq!(cn.len(), 1);
+        assert_eq!(cn[0].action, PaletteAction::JumpSession(0));
+
+        // Fuzzy subsequence match finds Restart action ("rst" -> "Restart")
+        let fz = filter_palette_entries(&sessions, Some(0), "rst");
+        assert!(fz.iter().any(|e| e.action == PaletteAction::RestartActive));
+    }
+
+    #[test]
+    fn fuzzy_score_ranks_prefix_over_substring_over_subsequence() {
+        let s_prefix = fuzzy_score("Restart Session", "res").unwrap();
+        let s_sub = fuzzy_score("Open Restart", "res").unwrap();
+        let s_fuzzy = fuzzy_score("Rust Engine Start", "res").unwrap();
+        assert!(s_prefix > s_sub);
+        assert!(s_sub > s_fuzzy);
+        assert_eq!(fuzzy_score("hello", "xyz"), None);
+    }
 }

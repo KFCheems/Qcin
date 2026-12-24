@@ -30,9 +30,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
-    compute_layout, confirm_delete_rects, context_menu_rect, draw, help_modal_rects,
-    rename_modal_rects, settings_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState,
-    RenderState, SettingsModal, CONTEXT_MENU_COUNT,
+    compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
+    help_modal_rects, palette_modal_rects, rename_modal_rects, settings_modal_rects, ActiveView,
+    FocusPane, LayoutAreas, ModalState, PaletteAction, RenderState, SettingsModal,
+    CONTEXT_MENU_COUNT,
 };
 
 struct TerminalGuard;
@@ -580,6 +581,73 @@ impl App {
         });
     }
 
+    fn active_session_index(&self) -> Option<usize> {
+        match self.active_view {
+            ActiveView::Session(idx) => Some(idx),
+            ActiveView::Draft => None,
+        }
+    }
+
+    fn execute_palette_action(&mut self, action: PaletteAction) {
+        self.modal = ModalState::None;
+        match action {
+            PaletteAction::NewDraft => {
+                self.search_active = false;
+                self.active_view = ActiveView::Draft;
+                self.focus = FocusPane::Main;
+            }
+            PaletteAction::CycleHarness => {
+                self.cycle_draft_harness();
+            }
+            PaletteAction::CopyPath => {
+                if let Some(idx) = self.active_session_index() {
+                    self.execute_context_action(idx, 2);
+                }
+            }
+            PaletteAction::CopyOutput => {
+                if let Some(idx) = self.active_session_index() {
+                    self.execute_context_action(idx, 3);
+                }
+            }
+            PaletteAction::TogglePinActive => {
+                if let Some(idx) = self.active_session_index() {
+                    self.toggle_pin(idx);
+                }
+            }
+            PaletteAction::RenameActive => {
+                if let Some(idx) = self.active_session_index() {
+                    self.execute_context_action(idx, 1);
+                }
+            }
+            PaletteAction::OpenActiveDir => {
+                if let Some(idx) = self.active_session_index() {
+                    self.execute_context_action(idx, 4);
+                }
+            }
+            PaletteAction::RestartActive => {
+                if let Some(idx) = self.active_session_index() {
+                    self.execute_context_action(idx, 5);
+                }
+            }
+            PaletteAction::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+            }
+            PaletteAction::OpenSettings => {
+                self.modal = ModalState::Settings(SettingsModal::from_config(&self.config));
+            }
+            PaletteAction::OpenHelp => {
+                self.modal = ModalState::Help;
+            }
+            PaletteAction::Quit => {
+                self.should_quit = true;
+            }
+            PaletteAction::JumpSession(idx) => {
+                self.select_session(idx);
+                self.focus = FocusPane::Main;
+            }
+        }
+    }
+
     fn save_settings_modal(&mut self, sm: &SettingsModal) {
         let old_ws = self.config.resolved_workspace_dir();
         self.config.workspace_dir = sm.workspace_dir.trim().to_string();
@@ -641,6 +709,14 @@ impl App {
                     self.search_active = true;
                     self.sidebar_scroll = 0;
                     self.focus = FocusPane::Sidebar;
+                    return;
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') => {
+                    self.modal = ModalState::CommandPalette {
+                        query: String::new(),
+                        selected: 0,
+                        scroll: 0,
+                    };
                     return;
                 }
                 KeyCode::Char('?') => {
@@ -837,8 +913,11 @@ impl App {
         let mut next_modal: Option<ModalState> = None;
         let mut toast_msg: Option<String> = None;
         let mut exec_ctx: Option<(usize, usize)> = None;
+        let mut exec_palette: Option<PaletteAction> = None;
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
+        let active_session = self.active_session_index();
+        let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -953,6 +1032,55 @@ impl App {
                 }
                 _ => {}
             },
+            ModalState::CommandPalette {
+                query,
+                selected,
+                scroll,
+            } => {
+                let entries = filter_palette_entries(&self.sessions, active_session, query);
+                let len = entries.len();
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + palette_list_h {
+                                *scroll = *selected + 1 - palette_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + palette_list_h {
+                                *scroll = *selected + 1 - palette_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(entry) = entries.get(*selected) {
+                            exec_palette = Some(entry.action.clone());
+                        } else {
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        query.push(c);
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -963,6 +1091,9 @@ impl App {
         }
         if let Some((idx, action)) = exec_ctx {
             self.execute_context_action(idx, action);
+        }
+        if let Some(action) = exec_palette {
+            self.execute_palette_action(action);
         }
         if let Some(idx) = do_delete {
             self.delete_session(idx);
@@ -983,6 +1114,68 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // -1. CommandPalette mouse hover, click, scroll
+        if let ModalState::CommandPalette {
+            ref query,
+            selected,
+            scroll,
+        } = self.modal
+        {
+            let query_owned = query.clone();
+            let (modal, _, list_rect) = palette_modal_rects(self.last_frame);
+            let entries =
+                filter_palette_entries(&self.sessions, self.active_session_index(), &query_owned);
+            let len = entries.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len && idx != selected {
+                            self.modal = ModalState::CommandPalette {
+                                query: query_owned,
+                                selected: idx,
+                                scroll,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if let Some(entry) = entries.get(idx) {
+                            self.execute_palette_action(entry.action.clone());
+                            return;
+                        }
+                    } else if !in_rect(modal, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    let next_scroll = scroll.saturating_sub(1);
+                    let next_sel = selected.min(next_scroll + list_h.saturating_sub(1));
+                    self.modal = ModalState::CommandPalette {
+                        query: query_owned,
+                        selected: next_sel,
+                        scroll: next_scroll,
+                    };
+                }
+                MouseEventKind::ScrollDown => {
+                    if scroll + list_h < len {
+                        let next_scroll = scroll + 1;
+                        let next_sel = selected.max(next_scroll);
+                        self.modal = ModalState::CommandPalette {
+                            query: query_owned,
+                            selected: next_sel,
+                            scroll: next_scroll,
+                        };
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // 0. Help modal mouse click
         if matches!(self.modal, ModalState::Help) {
             if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
@@ -1332,6 +1525,16 @@ impl App {
                 input.push_str(&clean_single);
                 return;
             }
+            ModalState::CommandPalette {
+                query,
+                selected,
+                scroll,
+            } => {
+                query.push_str(&clean_single);
+                *selected = 0;
+                *scroll = 0;
+                return;
+            }
             ModalState::None => {}
             _ => return,
         }
@@ -1383,7 +1586,7 @@ fn main() -> io::Result<()> {
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
-             Shortcuts: Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
+             Shortcuts: Alt+P palette | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
             env!("CARGO_PKG_VERSION"),
             QcinConfig::config_path().display()
         );
