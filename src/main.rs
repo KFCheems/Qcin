@@ -26,8 +26,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
-    compute_layout, context_menu_rect, draw, ActiveView, FocusPane, LayoutAreas, ModalState,
-    RenderState, SettingsModal, CONTEXT_MENU_ITEMS,
+    compute_layout, confirm_delete_rects, context_menu_rect, draw, ActiveView, FocusPane,
+    LayoutAreas, ModalState, RenderState, SettingsModal, CONTEXT_MENU_ITEMS,
 };
 
 struct TerminalGuard;
@@ -655,6 +655,26 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // Handle clicks on ConfirmDelete modal buttons
+        if let ModalState::ConfirmDelete(idx) = self.modal {
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                let (modal, confirm_btn, cancel_btn) = confirm_delete_rects(self.last_frame);
+                let in_rect = |r: ratatui::layout::Rect| {
+                    mouse.column >= r.x
+                        && mouse.column < r.x + r.width
+                        && mouse.row >= r.y
+                        && mouse.row < r.y + r.height
+                };
+                if in_rect(confirm_btn) {
+                    self.modal = ModalState::None;
+                    self.delete_session(idx);
+                } else if in_rect(cancel_btn) || !in_rect(modal) {
+                    self.modal = ModalState::None;
+                }
+            }
+            return;
+        }
+
         // Handle clicks on open ContextMenu first
         if let ModalState::ContextMenu { idx, x, y, .. } = self.modal {
             let area = context_menu_rect(x, y, self.last_frame);

@@ -650,8 +650,26 @@ fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: u
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
+    let w: u16 = 56.min(frame.width);
+    let h: u16 = 9.min(frame.height);
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + frame.height.saturating_sub(h) / 2;
+    let modal = Rect::new(x, y, w, h);
+
+    let btn_y = modal.y + modal.height.saturating_sub(3);
+    let confirm_btn = Rect::new(modal.x + 4, btn_y, 18.min(modal.width.saturating_sub(6)), 1);
+    let cancel_btn = Rect::new(
+        confirm_btn.x + confirm_btn.width + 4,
+        btn_y,
+        14.min(modal.width.saturating_sub(confirm_btn.width + 8)),
+        1,
+    );
+    (modal, confirm_btn, cancel_btn)
+}
+
 fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
-    let area = centered_rect(58, 28, frame.area());
+    let (area, confirm_btn, cancel_btn) = confirm_delete_rects(frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -677,18 +695,29 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
             "  将同时删除工作目录内全部文件与会话记录。",
             Style::default().fg(TEXT_MUTED),
         )),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "  [y / Enter] 确认删除  ",
-                Style::default()
-                    .fg(ACCENT_PINK)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  [n / Esc] 取消", Style::default().fg(TEXT_MUTED)),
-        ]),
     ];
     frame.render_widget(Paragraph::new(text), inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 确认删除 (Y) ] ",
+            Style::default()
+                .fg(Color::Rgb(16, 12, 18))
+                .bg(ACCENT_PINK)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        confirm_btn,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "  [ 取消 (N) ] ",
+            Style::default()
+                .fg(TEXT_MAIN)
+                .bg(Color::Rgb(54, 60, 82))
+                .add_modifier(Modifier::BOLD),
+        ))),
+        cancel_btn,
+    );
 }
 
 fn draw_rename_modal(frame: &mut Frame, input: &str) {
