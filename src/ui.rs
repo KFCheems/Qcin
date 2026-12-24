@@ -38,8 +38,28 @@ pub enum ActiveView {
 pub enum ModalState {
     None,
     Settings(SettingsModal),
+    ContextMenu {
+        idx: usize,
+        x: u16,
+        y: u16,
+        selected: usize,
+    },
     ConfirmDelete(usize),
     Rename { idx: usize, input: String },
+}
+
+pub const CONTEXT_MENU_ITEMS: [&str; 3] = [
+    "重命名标题 (Rename)",
+    "打开目录 (Open Dir)",
+    "删除对话及内容 (Delete)",
+];
+
+pub fn context_menu_rect(x: u16, y: u16, frame: Rect) -> Rect {
+    let w: u16 = 28;
+    let h: u16 = (CONTEXT_MENU_ITEMS.len() as u16) + 2;
+    let rx = x.min(frame.width.saturating_sub(w));
+    let ry = y.min(frame.height.saturating_sub(h));
+    Rect::new(rx, ry, w.min(frame.width), h.min(frame.height))
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +157,14 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     match state.modal {
         ModalState::None => {}
         ModalState::Settings(sm) => draw_settings_modal(frame, sm, state.config),
+        ModalState::ContextMenu { idx, x, y, selected } => {
+            let title = state
+                .sessions
+                .get(*idx)
+                .map(|s| s.meta.display_title())
+                .unwrap_or("Session");
+            draw_context_menu(frame, title, *x, *y, *selected);
+        }
         ModalState::ConfirmDelete(idx) => {
             if let Some(item) = state.sessions.get(*idx) {
                 draw_confirm_delete(frame, item.meta.display_title(), &item.meta.name);
@@ -568,34 +596,97 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal, _cfg: &QcinConfig)
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn draw_context_menu(frame: &mut Frame, title: &str, x: u16, y: u16, selected: usize) {
+    let area = context_menu_rect(x, y, frame.area());
+    frame.render_widget(Clear, area);
+
+    let (short_title, _) = truncate_display_width(title, 20);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT_CYAN))
+        .style(Style::default().bg(Color::Rgb(22, 26, 40)))
+        .title(Span::styled(
+            format!(" {short_title} "),
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let lines: Vec<Line> = CONTEXT_MENU_ITEMS
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let is_sel = i == selected;
+            let is_danger = i == 2;
+            let fg = if is_danger {
+                ACCENT_PINK
+            } else if is_sel {
+                TEXT_MAIN
+            } else {
+                Color::Rgb(195, 202, 220)
+            };
+            let bg = if is_sel {
+                BG_SELECTED
+            } else {
+                Color::Rgb(22, 26, 40)
+            };
+            let prefix = if is_sel { " ▶ " } else { "   " };
+            Line::from(Span::styled(
+                format!("{prefix}{label:<23}"),
+                Style::default()
+                    .fg(fg)
+                    .bg(bg)
+                    .add_modifier(if is_sel || is_danger {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ))
+        })
+        .collect();
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str) {
-    let area = centered_rect(54, 24, frame.area());
+    let area = centered_rect(58, 28, frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT_PINK))
         .style(Style::default().bg(Color::Rgb(28, 18, 28)))
-        .title(" Delete Session & Folder ");
+        .title(" 删除对话及全部内容 ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  Delete ", Style::default().fg(TEXT_MAIN)),
+            Span::styled("  确认删除 ", Style::default().fg(TEXT_MAIN)),
             Span::styled(
                 format!("{title} ({slug})"),
                 Style::default()
                     .fg(ACCENT_PINK)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" and its directory?", Style::default().fg(TEXT_MAIN)),
+            Span::styled(" ?", Style::default().fg(TEXT_MAIN)),
         ]),
-        Line::from(""),
         Line::from(Span::styled(
-            "  [y] Confirm delete    [n / Esc] Cancel",
+            "  将同时删除工作目录内全部文件与会话记录。",
             Style::default().fg(TEXT_MUTED),
         )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  [y / Enter] 确认删除  ",
+                Style::default()
+                    .fg(ACCENT_PINK)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  [n / Esc] 取消", Style::default().fg(TEXT_MUTED)),
+        ]),
     ];
     frame.render_widget(Paragraph::new(text), inner);
 }

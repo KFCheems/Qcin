@@ -20,10 +20,15 @@ use ratatui::Terminal;
 use session::{load_sessions, now_secs, save_sessions, spawn_harness_pty, SessionItem, SessionMeta, SessionStatus};
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
-use ui::{compute_layout, draw, ActiveView, FocusPane, LayoutAreas, ModalState, RenderState, SettingsModal};
+use ui::{
+    compute_layout, context_menu_rect, draw, ActiveView, FocusPane, LayoutAreas, ModalState,
+    RenderState, SettingsModal, CONTEXT_MENU_ITEMS,
+};
 
 struct TerminalGuard;
 
@@ -74,6 +79,7 @@ struct App {
     modal: ModalState,
     toast: Option<(String, Instant)>,
     last_areas: LayoutAreas,
+    last_frame: ratatui::layout::Rect,
     should_quit: bool,
 }
 
@@ -96,6 +102,7 @@ impl App {
             modal: ModalState::None,
             toast: None,
             last_areas: LayoutAreas::default(),
+            last_frame: ratatui::layout::Rect::default(),
             should_quit: false,
         }
     }
@@ -433,12 +440,85 @@ impl App {
         }
     }
 
+    fn execute_context_action(&mut self, idx: usize, action: usize) {
+        self.modal = ModalState::None;
+        match action {
+            0 => {
+                if let Some(item) = self.sessions.get(idx) {
+                    self.modal = ModalState::Rename {
+                        idx,
+                        input: item.meta.display_title().to_string(),
+                    };
+                }
+            }
+            1 => {
+                if let Some(item) = self.sessions.get(idx) {
+                    open_in_file_manager(&item.path);
+                    self.set_toast(format!("Opened {}", item.meta.name));
+                }
+            }
+            2 => {
+                if idx < self.sessions.len() {
+                    self.modal = ModalState::ConfirmDelete(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn delete_session(&mut self, target_idx: usize) {
+        if target_idx >= self.sessions.len() {
+            return;
+        }
+        let mut item = self.sessions.remove(target_idx);
+        if let Some(ref mut rt) = item.runtime {
+            rt.kill();
+        }
+        cleanup_pi_session_history(&item.path);
+        let _ = fs::remove_dir_all(&item.path);
+        save_sessions(&self.sessions);
+
+        self.active_view = match self.active_view {
+            ActiveView::Session(cur) if cur == target_idx => ActiveView::Draft,
+            ActiveView::Session(cur) if cur > target_idx => ActiveView::Session(cur - 1),
+            other => other,
+        };
+        if self.sidebar_scroll > 0 && self.sidebar_scroll >= self.sessions.len() {
+            self.sidebar_scroll = self.sessions.len().saturating_sub(1);
+        }
+        self.focus = FocusPane::Main;
+        self.set_toast(format!("已删除 {} ({})", item.meta.display_title(), item.meta.name));
+    }
+
     fn handle_modal_key(&mut self, key: KeyEvent) {
         let mut next_modal: Option<ModalState> = None;
         let mut toast_msg: Option<String> = None;
+        let mut exec_ctx: Option<(usize, usize)> = None;
+        let mut do_delete: Option<usize> = None;
 
         match &mut self.modal {
             ModalState::None => {}
+            ModalState::ContextMenu { idx, selected, .. } => match key.code {
+                KeyCode::Esc => next_modal = Some(ModalState::None),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let len = CONTEXT_MENU_ITEMS.len();
+                    *selected = (*selected + len - 1) % len;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let len = CONTEXT_MENU_ITEMS.len();
+                    *selected = (*selected + 1) % len;
+                }
+                KeyCode::Enter => {
+                    exec_ctx = Some((*idx, *selected));
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') => {
+                    exec_ctx = Some((*idx, 2));
+                }
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    exec_ctx = Some((*idx, 0));
+                }
+                _ => {}
+            },
             ModalState::Settings(sm) => match key.code {
                 KeyCode::Esc => next_modal = Some(ModalState::None),
                 KeyCode::Up | KeyCode::BackTab => {
@@ -506,18 +586,8 @@ impl App {
             ModalState::ConfirmDelete(idx) => {
                 let target_idx = *idx;
                 match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        if target_idx < self.sessions.len() {
-                            let mut item = self.sessions.remove(target_idx);
-                            if let Some(ref mut rt) = item.runtime {
-                                rt.kill();
-                            }
-                            let _ = fs::remove_dir_all(&item.path);
-                            save_sessions(&self.sessions);
-                            self.active_view = ActiveView::Draft;
-                            self.focus = FocusPane::Main;
-                            toast_msg = Some(format!("Deleted {}", item.meta.name));
-                        }
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        do_delete = Some(target_idx);
                         next_modal = Some(ModalState::None);
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -551,16 +621,90 @@ impl App {
         if let Some(m) = next_modal {
             self.modal = m;
         }
+        if let Some((idx, action)) = exec_ctx {
+            self.execute_context_action(idx, action);
+        }
+        if let Some(idx) = do_delete {
+            self.delete_session(idx);
+        }
         if let Some(t) = toast_msg {
             self.set_toast(t);
         }
     }
 
+    fn sidebar_session_at(&self, column: u16, row: u16) -> Option<usize> {
+        let sb = self.last_areas.sidebar;
+        if !self.sidebar_visible
+            || column < sb.x
+            || column >= sb.x + sb.width
+            || row < sb.y
+            || row >= sb.y + sb.height
+        {
+            return None;
+        }
+        let rel_y = row.checked_sub(sb.y + 1)? as usize;
+        if rel_y == 0 {
+            return None;
+        }
+        let idx = self.sidebar_scroll + (rel_y - 1);
+        if idx < self.sessions.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // Handle clicks on open ContextMenu first
+        if let ModalState::ContextMenu { idx, x, y, .. } = self.modal {
+            let area = context_menu_rect(x, y, self.last_frame);
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if mouse.column > area.x
+                        && mouse.column + 1 < area.x + area.width
+                        && mouse.row > area.y
+                        && mouse.row + 1 < area.y + area.height
+                    {
+                        let item_idx = (mouse.row - area.y - 1) as usize;
+                        if item_idx < CONTEXT_MENU_ITEMS.len() {
+                            self.execute_context_action(idx, item_idx);
+                            return;
+                        }
+                    }
+                    self.modal = ModalState::None;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if let Some(new_idx) = self.sidebar_session_at(mouse.column, mouse.row) {
+                        self.modal = ModalState::ContextMenu {
+                            idx: new_idx,
+                            x: mouse.column,
+                            y: mouse.row,
+                            selected: 0,
+                        };
+                    } else {
+                        self.modal = ModalState::None;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if !matches!(self.modal, ModalState::None) {
             return;
         }
+
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Right) => {
+                if let Some(idx) = self.sidebar_session_at(mouse.column, mouse.row) {
+                    self.modal = ModalState::ContextMenu {
+                        idx,
+                        x: mouse.column,
+                        y: mouse.row,
+                        selected: 2,
+                    };
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let sb = self.last_areas.sidebar;
                 if self.sidebar_visible
@@ -689,6 +833,7 @@ fn main() -> io::Result<()> {
 
         let size = terminal.size()?;
         let total = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+        app.last_frame = total;
         let new_areas = compute_layout(total, app.sidebar_visible);
         if new_areas.pty_area != app.last_areas.pty_area {
             app.last_areas = new_areas;
@@ -733,4 +878,55 @@ fn main() -> io::Result<()> {
 
     save_sessions(&app.sessions);
     Ok(())
+}
+
+fn open_in_file_manager(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("explorer");
+        c.arg(path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Remove Pi's per-directory session history folder (e.g. ~/.pi/agent/sessions/--home-user-QcinSpace-slug--).
+fn cleanup_pi_session_history(session_dir: &Path) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let agent_dir = std::env::var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".pi").join("agent"));
+    let sessions_root = agent_dir.join("sessions");
+    if !sessions_root.is_dir() {
+        return;
+    }
+    let abs = fs::canonicalize(session_dir).unwrap_or_else(|_| session_dir.to_path_buf());
+    let raw = abs.to_string_lossy();
+    let encoded: String = raw
+        .trim_start_matches(['/', '\\'])
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' { '-' } else { c })
+        .collect();
+    let candidate = sessions_root.join(format!("--{encoded}--"));
+    if candidate.is_dir() {
+        let _ = fs::remove_dir_all(candidate);
+    }
 }
