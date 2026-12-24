@@ -6,11 +6,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
-pub struct NamingResult {
+pub struct InstantWorkspace {
     pub slug: String,
     pub title: String,
     pub path: PathBuf,
-    pub used_llm: bool,
+    pub elapsed_ms: u128,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsyncTitleResult {
+    pub title: String,
     pub elapsed_ms: u128,
 }
 
@@ -20,52 +25,45 @@ struct LlmNamePayload {
     title: Option<String>,
 }
 
-/// Generate a collision-free folder name + human-readable session title and create the directory.
-pub fn create_named_workspace(
+/// Immediately create a collision-free local session directory (<1ms, zero network I/O)
+/// so the Coding Agent PTY can launch with 0ms perceived latency while AI naming runs async.
+pub fn create_instant_workspace(
     workspace_dir: &Path,
     prompt: &str,
-    endpoint: Option<&ResolvedEndpoint>,
-    timeout_ms: u64,
-) -> Result<NamingResult, String> {
+) -> Result<InstantWorkspace, String> {
     let start = std::time::Instant::now();
     fs::create_dir_all(workspace_dir)
         .map_err(|e| format!("failed to create workspace root {}: {e}", workspace_dir.display()))?;
 
-    let mut used_llm = false;
-    let mut llm_slug = String::new();
-    let mut llm_title = String::new();
-
-    if let Some(ep) = endpoint {
-        if let Some((s, t)) = request_llm_name(ep, prompt, timeout_ms) {
-            used_llm = true;
-            llm_slug = s;
-            llm_title = t;
-        }
-    }
-
-    let clean_slug = sanitize_slug(&llm_slug);
-    let base_slug = if clean_slug.is_empty() {
-        fallback_slug(prompt)
-    } else {
-        clean_slug
-    };
-
-    let clean_title = llm_title.trim().replace('\n', " ");
-    let final_title = if clean_title.is_empty() {
-        fallback_title(prompt)
-    } else {
-        clean_title.chars().take(24).collect()
-    };
-
+    let base_slug = fallback_slug(prompt);
+    let title = fallback_title(prompt);
     let (final_slug, final_path) = unique_dir_name(workspace_dir, &base_slug);
     fs::create_dir_all(&final_path)
         .map_err(|e| format!("failed to create session dir {}: {e}", final_path.display()))?;
 
-    Ok(NamingResult {
+    Ok(InstantWorkspace {
         slug: final_slug,
-        title: final_title,
+        title,
         path: final_path,
-        used_llm,
+        elapsed_ms: start.elapsed().as_millis(),
+    })
+}
+
+/// Request a concise AI-generated session title in the background without blocking PTY startup.
+pub fn request_llm_title(
+    ep: &ResolvedEndpoint,
+    prompt: &str,
+    timeout_ms: u64,
+) -> Option<AsyncTitleResult> {
+    let start = std::time::Instant::now();
+    let (_slug, raw_title) = request_llm_name(ep, prompt, timeout_ms)?;
+    let clean_title = raw_title.trim().replace('\n', " ");
+    if clean_title.is_empty() {
+        return None;
+    }
+    let title: String = clean_title.chars().take(24).collect();
+    Some(AsyncTitleResult {
+        title,
         elapsed_ms: start.elapsed().as_millis(),
     })
 }
@@ -255,5 +253,30 @@ mod tests {
         let (slug, _) = unique_dir_name(&tmp, "demo");
         assert_eq!(slug, "demo-2");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn instant_workspace_creates_collision_free_dir_and_truncates_title() {
+        let tmp = std::env::temp_dir().join(format!("qcin-instant-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let w1 = create_instant_workspace(&tmp, "refactor rust parser for speed").unwrap();
+        assert_eq!(w1.slug, "refactor-rust-parser");
+        assert!(w1.path.is_dir());
+        assert!(w1.title.ends_with('…'));
+
+        let w2 = create_instant_workspace(&tmp, "refactor rust parser again").unwrap();
+        assert_eq!(w2.slug, "refactor-rust-parser-2");
+        assert!(w2.path.is_dir());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fallback_slug_handles_pure_cjk_prompts() {
+        let slug = fallback_slug("帮我优化一下侧边栏渲染性能");
+        assert!(slug.starts_with("task-"));
+        let title = fallback_title("帮我优化一下侧边栏渲染性能");
+        assert_eq!(title, "帮我优化一下侧边栏渲染性能");
     }
 }

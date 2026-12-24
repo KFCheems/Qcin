@@ -14,7 +14,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use input::{key_event_to_vt_bytes, DraftInput};
-use naming::{create_named_workspace, NamingResult};
+use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
@@ -65,10 +65,10 @@ impl Drop for TerminalGuard {
     }
 }
 
-struct PendingLaunch {
-    rx: Receiver<Result<NamingResult, String>>,
-    prompt: String,
-    harness: String,
+struct PendingTitleUpdate {
+    slug: String,
+    original_title: String,
+    rx: Receiver<Option<AsyncTitleResult>>,
     started: Instant,
 }
 
@@ -86,7 +86,7 @@ struct App {
     sidebar_scroll: usize,
     draft: DraftInput,
     draft_harness: String,
-    pending_launch: Option<PendingLaunch>,
+    pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
     toast: Option<(String, Instant)>,
     last_areas: LayoutAreas,
@@ -116,7 +116,7 @@ impl App {
             sidebar_scroll: 0,
             draft: DraftInput::default(),
             draft_harness,
-            pending_launch: None,
+            pending_renames: Vec::new(),
             modal: ModalState::None,
             toast: None,
             last_areas: LayoutAreas::default(),
@@ -224,100 +224,133 @@ impl App {
     }
 
     fn trigger_draft_launch(&mut self) {
-        if self.draft.is_empty() || self.pending_launch.is_some() {
+        if self.draft.is_empty() {
             return;
         }
         let prompt = self.draft.text.trim().to_string();
         let harness = self.draft_harness.clone();
+        let Some(hcfg) = self.config.get_harness(&harness).cloned() else {
+            self.set_toast(format!("Unknown harness: {harness}"));
+            return;
+        };
+
         let ws_dir = self.config.resolved_workspace_dir();
-        let endpoint = self.config.resolve_naming_endpoint(&harness);
-        let timeout_ms = self.config.naming.timeout_ms;
+        let instant = match create_instant_workspace(&ws_dir, &prompt) {
+            Ok(w) => w,
+            Err(e) => {
+                self.set_toast(format!("创建目录失败: {e}"));
+                return;
+            }
+        };
 
-        let (tx, rx) = mpsc::channel();
-        let prompt_bg = prompt.clone();
-        thread::spawn(move || {
-            let res = create_named_workspace(&ws_dir, &prompt_bg, endpoint.as_ref(), timeout_ms);
-            let _ = tx.send(res);
-        });
+        let cols = self.last_areas.pty_area.width.max(60);
+        let rows = self.last_areas.pty_area.height.max(18);
+        let rt = match spawn_harness_pty(&instant.path, &hcfg, cols, rows, Some(&prompt), false) {
+            Ok(rt) => rt,
+            Err(e) => {
+                self.set_toast(format!("Spawn failed: {e}"));
+                return;
+            }
+        };
 
-        self.pending_launch = Some(PendingLaunch {
-            rx,
-            prompt,
-            harness,
-            started: Instant::now(),
-        });
+        let now = now_secs();
+        let slug = instant.slug.clone();
+        let original_title = instant.title.clone();
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: slug.clone(),
+                title: original_title.clone(),
+                harness: harness.clone(),
+                created_at: now,
+                last_active_at: now,
+                pinned: false,
+                custom_path: None,
+            },
+            path: instant.path,
+            runtime: Some(rt),
+            cached_status: SessionStatus::Working,
+            has_unread: false,
+        };
+        self.sessions.push(item);
+        sort_sessions(&mut self.sessions);
+        let new_idx = self
+            .sessions
+            .iter()
+            .position(|s| s.meta.name == slug)
+            .unwrap_or(0);
+        save_sessions(&self.sessions);
+
+        self.draft.clear();
+        self.search_active = false;
+        self.search_query.clear();
+        self.active_view = ActiveView::Session(new_idx);
+        self.ensure_visible_in_sidebar(new_idx);
+        self.focus = FocusPane::Main;
+
+        // Spawn non-blocking background AI title refinement if an endpoint is available
+        if let Some(ep) = self.config.resolve_naming_endpoint(&harness) {
+            let timeout_ms = self.config.naming.timeout_ms;
+            let (tx, rx) = mpsc::channel();
+            let prompt_bg = prompt;
+            thread::spawn(move || {
+                let res = request_llm_title(&ep, &prompt_bg, timeout_ms);
+                let _ = tx.send(res);
+            });
+            self.pending_renames.push(PendingTitleUpdate {
+                slug,
+                original_title: original_title.clone(),
+                rx,
+                started: Instant::now(),
+            });
+            self.set_toast(format!(
+                "⚡ 秒启 {} ({}ms · AI 命名中…)",
+                original_title, instant.elapsed_ms
+            ));
+        } else {
+            self.set_toast(format!(
+                "⚡ 秒启 {} ({}ms)",
+                original_title, instant.elapsed_ms
+            ));
+        }
     }
 
-    fn poll_pending_launch(&mut self) {
-        let Some(ref pending) = self.pending_launch else {
+    fn poll_pending_renames(&mut self) {
+        if self.pending_renames.is_empty() {
             return;
-        };
-        let Ok(result) = pending.rx.try_recv() else {
-            return;
-        };
-        let pending = self.pending_launch.take().unwrap();
-        match result {
-            Ok(named) => {
-                let Some(hcfg) = self.config.get_harness(&pending.harness).cloned() else {
-                    self.set_toast(format!("Unknown harness: {}", pending.harness));
-                    return;
-                };
-                let cols = self.last_areas.pty_area.width.max(60);
-                let rows = self.last_areas.pty_area.height.max(18);
-                match spawn_harness_pty(
-                    &named.path,
-                    &hcfg,
-                    cols,
-                    rows,
-                    Some(&pending.prompt),
-                    false,
-                ) {
-                    Ok(rt) => {
-                        let now = now_secs();
-                        let slug = named.slug.clone();
-                        let item = SessionItem {
-                            meta: SessionMeta {
-                                name: named.slug.clone(),
-                                title: named.title.clone(),
-                                harness: pending.harness.clone(),
-                                created_at: now,
-                                last_active_at: now,
-                                pinned: false,
-                                custom_path: None,
-                            },
-                            path: named.path,
-                            runtime: Some(rt),
-                            cached_status: SessionStatus::Working,
-                            has_unread: false,
-                        };
-                        self.sessions.push(item);
-                        sort_sessions(&mut self.sessions);
-                        let new_idx = self
-                            .sessions
-                            .iter()
-                            .position(|s| s.meta.name == slug)
-                            .unwrap_or(0);
-                        save_sessions(&self.sessions);
-                        self.draft.clear();
-                        self.search_active = false;
-                        self.search_query.clear();
-                        self.active_view = ActiveView::Session(new_idx);
-                        self.ensure_visible_in_sidebar(new_idx);
-                        self.focus = FocusPane::Main;
-                        let mode_tag = if named.used_llm { "AI" } else { "local" };
-                        self.set_toast(format!(
-                            "{} -> {} ({}, {}ms)",
-                            named.title, named.slug, mode_tag, named.elapsed_ms
+        }
+        let mut dirty = false;
+        let mut toast_msg: Option<String> = None;
+        let mut i = 0;
+        while i < self.pending_renames.len() {
+            match self.pending_renames[i].rx.try_recv() {
+                Ok(Some(res)) => {
+                    let pending = self.pending_renames.remove(i);
+                    if apply_async_title_update(
+                        &mut self.sessions,
+                        &pending.slug,
+                        &pending.original_title,
+                        &res.title,
+                    ) {
+                        dirty = true;
+                        toast_msg = Some(format!(
+                            "✦ AI 命名: {} ({}ms)",
+                            res.title, res.elapsed_ms
                         ));
                     }
-                    Err(e) => {
-                        self.set_toast(format!("Spawn failed: {e}"));
-                    }
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending_renames.remove(i);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    i += 1;
                 }
             }
-            Err(e) => {
-                self.set_toast(format!("Naming failed: {e}"));
-            }
+        }
+        if dirty {
+            save_sessions(&self.sessions);
+        }
+        if let Some(msg) = toast_msg {
+            self.set_toast(msg);
         }
     }
 
@@ -873,9 +906,6 @@ impl App {
     }
 
     fn handle_draft_key(&mut self, key: KeyEvent) {
-        if self.pending_launch.is_some() {
-            return;
-        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1547,9 +1577,7 @@ impl App {
 
         match self.active_view {
             ActiveView::Draft => {
-                if self.pending_launch.is_none() {
-                    self.draft.insert_str(&text);
-                }
+                self.draft.insert_str(&text);
             }
             ActiveView::Session(idx) => {
                 if let Some(item) = self.sessions.get(idx) {
@@ -1664,7 +1692,7 @@ fn main() -> io::Result<()> {
     }
 
     while !app.should_quit {
-        app.poll_pending_launch();
+        app.poll_pending_renames();
 
         let active_idx = match app.active_view {
             ActiveView::Session(idx) => Some(idx),
@@ -1714,10 +1742,13 @@ fn main() -> io::Result<()> {
         }
 
         let visible_indices = app.visible_session_indices();
-        let naming_ms = app
-            .pending_launch
-            .as_ref()
-            .map(|p| p.started.elapsed().as_millis());
+        let naming_ms = app.active_session_index().and_then(|idx| {
+            let slug = &app.sessions.get(idx)?.meta.name;
+            app.pending_renames
+                .iter()
+                .find(|p| &p.slug == slug)
+                .map(|p| p.started.elapsed().as_millis())
+        });
         let toast = app.current_toast().map(|s| s.to_string());
 
         terminal.draw(|frame| {
@@ -1844,3 +1875,82 @@ fn cleanup_pi_session_history(session_dir: &Path) {
         let _ = fs::remove_dir_all(candidate);
     }
 }
+
+/// Apply an asynchronous AI-generated title update to the matching session slug,
+/// without clobbering manual renames made by the user while AI naming was in flight.
+fn apply_async_title_update(
+    sessions: &mut [SessionItem],
+    slug: &str,
+    original_title: &str,
+    new_title: &str,
+) -> bool {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(item) = sessions.iter_mut().find(|s| s.meta.name == slug) else {
+        return false;
+    };
+    if item.meta.title != original_title || item.meta.title == trimmed {
+        return false;
+    }
+    item.meta.title = trimmed.to_string();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_session(slug: &str, title: &str) -> SessionItem {
+        SessionItem {
+            meta: SessionMeta {
+                name: slug.to_string(),
+                title: title.to_string(),
+                harness: "pi".to_string(),
+                created_at: 1,
+                last_active_at: 1,
+                pinned: false,
+                custom_path: None,
+            },
+            path: PathBuf::from(format!("/tmp/{slug}")),
+            runtime: None,
+            cached_status: SessionStatus::Working,
+            has_unread: false,
+        }
+    }
+
+    #[test]
+    fn async_title_update_applies_and_respects_manual_rename() {
+        let mut sessions = vec![
+            dummy_session("task-101", "帮我重构一下…"),
+            dummy_session("task-102", "用户已手动改名"),
+        ];
+
+        assert!(apply_async_title_update(
+            &mut sessions,
+            "task-101",
+            "帮我重构一下…",
+            "重构终端渲染"
+        ));
+        assert_eq!(sessions[0].meta.title, "重构终端渲染");
+
+        // User already manually renamed task-102 from "初始占位" -> "用户已手动改名": must NOT overwrite
+        assert!(!apply_async_title_update(
+            &mut sessions,
+            "task-102",
+            "初始占位",
+            "AI晚到的标题"
+        ));
+        assert_eq!(sessions[1].meta.title, "用户已手动改名");
+
+        // Deleted / unknown slug safely returns false
+        assert!(!apply_async_title_update(
+            &mut sessions,
+            "deleted-slug",
+            "旧标题",
+            "新标题"
+        ));
+    }
+}
+

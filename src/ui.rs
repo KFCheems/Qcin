@@ -851,19 +851,13 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
 
     // Center input card
     let center = centered_rect(86, 62, chunks[1]);
-    let border_color = if state.naming_in_progress.is_some() {
-        STATUS_WORKING
-    } else if state.focus == FocusPane::Main {
+    let border_color = if state.focus == FocusPane::Main {
         BORDER_ACTIVE
     } else {
         BORDER_DIM
     };
 
-    let title = if let Some(ms) = state.naming_in_progress {
-        format!(" 正在生成标题与目录并拉起 {}... ({ms}ms) ", state.draft_harness)
-    } else {
-        format!(" Qcin — 输入任务并回车立即开始 ({}) ", state.draft_harness)
-    };
+    let title = format!(" Qcin — 输入任务并回车 0ms 秒启 ({}) ", state.draft_harness);
 
     let input_block = Block::default()
         .borders(Borders::ALL)
@@ -877,10 +871,10 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let inner = input_block.inner(center);
     frame.render_widget(input_block, center);
 
-    if state.draft.text.is_empty() && state.naming_in_progress.is_none() {
+    if state.draft.text.is_empty() {
         let placeholder = vec![
             Line::from(Span::styled(
-                "直接输入你的任务指令，回车自动生成题目与目录并启动 CLI...",
+                "直接输入你的任务指令，回车 0ms 秒启 CLI，后台自动 AI 命名...",
                 Style::default().fg(TEXT_MUTED),
             )),
             Line::from(""),
@@ -918,12 +912,12 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         );
     }
     if areas.draft_submit_btn.width > 4 {
-        let submit_bg = if state.draft.is_empty() || state.naming_in_progress.is_some() {
+        let submit_bg = if state.draft.is_empty() {
             Color::Rgb(48, 54, 72)
         } else {
             STATUS_WORKING
         };
-        let submit_fg = if state.draft.is_empty() || state.naming_in_progress.is_some() {
+        let submit_fg = if state.draft.is_empty() {
             TEXT_MUTED
         } else {
             Color::Rgb(12, 14, 22)
@@ -943,7 +937,6 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     if state.focus == FocusPane::Main
         && matches!(state.modal, ModalState::None)
         && !state.search_active
-        && state.naming_in_progress.is_none()
         && inner.width > 0
         && inner.height > 0
     {
@@ -998,7 +991,7 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         "Alt+N 新建 · Alt+B 侧栏 · Alt+, 设置".to_string()
     };
 
-    let header = Line::from(vec![
+    let mut header_spans = vec![
         Span::styled(toggle_icon, Style::default().fg(ACCENT_CYAN).bg(BG_HEADER)),
         Span::styled(
             format!(" {st_label} "),
@@ -1011,6 +1004,14 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
             format!(" {} ", item.meta.display_title()),
             Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD),
         ),
+    ];
+    if let Some(ms) = state.naming_in_progress {
+        header_spans.push(Span::styled(
+            format!("✦ AI命名中({ms}ms) "),
+            Style::default().fg(ACCENT_VIOLET),
+        ));
+    }
+    header_spans.extend([
         Span::styled(
             format!("({}) ", item.meta.name),
             Style::default().fg(TEXT_MUTED),
@@ -1021,6 +1022,7 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         ),
         Span::styled(extra_hint, Style::default().fg(TEXT_MUTED)),
     ]);
+    let header = Line::from(header_spans);
     frame.render_widget(
         Paragraph::new(header).style(Style::default().bg(BG_HEADER)),
         header_area,
