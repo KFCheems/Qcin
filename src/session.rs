@@ -1,7 +1,7 @@
 use crate::config::{HarnessConfig, PromptMode, QcinConfig};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrollbackLine {
+    pub line_no: usize,
+    pub scrollback_offset: usize,
+    pub text: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStatus {
@@ -58,6 +65,7 @@ pub struct SessionRuntime {
     pub alive: Arc<AtomicBool>,
     pub last_output_ms: Arc<AtomicU64>,
     pub dirty_gen: Arc<AtomicU64>,
+    pub output_log: Arc<Mutex<VecDeque<String>>>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -142,6 +150,146 @@ impl SessionRuntime {
         }
         String::new()
     }
+
+    /// Snapshot searchable scrollback lines (ANSI-stripped 2000-line stream log + live VT100 screen).
+    pub fn capture_scrollback_lines(&self) -> Vec<ScrollbackLine> {
+        let mut lines: Vec<ScrollbackLine> = Vec::new();
+        let (rows, max_safe_sb) = if let Ok(mut p) = self.parser.lock() {
+            let orig_sb = p.screen().scrollback();
+            let rows = p.screen().size().0 as usize;
+            p.set_scrollback(rows);
+            let clamped = p.screen().scrollback().min(rows);
+            p.set_scrollback(orig_sb);
+            (rows.max(1), clamped)
+        } else {
+            (24, 0)
+        };
+
+        if let Ok(log) = self.output_log.lock() {
+            let total = log.len();
+            for (idx, text) in log.iter().enumerate() {
+                let dist_from_bottom = total.saturating_sub(idx + 1);
+                let target_sb = if dist_from_bottom >= rows {
+                    dist_from_bottom.saturating_sub(rows / 2).min(max_safe_sb)
+                } else {
+                    0
+                };
+                lines.push(ScrollbackLine {
+                    line_no: idx + 1,
+                    scrollback_offset: target_sb,
+                    text: text.clone(),
+                });
+            }
+        }
+
+        // Also include any visible live screen lines not already at the tail (handles TUI redraws)
+        if let Ok(p) = self.parser.lock() {
+            let contents = p.screen().contents();
+            let mut next_no = lines.len() + 1;
+            for raw in contents.lines() {
+                let trimmed = raw.trim_end();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if lines.iter().rev().take(40).any(|l| l.text == trimmed) {
+                    continue;
+                }
+                lines.push(ScrollbackLine {
+                    line_no: next_no,
+                    scrollback_offset: 0,
+                    text: trimmed.to_string(),
+                });
+                next_no += 1;
+            }
+        }
+        lines
+    }
+
+    pub fn jump_to_scrollback(&self, offset: usize) {
+        if let Ok(mut p) = self.parser.lock() {
+            // Clamp to viewport rows to avoid vt100 0.15 visible_rows() underflow
+            let safe = offset.min(p.screen().size().0 as usize);
+            p.set_scrollback(safe);
+        }
+        self.dirty_gen.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines.
+pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut String, chunk: &[u8]) {
+    const MAX_LOG_LINES: usize = 2000;
+    let text = String::from_utf8_lossy(chunk);
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            },
+            '\n' => {
+                let trimmed = pending.trim_end();
+                if !trimmed.is_empty() {
+                    if log.back().map(|s| s.as_str()) != Some(trimmed) {
+                        log.push_back(trimmed.to_string());
+                        if log.len() > MAX_LOG_LINES {
+                            log.pop_front();
+                        }
+                    }
+                }
+                pending.clear();
+            }
+            '\r' => {
+                // Overwrite current line on carriage return if followed by non-newline content
+                if chars.peek() != Some(&'\n') {
+                    pending.clear();
+                }
+            }
+            c if !c.is_control() || c == '\t' => {
+                if pending.len() < 4096 {
+                    pending.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Filter scrollback lines newest-first using case-insensitive substring matching.
+pub fn search_scrollback_lines<'a>(
+    lines: &'a [ScrollbackLine],
+    query: &str,
+) -> Vec<&'a ScrollbackLine> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return lines.iter().rev().collect();
+    }
+    lines
+        .iter()
+        .rev()
+        .filter(|l| l.text.to_ascii_lowercase().contains(&q))
+        .collect()
 }
 
 impl Drop for SessionRuntime {
@@ -407,11 +555,13 @@ fn spawn_pty_command(
     let alive = Arc::new(AtomicBool::new(true));
     let last_output_ms = Arc::new(AtomicU64::new(now_millis()));
     let dirty_gen = Arc::new(AtomicU64::new(1));
+    let output_log = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
 
     let parser_bg = Arc::clone(&parser);
     let alive_bg = Arc::clone(&alive);
     let last_out_bg = Arc::clone(&last_output_ms);
     let dirty_gen_bg = Arc::clone(&dirty_gen);
+    let output_log_bg = Arc::clone(&output_log);
 
     // Background reader thread with Synchronized Output (DEC 2026) anti-flicker coalescing
     thread::spawn(move || {
@@ -421,6 +571,7 @@ fn spawn_pty_command(
 
         let mut buf = [0u8; 32768];
         let mut sync_buf: Vec<u8> = Vec::new();
+        let mut log_pending = String::new();
         let mut in_sync = false;
 
         loop {
@@ -429,6 +580,9 @@ fn spawn_pty_command(
                 Ok(n) => {
                     let chunk = &buf[..n];
                     last_out_bg.store(now_millis(), Ordering::Relaxed);
+                    if let Ok(mut log) = output_log_bg.lock() {
+                        append_stripped_pty_lines(&mut log, &mut log_pending, chunk);
+                    }
 
                     if !in_sync {
                         if let Some(pos) = find_subslice(chunk, SYNC_START) {
@@ -492,6 +646,7 @@ fn spawn_pty_command(
         alive,
         last_output_ms,
         dirty_gen,
+        output_log,
         cols,
         rows,
     })
@@ -565,5 +720,58 @@ mod tests {
     fn default_user_shell_returns_non_empty_executable() {
         let sh = default_user_shell();
         assert!(!sh.trim().is_empty());
+    }
+
+    #[test]
+    fn stripped_pty_log_removes_ansi_and_caps_at_2000_lines() {
+        let mut log = VecDeque::new();
+        let mut pending = String::new();
+        let raw = b"\x1b[32m\xe2\x9c\x93 Build OK\x1b[0m\r\n\x1b]0;window title\x07\x1b[1;36mLine 2\x1b[0m\n";
+        append_stripped_pty_lines(&mut log, &mut pending, raw);
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0], "✓ Build OK");
+        assert_eq!(log[1], "Line 2");
+
+        for i in 0..2100 {
+            append_stripped_pty_lines(&mut log, &mut pending, format!("row-{i}\n").as_bytes());
+        }
+        assert_eq!(log.len(), 2000);
+        assert_eq!(log.back().map(|s| s.as_str()), Some("row-2099"));
+    }
+
+    #[test]
+    fn search_scrollback_matches_case_insensitively_and_handles_cjk() {
+        let lines = vec![
+            ScrollbackLine {
+                line_no: 1,
+                scrollback_offset: 20,
+                text: "Error: Connection Timeout".to_string(),
+            },
+            ScrollbackLine {
+                line_no: 2,
+                scrollback_offset: 10,
+                text: "正在重构终端渲染引擎".to_string(),
+            },
+            ScrollbackLine {
+                line_no: 3,
+                scrollback_offset: 0,
+                text: "all tests passed".to_string(),
+            },
+        ];
+
+        // Empty query returns newest-first
+        let all = search_scrollback_lines(&lines, "");
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].line_no, 3);
+
+        // Case-insensitive ASCII match
+        let err = search_scrollback_lines(&lines, "timeout");
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0].line_no, 1);
+
+        // CJK match
+        let cn = search_scrollback_lines(&lines, "渲染引擎");
+        assert_eq!(cn.len(), 1);
+        assert_eq!(cn[0].line_no, 2);
     }
 }

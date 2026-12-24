@@ -19,8 +19,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    load_sessions, now_secs, save_sessions, sort_sessions, spawn_harness_pty, spawn_shell_pty,
-    SessionItem, SessionMeta, SessionRuntime, SessionStatus,
+    load_sessions, now_secs, save_sessions, search_scrollback_lines, sort_sessions,
+    spawn_harness_pty, spawn_shell_pty, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
+    SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -31,9 +32,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
-    help_modal_rects, palette_modal_rects, rename_modal_rects, settings_modal_rects,
-    subshell_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    help_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
+    settings_modal_rects, subshell_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState,
+    PaletteAction, RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
 };
 
 fn restore_terminal() {
@@ -183,6 +184,7 @@ struct App {
     draft_hover_btn: Option<u8>,
     header_shell_hovered: bool,
     subshell: Option<SubshellOverlay>,
+    scrollback_cache: Vec<ScrollbackLine>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -218,6 +220,7 @@ impl App {
             draft_hover_btn: None,
             header_shell_hovered: false,
             subshell: None,
+            scrollback_cache: Vec::new(),
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -620,6 +623,37 @@ impl App {
         }
     }
 
+    fn open_scrollback_search(&mut self) {
+        let Some(idx) = self.active_session_index() else {
+            self.set_toast("请先切换到一个运行中的会话");
+            return;
+        };
+        let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) else {
+            self.set_toast("会话未运行，暂无终端回滚输出");
+            return;
+        };
+        self.scrollback_cache = rt.capture_scrollback_lines();
+        self.modal = ModalState::ScrollbackSearch {
+            query: String::new(),
+            selected: 0,
+            scroll: 0,
+            hover_copy: false,
+        };
+    }
+
+    fn jump_scrollback_match(&mut self, line: &ScrollbackLine) {
+        self.modal = ModalState::None;
+        if let Some(idx) = self.active_session_index() {
+            if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
+                rt.jump_to_scrollback(line.scrollback_offset);
+                self.set_toast(format!(
+                    "已定位至第 {} 行 (向下滚轮返回实时画面)",
+                    line.line_no
+                ));
+            }
+        }
+    }
+
     fn switch_relative(&mut self, delta: isize) {
         let vis = self.visible_session_indices();
         if vis.is_empty() {
@@ -794,6 +828,9 @@ impl App {
                     self.execute_context_action(idx, 3);
                 }
             }
+            PaletteAction::SearchScrollback => {
+                self.open_scrollback_search();
+            }
             PaletteAction::TogglePinActive => {
                 if let Some(idx) = self.active_session_index() {
                     self.toggle_pin(idx);
@@ -905,6 +942,10 @@ impl App {
                 }
                 KeyCode::Char('t') | KeyCode::Char('T') => {
                     self.toggle_subshell();
+                    return;
+                }
+                KeyCode::Char('f') | KeyCode::Char('F') => {
+                    self.open_scrollback_search();
                     return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -1176,10 +1217,12 @@ impl App {
         let mut toast_msg: Option<String> = None;
         let mut exec_ctx: Option<(usize, usize)> = None;
         let mut exec_palette: Option<PaletteAction> = None;
+        let mut jump_sb: Option<ScrollbackLine> = None;
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -1343,6 +1386,80 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::ScrollbackSearch {
+                query,
+                selected,
+                scroll,
+                ..
+            } => {
+                let matches = search_scrollback_lines(&self.scrollback_cache, query);
+                let len = matches.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('c') | KeyCode::Char('C') if alt => {
+                        if let Some(line) = matches.get(*selected) {
+                            copy_to_clipboard_osc52(&line.text);
+                            toast_msg = Some(format!("已复制第 {} 行输出", line.line_no));
+                        }
+                    }
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + sb_list_h {
+                                *scroll = *selected + 1 - sb_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + sb_list_h {
+                                *scroll = *selected + 1 - sb_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        if len > 0 {
+                            *selected = selected.saturating_sub(sb_list_h);
+                            *scroll = (*scroll).min(*selected);
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if len > 0 {
+                            *selected = (*selected + sb_list_h).min(len - 1);
+                            if *selected >= *scroll + sb_list_h {
+                                *scroll = *selected + 1 - sb_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(line) = matches.get(*selected) {
+                            jump_sb = Some((*line).clone());
+                        } else {
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) && !alt => {
+                        query.push(c);
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -1356,6 +1473,9 @@ impl App {
         }
         if let Some(action) = exec_palette {
             self.execute_palette_action(action);
+        }
+        if let Some(line) = jump_sb {
+            self.jump_scrollback_match(&line);
         }
         if let Some(idx) = do_delete {
             self.delete_session(idx);
@@ -1376,6 +1496,84 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // -2. ScrollbackSearch mouse hover, click, copy button, scroll
+        if let ModalState::ScrollbackSearch {
+            ref query,
+            selected,
+            scroll,
+            hover_copy,
+        } = self.modal
+        {
+            let query_owned = query.clone();
+            let (modal, _, list_rect, copy_btn) = scrollback_modal_rects(self.last_frame);
+            let matches: Vec<ScrollbackLine> =
+                search_scrollback_lines(&self.scrollback_cache, &query_owned)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            let len = matches.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = in_rect(copy_btn, mouse.column, mouse.row);
+                    let mut next_sel = selected;
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len {
+                            next_sel = idx;
+                        }
+                    }
+                    if next_sel != selected || next_hover != hover_copy {
+                        self.modal = ModalState::ScrollbackSearch {
+                            query: query_owned,
+                            selected: next_sel,
+                            scroll,
+                            hover_copy: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(copy_btn, mouse.column, mouse.row) {
+                        if let Some(line) = matches.get(selected.min(len.saturating_sub(1))) {
+                            copy_to_clipboard_osc52(&line.text);
+                            self.set_toast(format!("已复制第 {} 行输出", line.line_no));
+                        }
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if let Some(line) = matches.get(idx) {
+                            self.jump_scrollback_match(line);
+                        }
+                    } else if !in_rect(modal, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::ScrollbackSearch {
+                            query: query_owned,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_copy,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if scroll + list_h < len {
+                        let ns = scroll + 1;
+                        self.modal = ModalState::ScrollbackSearch {
+                            query: query_owned,
+                            selected: selected.max(ns),
+                            scroll: ns,
+                            hover_copy,
+                        };
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // -1. CommandPalette mouse hover, click, scroll
         if let ModalState::CommandPalette {
             ref query,
@@ -1876,6 +2074,17 @@ impl App {
                 *scroll = 0;
                 return;
             }
+            ModalState::ScrollbackSearch {
+                query,
+                selected,
+                scroll,
+                ..
+            } => {
+                query.push_str(&clean_single);
+                *selected = 0;
+                *scroll = 0;
+                return;
+            }
             ModalState::None => {}
             _ => return,
         }
@@ -2141,6 +2350,7 @@ fn main() -> io::Result<()> {
                         runtime: &s.runtime,
                         close_hovered: s.close_hovered,
                     }),
+                    scrollback_lines: &app.scrollback_cache,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,

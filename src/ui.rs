@@ -1,6 +1,9 @@
 use crate::config::{format_short_path, NamingMode, QcinConfig};
 use crate::input::DraftInput;
-use crate::session::{format_relative_time, SessionItem, SessionRuntime, SessionStatus};
+use crate::session::{
+    format_relative_time, search_scrollback_lines, ScrollbackLine, SessionItem, SessionRuntime,
+    SessionStatus,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -42,6 +45,7 @@ pub enum PaletteAction {
     CycleHarness,
     CopyPath,
     CopyOutput,
+    SearchScrollback,
     RestartActive,
     TogglePinActive,
     RenameActive,
@@ -79,6 +83,35 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
     },
+    ScrollbackSearch {
+        query: String,
+        selected: usize,
+        scroll: usize,
+        hover_copy: bool,
+    },
+}
+
+pub fn scrollback_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect) {
+    let w: u16 = 80.min(frame.width.saturating_sub(4)).max(42.min(frame.width));
+    let h: u16 = 20.min(frame.height.saturating_sub(2)).max(9.min(frame.height));
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let modal = Rect::new(x, y, w, h);
+    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
+    let list_rect = Rect::new(
+        modal.x + 1,
+        modal.y + 3,
+        modal.width.saturating_sub(2),
+        modal.height.saturating_sub(5),
+    );
+    let copy_w = 17u16.min(modal.width.saturating_sub(4));
+    let copy_btn = Rect::new(
+        modal.x + modal.width.saturating_sub(copy_w + 1),
+        modal.y + modal.height.saturating_sub(2),
+        copy_w,
+        1,
+    );
+    (modal, input_rect, list_rect, copy_btn)
 }
 
 pub fn palette_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
@@ -189,6 +222,12 @@ pub fn filter_palette_entries(
                 hint: "OSC52".to_string(),
                 category: "当前",
                 action: PaletteAction::CopyOutput,
+            });
+            all.push(PaletteEntry {
+                label: "搜索当前会话终端回滚输出 (Find)".to_string(),
+                hint: "Alt+F".to_string(),
+                category: "当前",
+                action: PaletteAction::SearchScrollback,
             });
             all.push(PaletteEntry {
                 label: pin_label.to_string(),
@@ -431,6 +470,7 @@ pub struct RenderState<'a> {
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
     pub subshell: Option<SubshellRender<'a>>,
+    pub scrollback_lines: &'a [ScrollbackLine],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -640,6 +680,21 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 query,
                 *selected,
                 *scroll,
+            );
+        }
+        ModalState::ScrollbackSearch {
+            query,
+            selected,
+            scroll,
+            hover_copy,
+        } => {
+            draw_scrollback_search(
+                frame,
+                state.scrollback_lines,
+                query,
+                *selected,
+                *scroll,
+                *hover_copy,
             );
         }
     }
@@ -1572,6 +1627,7 @@ fn draw_help_modal(frame: &mut Frame) {
     let rows: &[(&str, &str)] = &[
         ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
+        ("Alt+F", "搜索当前会话终端回滚输出并一键跳转/复制"),
         ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 多行换行（Alt+↑/↓ 翻历史）"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
@@ -1732,6 +1788,145 @@ fn draw_command_palette(
                 Style::default().fg(TEXT_MUTED),
             )),
             foot,
+        );
+    }
+}
+
+fn draw_scrollback_search(
+    frame: &mut Frame,
+    all_lines: &[ScrollbackLine],
+    query: &str,
+    selected: usize,
+    scroll: usize,
+    hover_copy: bool,
+) {
+    let (modal, input_rect, list_rect, copy_btn) = scrollback_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let matches = search_scrollback_lines(all_lines, query);
+    let selected = selected.min(matches.len().saturating_sub(1));
+    let count_badge = if query.trim().is_empty() {
+        format!("共 {} 行", matches.len())
+    } else {
+        format!("{} / {} 命中", matches.len(), all_lines.len())
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT_CYAN))
+        .style(Style::default().bg(Color::Rgb(16, 20, 32)))
+        .title(Span::styled(
+            format!(" ⌕ 会话回滚搜索 ({count_badge} · Enter 跳转 · Esc 关闭) "),
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    // Search input line
+    let input_line = Line::from(vec![
+        Span::styled(" ⌕ ", Style::default().fg(ACCENT_VIOLET).add_modifier(Modifier::BOLD)),
+        if query.is_empty() {
+            Span::styled("输入关键词搜索 2000 行终端输出...", Style::default().fg(TEXT_MUTED))
+        } else {
+            Span::styled(query, Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD))
+        },
+    ]);
+    frame.render_widget(
+        Paragraph::new(input_line).style(Style::default().bg(Color::Rgb(22, 27, 44))),
+        input_rect,
+    );
+
+    // Cursor in search box
+    if input_rect.width > 4 {
+        let q_w = unicode_width::UnicodeWidthStr::width(query) as u16;
+        let cx = (input_rect.x + 3 + q_w).min(input_rect.x + input_rect.width.saturating_sub(1));
+        frame.set_cursor_position((cx, input_rect.y));
+    }
+
+    // Divider
+    if modal.height > 4 {
+        let div = Rect::new(modal.x + 1, modal.y + 2, modal.width.saturating_sub(2), 1);
+        frame.render_widget(
+            Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(BORDER_DIM)),
+            div,
+        );
+    }
+
+    // Matched lines
+    let list_h = list_rect.height as usize;
+    let inner_w = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for (rel_idx, item) in matches.iter().skip(scroll).take(list_h).enumerate() {
+        let abs_idx = scroll + rel_idx;
+        let is_sel = abs_idx == selected;
+        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let prefix = if is_sel { " ▶ " } else { "   " };
+        let ln_tag = format!("L{:>4} ", item.line_no);
+        let text_max = inner_w.saturating_sub(10);
+        let (preview, _) = truncate_display_width(&item.text, text_max);
+        lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(ACCENT_CYAN).bg(row_bg)),
+            Span::styled(ln_tag, Style::default().fg(ACCENT_VIOLET).bg(row_bg)),
+            Span::styled(
+                preview,
+                Style::default()
+                    .fg(if is_sel { TEXT_MAIN } else { Color::Rgb(205, 212, 230) })
+                    .bg(row_bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+        ]));
+    }
+    if matches.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   (未找到匹配的终端输出行)",
+            Style::default().fg(TEXT_MUTED),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    // Bottom hint + clickable Copy Match button
+    if modal.height > 5 {
+        let foot = Rect::new(
+            modal.x + 1,
+            modal.y + modal.height - 2,
+            modal.width.saturating_sub(copy_btn.width + 3),
+            1,
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "  ↑/↓/滚轮 选择 · Enter/点击 定位回滚位置 · Alt+C 复制",
+                Style::default().fg(TEXT_MUTED),
+            )),
+            foot,
+        );
+        let copy_bg = if matches.is_empty() {
+            Color::Rgb(42, 46, 62)
+        } else if hover_copy {
+            STATUS_WORKING
+        } else {
+            BG_SELECTED
+        };
+        let copy_fg = if matches.is_empty() {
+            TEXT_MUTED
+        } else if hover_copy {
+            Color::Rgb(12, 14, 22)
+        } else {
+            ACCENT_CYAN
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ⎘ 复制选中行 ] ",
+                Style::default()
+                    .fg(copy_fg)
+                    .bg(copy_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            copy_btn,
         );
     }
 }
