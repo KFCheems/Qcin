@@ -360,4 +360,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn redteam_malformed_png_and_extreme_kitty_dims_never_panics() {
+        assert_eq!(parse_png_dimensions(&[]), None);
+        assert_eq!(parse_png_dimensions(&[137, 80, 78, 71, 13, 10, 26, 10]), None);
+        assert_eq!(parse_png_dimensions(&sample_png_bytes(0, 100)), None);
+        assert_eq!(parse_png_dimensions(&sample_png_bytes(100, 0)), None);
+        assert_eq!(build_kitty_png_sequence(&[], 9042, 0, 0), "");
+
+        let tmp = std::env::temp_dir().join(format!("qcin-media-rt8-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let bad = tmp.join("bad.png");
+        fs::write(&bad, b"definitely not png bytes").unwrap();
+        assert!(load_kitty_png_sequence(&bad, 9042, 0, 0).is_err());
+
+        let good = tmp.join("tiny.png");
+        fs::write(&good, sample_png_bytes(1, 1)).unwrap();
+        let seq = load_kitty_png_sequence(&good, 9042, 0, 0).unwrap();
+        // Zero dims must safely clamp to >= (4, 2)
+        assert!(seq.contains("c=4,r=2"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

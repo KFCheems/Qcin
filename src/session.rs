@@ -2119,4 +2119,51 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn redteam_corrupted_jsonl_and_broken_git_never_panics() {
+        let base = std::env::temp_dir().join(format!("qcin-redteam-rt8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. 256 KiB binary/invalid-UTF-8 prefix + truncated JSON + valid tail lines
+        let corrupt = base.join("corrupt.jsonl");
+        let mut raw = vec![0xFFu8, 0xFE, 0x00, b'{', b'\n'];
+        raw.resize(256 * 1024, 0x80);
+        raw.extend_from_slice(b"\n{\"broken_json\": [1, 2,\n");
+        raw.extend_from_slice(
+            b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"\xF0\x9F\x9A\x80 \xE4\xB8\xAD\xE6\x96\x87\xE7\xBA\xA2\xE9\x98\x9F\xE5\x8E\x8B\xE6\xB5\x8B\"}}\n",
+        );
+        raw.extend_from_slice(
+            b"{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":\"tail ok\"}}\n",
+        );
+        fs::write(&corrupt, &raw).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let turns = extract_preview_turns_from_jsonl(&corrupt, 4);
+        assert!(
+            t0.elapsed().as_millis() < 200,
+            "64 KiB tail preview took too long: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].role, "你");
+        assert!(turns[0].text.contains("红队压测"));
+        assert_eq!(turns[1].role, "AI");
+        assert_eq!(turns[1].text, "tail ok");
+        assert!(extract_preview_turns_from_jsonl(&corrupt, 0).is_empty());
+
+        // 2. Broken .git worktree file & empty HEAD must cleanly return None
+        let broken_wt = base.join("broken-wt");
+        fs::create_dir_all(&broken_wt).unwrap();
+        fs::write(broken_wt.join(".git"), "gitdir: /nonexistent/qcin/path\n").unwrap();
+        assert_eq!(read_git_branch(&broken_wt), None);
+
+        let empty_repo = base.join("empty-head");
+        fs::create_dir_all(empty_repo.join(".git")).unwrap();
+        fs::write(empty_repo.join(".git").join("HEAD"), "   \n").unwrap();
+        assert_eq!(read_git_branch(&empty_repo), None);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -1,0 +1,3 @@
+# Enforce full symbol stripping for release builds regardless of user-global ~/.cargo/config.toml
+[profile.release]
+strip = "symbols"

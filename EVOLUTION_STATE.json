@@ -1,9 +1,8 @@
 {
-  "round_count": 7,
-  "version": "0.5.5",
-  "binary_bytes": 4041312,
-  "test_count": 41,
-  "last_mode": "feature_evolution",
-  "last_summary": "Added Alt+U cyclic Urgent Agent jump (Blocked -> Unread -> Working), clickable/hoverable header [ 🔔 N 待处理 ] badge in Draft & Session views, and Cargo release panic=abort + minimal ratatui features (-369 KB after rustc 1.101.0 upgrade)",
-  "last_updated": "2026-12-25T19:45:00+09:00"
+  "round_count": 8,
+  "version": "0.5.6",
+  "binary_bytes": 3551152,
+  "test_count": 52,
+  "last_mode": "pruning_redteam",
+  "last_updated": "2026-12-25T20:45:00+09:00"
 }
