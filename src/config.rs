@@ -75,12 +75,42 @@ impl Default for NamingConfig {
     }
 }
 
+pub const THEME_IDS: [&str; 5] = ["vivid", "tokyo", "catppuccin", "gruvbox", "solarized"];
+
+pub fn normalize_theme_id(name: &str) -> &'static str {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "tokyo" | "tokyo-night" | "tokyonight" => "tokyo",
+        "catppuccin" | "mocha" | "catppuccin-mocha" => "catppuccin",
+        "gruvbox" | "gruvbox-dark" => "gruvbox",
+        "solarized" | "solarized-light" | "light" => "solarized",
+        _ => "vivid",
+    }
+}
+
+pub fn next_theme_id(current: &str) -> &'static str {
+    let cur = normalize_theme_id(current);
+    let pos = THEME_IDS.iter().position(|&t| t == cur).unwrap_or(0);
+    THEME_IDS[(pos + 1) % THEME_IDS.len()]
+}
+
+pub fn prev_theme_id(current: &str) -> &'static str {
+    let cur = normalize_theme_id(current);
+    let pos = THEME_IDS.iter().position(|&t| t == cur).unwrap_or(0);
+    THEME_IDS[(pos + THEME_IDS.len() - 1) % THEME_IDS.len()]
+}
+
+fn default_theme() -> String {
+    "vivid".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QcinConfig {
     #[serde(default = "default_workspace_dir")]
     pub workspace_dir: String,
     #[serde(default = "default_harness")]
     pub default_harness: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default)]
     pub naming: NamingConfig,
     #[serde(default = "default_harnesses")]
@@ -153,6 +183,7 @@ impl Default for QcinConfig {
         Self {
             workspace_dir: default_workspace_dir(),
             default_harness: default_harness(),
+            theme: default_theme(),
             naming: NamingConfig::default(),
             harnesses: default_harnesses(),
         }
@@ -378,4 +409,29 @@ pub fn format_short_path(path: &Path) -> String {
         }
     }
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_id_normalization_and_cycling() {
+        assert_eq!(normalize_theme_id("vivid"), "vivid");
+        assert_eq!(normalize_theme_id("Tokyo-Night"), "tokyo");
+        assert_eq!(normalize_theme_id("MOCHA"), "catppuccin");
+        assert_eq!(normalize_theme_id("gruvbox-dark"), "gruvbox");
+        assert_eq!(normalize_theme_id("light"), "solarized");
+        assert_eq!(normalize_theme_id("unknown-theme"), "vivid");
+
+        let mut cur = "vivid";
+        let mut visited = vec![cur];
+        for _ in 0..THEME_IDS.len() {
+            cur = next_theme_id(cur);
+            visited.push(cur);
+        }
+        assert_eq!(visited.first(), visited.last());
+        assert_eq!(prev_theme_id("vivid"), "solarized");
+        assert_eq!(prev_theme_id("tokyo"), "vivid");
+    }
 }

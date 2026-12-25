@@ -270,7 +270,7 @@
         </div>
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="versionBadge">v0.5.2 · Rust Single Binary (~3.3 MB)</span>
+          <span id="versionBadge">v0.5.3 · Rust Single Binary (~3.4 MB)</span>
         </div>
         <h1 data-i18n="hero_title">打开即输入，秒启你的 Coding Agent。</h1>
         <p class="hero-sub" data-i18n="hero_sub">
@@ -294,7 +294,7 @@
             <div class="term-titlebar">
               <div class="term-dots"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
               <span>qcin — ~/QcinSpace</span>
-              <span id="termVer">v0.5.2</span>
+              <span id="termVer">v0.5.3</span>
             </div>
             <div class="term-body">
               <div class="term-sidebar">
@@ -399,7 +399,7 @@
           <div class="card">
             <div class="card-icon">▣</div>
             <h3 data-i18n="f4_t">原生 PTY + Alt+F 回滚搜索</h3>
-            <p data-i18n="f4_d">无损透传原版 CLI 主题与 Ctrl+* 快捷键（DEC 2026 防闪烁）；Alt+F 秒搜 2000 行终端输出，一键定位回滚与 OSC 52 复制。</p>
+            <p data-i18n="f4_d">无损透传原版 CLI 与 Ctrl+* 快捷键（DEC 2026 防闪烁 + 内嵌终端查询应答）；支持鼠标拖选高亮复制、Alt+F 秒搜 2000 行日志与 5 套内置配色主题实时切换。</p>
           </div>
           <div class="card">
             <div class="card-icon">●</div>
@@ -420,7 +420,7 @@
         <div class="sec-head">
           <div class="sec-kicker">Download</div>
           <h2 data-i18n="dl_title">获取 Qcin</h2>
-          <p class="sec-desc">最新版本 <span id="dlVersion">v0.5.2</span> · 预编译各系统安装器 · MIT License</p>
+          <p class="sec-desc">最新版本 <span id="dlVersion">v0.5.3</span> · 预编译各系统安装器 · MIT License</p>
         </div>
 
         <div class="grid-3">
@@ -516,7 +516,7 @@
   <script>
     const OWNER = "KFCheems";
     const REPO_NAME = "Qcin";
-    const FALLBACK_TAG = "v0.5.2";
+    const FALLBACK_TAG = "v0.5.3";
     const GH_WEB = ["https:/", "github.com", OWNER, REPO_NAME].join("/");
     const GH_API_LATEST = ["https:/", "api.github.com", "repos", OWNER, REPO_NAME, "releases", "latest"].join("/");
 
@@ -537,7 +537,7 @@
         f3_t: "3.3 MB 纯 Rust · 脏区 60FPS",
         f3_d: "标准库多线程、零 tokio、Panic 终端安全恢复；空闲跳过冗余重绘降 CPU，流式输出自动提速至 60 FPS，本地与 SSH 手感一致。",
         f4_t: "原生 PTY + Alt+F 回滚搜索",
-        f4_d: "无损透传原版 CLI 主题与 Ctrl+* 快捷键（DEC 2026 防闪烁）；Alt+F 秒搜 2000 行终端输出，一键定位回滚与 OSC 52 复制。",
+        f4_d: "无损透传原版 CLI 与 Ctrl+* 快捷键（DEC 2026 防闪烁 + 内嵌终端查询应答）；支持鼠标拖选高亮复制、Alt+F 秒搜 2000 行日志与 5 套内置配色主题实时切换。",
         f5_t: "Alt+P 命令面板 + 实时计数",
         f5_d: "Alt+P 中英文模糊直达全部操作与会话；侧栏实时显示活跃计数（●N ◐M），支持 Alt+/ 搜索、置顶、右键菜单与 OSC 52 复制。",
         f6_t: "零项目污染",

@@ -5,7 +5,9 @@ mod session;
 mod ui;
 mod updater;
 
-use config::{format_short_path, NamingMode, QcinConfig};
+use config::{
+    format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, NamingMode, QcinConfig,
+};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -36,8 +38,9 @@ use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
     help_modal_rects, import_filter_harness, import_modal_rects, palette_modal_rects,
     rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
-    ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState,
-    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
+    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
+    PtySelection, RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -1023,6 +1026,15 @@ impl App {
             PaletteAction::CycleHarness => {
                 self.cycle_draft_harness();
             }
+            PaletteAction::CycleTheme => {
+                let next = next_theme_id(&self.config.theme);
+                self.config.theme = next.to_string();
+                let label = theme_display_name(next);
+                match self.config.save() {
+                    Ok(()) => self.set_toast(format!("配色主题 -> {label}")),
+                    Err(e) => self.set_toast(format!("主题已切换({label})，保存失败: {e}")),
+                }
+            }
             PaletteAction::CopyPath => {
                 if let Some(idx) = self.active_session_index() {
                     self.execute_context_action(idx, 2);
@@ -1084,6 +1096,7 @@ impl App {
         self.config.naming.custom_base_url = sm.custom_base_url.trim().to_string();
         self.config.naming.custom_model = sm.custom_model.trim().to_string();
         self.config.naming.custom_api_key_env = sm.custom_api_key_env.trim().to_string();
+        self.config.theme = normalize_theme_id(&sm.theme).to_string();
 
         let new_ws = self.config.resolved_workspace_dir();
         if new_ws != old_ws {
@@ -1482,6 +1495,12 @@ impl App {
                         NamingMode::Inherit => NamingMode::Custom,
                         NamingMode::Custom => NamingMode::Inherit,
                     };
+                }
+                KeyCode::Char(' ') | KeyCode::Right if sm.field == 6 => {
+                    sm.theme = next_theme_id(&sm.theme).to_string();
+                }
+                KeyCode::Left if sm.field == 6 => {
+                    sm.theme = prev_theme_id(&sm.theme).to_string();
                 }
                 KeyCode::Backspace => match sm.field {
                     0 => {
@@ -2108,43 +2127,67 @@ impl App {
             return;
         }
 
-        // 2. Settings modal mouse clicks
+        // 2. Settings modal mouse clicks + hover feedback
         if let ModalState::Settings(mut sm) = self.modal.clone() {
-            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-                let (modal, fields, save_btn, cancel_btn) = settings_modal_rects(self.last_frame);
-                if in_rect(save_btn, mouse.column, mouse.row) {
-                    self.modal = ModalState::None;
-                    self.save_settings_modal(&sm);
-                    return;
-                }
-                if in_rect(cancel_btn, mouse.column, mouse.row)
-                    || !in_rect(modal, mouse.column, mouse.row)
-                {
-                    self.modal = ModalState::None;
-                    return;
-                }
-                for (i, r) in fields.iter().enumerate() {
-                    if in_rect(*r, mouse.column, mouse.row) {
-                        sm.field = i;
-                        if i == 1 {
-                            let names = self.config.harness_names();
-                            if !names.is_empty() {
-                                let pos = names
-                                    .iter()
-                                    .position(|n| n == &sm.default_harness)
-                                    .unwrap_or(0);
-                                sm.default_harness = names[(pos + 1) % names.len()].clone();
+            let (modal, fields, save_btn, cancel_btn) = settings_modal_rects(self.last_frame);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let mut hovered = None;
+                    if in_rect(save_btn, mouse.column, mouse.row) {
+                        hovered = Some(10);
+                    } else if in_rect(cancel_btn, mouse.column, mouse.row) {
+                        hovered = Some(11);
+                    } else {
+                        for (i, r) in fields.iter().enumerate() {
+                            if in_rect(*r, mouse.column, mouse.row) {
+                                hovered = Some(i as u8);
+                                break;
                             }
-                        } else if i == 2 {
-                            sm.naming_mode = match sm.naming_mode {
-                                NamingMode::Inherit => NamingMode::Custom,
-                                NamingMode::Custom => NamingMode::Inherit,
-                            };
                         }
+                    }
+                    if sm.hover_target != hovered {
+                        sm.hover_target = hovered;
                         self.modal = ModalState::Settings(sm);
-                        return;
                     }
                 }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(save_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                        self.save_settings_modal(&sm);
+                        return;
+                    }
+                    if in_rect(cancel_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                        return;
+                    }
+                    for (i, r) in fields.iter().enumerate() {
+                        if in_rect(*r, mouse.column, mouse.row) {
+                            sm.field = i;
+                            if i == 1 {
+                                let names = self.config.harness_names();
+                                if !names.is_empty() {
+                                    let pos = names
+                                        .iter()
+                                        .position(|n| n == &sm.default_harness)
+                                        .unwrap_or(0);
+                                    sm.default_harness = names[(pos + 1) % names.len()].clone();
+                                }
+                            } else if i == 2 {
+                                sm.naming_mode = match sm.naming_mode {
+                                    NamingMode::Inherit => NamingMode::Custom,
+                                    NamingMode::Custom => NamingMode::Inherit,
+                                };
+                            } else if i == 6 {
+                                sm.theme = next_theme_id(&sm.theme).to_string();
+                            }
+                            self.modal = ModalState::Settings(sm);
+                            return;
+                        }
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -2696,6 +2739,7 @@ fn main() -> io::Result<()> {
         println!("config:    {}", QcinConfig::config_path().display());
         println!("workspace: {}", ws.display());
         println!("harness:   {}", cfg.default_harness);
+        println!("theme:     {}", theme_display_name(&cfg.theme));
         match cfg.resolve_naming_endpoint(&cfg.default_harness) {
             Some(ep) => println!(
                 "naming:    {} -> {} (model: {})",

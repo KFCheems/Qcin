@@ -12,7 +12,7 @@
 <p>
   <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 官网与发布下载页</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.2 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.3 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
   &nbsp;·&nbsp;
@@ -71,7 +71,7 @@
     </td>
     <td width="50%" valign="top">
       <strong>▣ 原生 PTY 透传 + <code>Alt+F</code> 回滚搜索</strong><br/>
-      完整保留原版 CLI 主题与 <code>Ctrl+*</code> 快捷键（DEC 2026 防闪烁 + SGR 1006 鼠标透传）；内置 2000 行 ANSI 剥离环形日志，<code>Alt+F</code> 秒搜输出、一键定位回滚与 OSC 52 复制。
+      完整保留原版 CLI 主题与 <code>Ctrl+*</code> 快捷键（DEC 2026 防闪烁 + 内嵌终端查询应答 + SGR 1006 鼠标透传）；支持右侧鼠标左键拖选（或 <code>Shift+拖拽</code>）高亮并直写系统剪贴板 / OSC 52、<code>Alt+F</code> 秒搜 2000 行日志，以及 5 套内置配色主题（Vivid / Tokyo Night / Catppuccin / Gruvbox / Solarized）实时预览切换。
     </td>
   </tr>
   <tr>
@@ -94,7 +94,7 @@
 
 ### 方式一：下载预编译系统安装器（推荐）
 
-前往 **[Latest Release (v0.5.2)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
+前往 **[Latest Release (v0.5.3)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
 
 | 平台 | 架构 | 原生安装器（推荐） | 免安装便携包 |
 | --- | --- | --- | --- |

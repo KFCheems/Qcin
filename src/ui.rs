@@ -1,4 +1,4 @@
-use crate::config::{format_short_path, NamingMode, QcinConfig};
+use crate::config::{format_short_path, normalize_theme_id, NamingMode, QcinConfig};
 use crate::input::DraftInput;
 use crate::session::{
     filter_importable_conversations, format_relative_time, search_scrollback_lines,
@@ -9,22 +9,151 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
+use std::cell::Cell;
 
-// Vivid high-contrast dark palette (aligned with codex-vivid aesthetic)
-const BG_PANEL: Color = Color::Rgb(16, 18, 26);
-const BG_HEADER: Color = Color::Rgb(22, 26, 40);
-const BG_SELECTED: Color = Color::Rgb(34, 42, 66);
-const BORDER_DIM: Color = Color::Rgb(60, 68, 92);
-const BORDER_ACTIVE: Color = Color::Rgb(56, 217, 255);
-const ACCENT_CYAN: Color = Color::Rgb(56, 217, 255);
-const ACCENT_VIOLET: Color = Color::Rgb(186, 130, 255);
-const ACCENT_PINK: Color = Color::Rgb(255, 105, 180);
-const STATUS_WORKING: Color = Color::Rgb(74, 242, 161);
-const STATUS_BLOCKED: Color = Color::Rgb(255, 200, 64);
-const STATUS_IDLE: Color = Color::Rgb(90, 190, 255);
-const STATUS_DORMANT: Color = Color::Rgb(115, 125, 148);
-const TEXT_MAIN: Color = Color::Rgb(236, 240, 250);
-const TEXT_MUTED: Color = Color::Rgb(135, 145, 170);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    pub bg_panel: Color,
+    pub bg_header: Color,
+    pub bg_selected: Color,
+    pub border_dim: Color,
+    pub border_active: Color,
+    pub accent_cyan: Color,
+    pub accent_violet: Color,
+    pub accent_pink: Color,
+    pub status_working: Color,
+    pub status_blocked: Color,
+    pub status_idle: Color,
+    pub status_dormant: Color,
+    pub text_main: Color,
+    pub text_muted: Color,
+}
+
+impl ThemePalette {
+    pub const fn vivid() -> Self {
+        Self {
+            bg_panel: Color::Rgb(16, 18, 26),
+            bg_header: Color::Rgb(22, 26, 40),
+            bg_selected: Color::Rgb(34, 42, 66),
+            border_dim: Color::Rgb(60, 68, 92),
+            border_active: Color::Rgb(56, 217, 255),
+            accent_cyan: Color::Rgb(56, 217, 255),
+            accent_violet: Color::Rgb(186, 130, 255),
+            accent_pink: Color::Rgb(255, 105, 180),
+            status_working: Color::Rgb(74, 242, 161),
+            status_blocked: Color::Rgb(255, 200, 64),
+            status_idle: Color::Rgb(90, 190, 255),
+            status_dormant: Color::Rgb(115, 125, 148),
+            text_main: Color::Rgb(236, 240, 250),
+            text_muted: Color::Rgb(135, 145, 170),
+        }
+    }
+
+    pub const fn tokyo() -> Self {
+        Self {
+            bg_panel: Color::Rgb(26, 27, 38),
+            bg_header: Color::Rgb(36, 40, 59),
+            bg_selected: Color::Rgb(47, 53, 73),
+            border_dim: Color::Rgb(65, 72, 104),
+            border_active: Color::Rgb(122, 162, 247),
+            accent_cyan: Color::Rgb(125, 207, 255),
+            accent_violet: Color::Rgb(187, 154, 247),
+            accent_pink: Color::Rgb(247, 118, 142),
+            status_working: Color::Rgb(158, 206, 106),
+            status_blocked: Color::Rgb(224, 175, 104),
+            status_idle: Color::Rgb(122, 162, 247),
+            status_dormant: Color::Rgb(86, 95, 137),
+            text_main: Color::Rgb(192, 202, 245),
+            text_muted: Color::Rgb(120, 129, 168),
+        }
+    }
+
+    pub const fn catppuccin() -> Self {
+        Self {
+            bg_panel: Color::Rgb(30, 30, 46),
+            bg_header: Color::Rgb(24, 24, 37),
+            bg_selected: Color::Rgb(49, 50, 68),
+            border_dim: Color::Rgb(88, 91, 112),
+            border_active: Color::Rgb(137, 220, 235),
+            accent_cyan: Color::Rgb(137, 220, 235),
+            accent_violet: Color::Rgb(203, 166, 247),
+            accent_pink: Color::Rgb(243, 139, 168),
+            status_working: Color::Rgb(166, 227, 161),
+            status_blocked: Color::Rgb(249, 226, 175),
+            status_idle: Color::Rgb(137, 180, 250),
+            status_dormant: Color::Rgb(127, 132, 156),
+            text_main: Color::Rgb(205, 214, 244),
+            text_muted: Color::Rgb(147, 153, 178),
+        }
+    }
+
+    pub const fn gruvbox() -> Self {
+        Self {
+            bg_panel: Color::Rgb(40, 40, 40),
+            bg_header: Color::Rgb(29, 32, 33),
+            bg_selected: Color::Rgb(60, 56, 54),
+            border_dim: Color::Rgb(102, 92, 84),
+            border_active: Color::Rgb(131, 165, 152),
+            accent_cyan: Color::Rgb(131, 165, 152),
+            accent_violet: Color::Rgb(211, 134, 155),
+            accent_pink: Color::Rgb(251, 73, 52),
+            status_working: Color::Rgb(184, 187, 38),
+            status_blocked: Color::Rgb(250, 189, 47),
+            status_idle: Color::Rgb(142, 192, 124),
+            status_dormant: Color::Rgb(146, 131, 116),
+            text_main: Color::Rgb(235, 219, 178),
+            text_muted: Color::Rgb(168, 153, 132),
+        }
+    }
+
+    pub const fn solarized() -> Self {
+        Self {
+            bg_panel: Color::Rgb(253, 246, 227),
+            bg_header: Color::Rgb(238, 232, 213),
+            bg_selected: Color::Rgb(217, 210, 190),
+            border_dim: Color::Rgb(147, 161, 161),
+            border_active: Color::Rgb(42, 161, 152),
+            accent_cyan: Color::Rgb(42, 161, 152),
+            accent_violet: Color::Rgb(108, 113, 196),
+            accent_pink: Color::Rgb(220, 50, 47),
+            status_working: Color::Rgb(133, 153, 0),
+            status_blocked: Color::Rgb(181, 137, 0),
+            status_idle: Color::Rgb(38, 139, 210),
+            status_dormant: Color::Rgb(131, 148, 150),
+            text_main: Color::Rgb(7, 54, 66),
+            text_muted: Color::Rgb(88, 110, 117),
+        }
+    }
+}
+
+pub fn theme_palette(name: &str) -> ThemePalette {
+    match normalize_theme_id(name) {
+        "tokyo" => ThemePalette::tokyo(),
+        "catppuccin" => ThemePalette::catppuccin(),
+        "gruvbox" => ThemePalette::gruvbox(),
+        "solarized" => ThemePalette::solarized(),
+        _ => ThemePalette::vivid(),
+    }
+}
+
+pub fn theme_display_name(name: &str) -> &'static str {
+    match normalize_theme_id(name) {
+        "tokyo" => "tokyo (Tokyo Night 东京夜)",
+        "catppuccin" => "catppuccin (Catppuccin Mocha 摩卡)",
+        "gruvbox" => "gruvbox (Gruvbox Dark 复古暖暗)",
+        "solarized" => "solarized (Solarized Light 日光浅色)",
+        _ => "vivid (Vivid Dark 默认高对比)",
+    }
+}
+
+thread_local! {
+    static ACTIVE_THEME: Cell<ThemePalette> = const { Cell::new(ThemePalette::vivid()) };
+}
+
+#[inline]
+fn pal() -> ThemePalette {
+    ACTIVE_THEME.with(|c| c.get())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusPane {
@@ -44,6 +173,7 @@ pub enum PaletteAction {
     ImportConversation,
     ToggleSubshell,
     CycleHarness,
+    CycleTheme,
     CopyPath,
     CopyOutput,
     SearchScrollback,
@@ -256,6 +386,12 @@ pub fn filter_palette_entries(
             action: PaletteAction::CycleHarness,
         },
         PaletteEntry {
+            label: "切换配色主题 (Cycle Color Theme)".to_string(),
+            hint: "Theme".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleTheme,
+        },
+        PaletteEntry {
             label: "折叠 / 展开左侧栏 (Toggle Sidebar)".to_string(),
             hint: "Alt+B".to_string(),
             category: "操作",
@@ -446,13 +582,14 @@ pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
     (modal, confirm_btn, cancel_btn)
 }
 
-pub fn settings_modal_rects(frame: Rect) -> (Rect, [Rect; 6], Rect, Rect) {
-    let modal = centered_rect(76, 66, frame);
+pub fn settings_modal_rects(frame: Rect) -> (Rect, [Rect; 7], Rect, Rect) {
+    let modal = centered_rect(78, 72, frame);
     let inner_x = modal.x + 1;
     let inner_w = modal.width.saturating_sub(2);
-    let mut fields = [Rect::default(); 6];
+    let mut fields = [Rect::default(); 7];
+    let step: u16 = if modal.height >= 19 { 2 } else { 1 };
     for (i, slot) in fields.iter_mut().enumerate() {
-        let fy = modal.y + 2 + (i as u16) * 2;
+        let fy = modal.y + 2 + (i as u16) * step;
         if fy < modal.y + modal.height.saturating_sub(3) {
             *slot = Rect::new(inner_x, fy, inner_w, 1);
         }
@@ -472,6 +609,9 @@ pub struct SettingsModal {
     pub custom_base_url: String,
     pub custom_model: String,
     pub custom_api_key_env: String,
+    pub theme: String,
+    /// Some(0..=6) = field row hover, Some(10) = save btn, Some(11) = cancel btn
+    pub hover_target: Option<u8>,
 }
 
 impl SettingsModal {
@@ -484,11 +624,13 @@ impl SettingsModal {
             custom_base_url: cfg.naming.custom_base_url.clone(),
             custom_model: cfg.naming.custom_model.clone(),
             custom_api_key_env: cfg.naming.custom_api_key_env.clone(),
+            theme: normalize_theme_id(&cfg.theme).to_string(),
+            hover_target: None,
         }
     }
 
     pub fn field_count() -> usize {
-        6
+        7
     }
 }
 
@@ -751,6 +893,12 @@ pub fn compute_layout(
 }
 
 pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
+    let preview_theme = match state.modal {
+        ModalState::Settings(sm) => sm.theme.as_str(),
+        _ => state.config.theme.as_str(),
+    };
+    ACTIVE_THEME.with(|c| c.set(theme_palette(preview_theme)));
+
     let areas = compute_layout(
         frame.area(),
         state.sidebar_visible,
@@ -857,9 +1005,9 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
 fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let area = areas.sidebar;
     let border_color = if state.focus == FocusPane::Sidebar {
-        BORDER_ACTIVE
+        pal().border_active
     } else {
-        BORDER_DIM
+        pal().border_dim
     };
     let ws_name = state
         .config
@@ -885,16 +1033,16 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             " QCIN ",
             Style::default()
                 .fg(Color::Rgb(12, 14, 22))
-                .bg(ACCENT_CYAN)
+                .bg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {ws_name} "), Style::default().fg(TEXT_MUTED)),
+        Span::styled(format!(" {ws_name} "), Style::default().fg(pal().text_muted)),
     ];
     if working_cnt > 0 {
         title_spans.push(Span::styled(
             format!("●{working_cnt} "),
             Style::default()
-                .fg(STATUS_WORKING)
+                .fg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -902,7 +1050,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         title_spans.push(Span::styled(
             format!("◐{blocked_cnt} "),
             Style::default()
-                .fg(STATUS_BLOCKED)
+                .fg(pal().status_blocked)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -910,7 +1058,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(BG_PANEL))
+        .style(Style::default().bg(pal().bg_panel))
         .title(Line::from(title_spans));
 
     let inner = block.inner(area);
@@ -924,17 +1072,17 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let is_draft = state.active_view == ActiveView::Draft;
     let new_style = if is_draft {
         Style::default()
-            .fg(ACCENT_CYAN)
-            .bg(BG_SELECTED)
+            .fg(pal().accent_cyan)
+            .bg(pal().bg_selected)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
-            .fg(ACCENT_VIOLET)
+            .fg(pal().accent_violet)
             .add_modifier(Modifier::BOLD)
     };
     let new_line = Line::from(vec![
         Span::styled(" + New Session", new_style),
-        Span::styled("   Alt+N", Style::default().fg(TEXT_MUTED)),
+        Span::styled("   Alt+N", Style::default().fg(pal().text_muted)),
     ]);
     frame.render_widget(
         Paragraph::new(new_line).style(new_style),
@@ -945,9 +1093,9 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     if state.search_active {
         let search_area = Rect::new(inner.x, inner.y + 1, inner.width, 1);
         let search_line = Line::from(vec![
-            Span::styled(" / ", Style::default().fg(ACCENT_CYAN).add_modifier(Modifier::BOLD)),
-            Span::styled(state.search_query, Style::default().fg(TEXT_MAIN)),
-            Span::styled("▏", Style::default().fg(ACCENT_CYAN)),
+            Span::styled(" / ", Style::default().fg(pal().accent_cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(state.search_query, Style::default().fg(pal().text_main)),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
         ]);
         frame.render_widget(
             Paragraph::new(search_line).style(Style::default().bg(Color::Rgb(26, 32, 50))),
@@ -972,14 +1120,14 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         };
         let selected = state.active_view == ActiveView::Session(real_idx);
         let (dot, dot_color) = if item.meta.pinned && item.cached_status == SessionStatus::Dormant {
-            ("★", STATUS_BLOCKED)
+            ("★", pal().status_blocked)
         } else {
             match item.cached_status {
-                SessionStatus::Working => ("●", STATUS_WORKING),
-                SessionStatus::Blocked => ("◐", STATUS_BLOCKED),
-                SessionStatus::Idle => ("○", STATUS_IDLE),
-                SessionStatus::Dormant => ("·", STATUS_DORMANT),
-                SessionStatus::Exited => ("×", ACCENT_PINK),
+                SessionStatus::Working => ("●", pal().status_working),
+                SessionStatus::Blocked => ("◐", pal().status_blocked),
+                SessionStatus::Idle => ("○", pal().status_idle),
+                SessionStatus::Dormant => ("·", pal().status_dormant),
+                SessionStatus::Exited => ("×", pal().accent_pink),
             }
         };
 
@@ -997,17 +1145,17 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         let rel = format_relative_time(item.meta.last_active_at);
         let tag = short_harness_tag(&item.meta.harness);
 
-        let row_bg = if selected { BG_SELECTED } else { BG_PANEL };
+        let row_bg = if selected { pal().bg_selected } else { pal().bg_panel };
         let name_fg = if selected {
-            TEXT_MAIN
+            pal().text_main
         } else if item.has_unread {
-            STATUS_BLOCKED
+            pal().status_blocked
         } else {
             Color::Rgb(195, 202, 220)
         };
         let dot_display = if item.has_unread && !selected { "!" } else { dot };
         let dot_fg = if item.has_unread && !selected {
-            STATUS_BLOCKED
+            pal().status_blocked
         } else {
             dot_color
         };
@@ -1038,11 +1186,11 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             Span::styled(" ".repeat(pad + 1), Style::default().bg(row_bg)),
             Span::styled(
                 tag.to_string(),
-                Style::default().fg(ACCENT_VIOLET).bg(row_bg),
+                Style::default().fg(pal().accent_violet).bg(row_bg),
             ),
             Span::styled(
                 format!(" {rel:>3}"),
-                Style::default().fg(TEXT_MUTED).bg(row_bg),
+                Style::default().fg(pal().text_muted).bg(row_bg),
             ),
         ]));
     }
@@ -1055,7 +1203,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         };
         lines.push(Line::from(Span::styled(
             empty_msg,
-            Style::default().fg(TEXT_MUTED),
+            Style::default().fg(pal().text_muted),
         )));
     }
 
@@ -1065,28 +1213,28 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let footer_area = Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 2);
     let footer = vec![
         Line::from(vec![
-            Span::styled("右键", Style::default().fg(ACCENT_CYAN)),
-            Span::styled(" 菜单  ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("Alt+/", Style::default().fg(ACCENT_CYAN)),
-            Span::styled(" 搜索", Style::default().fg(TEXT_MUTED)),
+            Span::styled("右键", Style::default().fg(pal().accent_cyan)),
+            Span::styled(" 菜单  ", Style::default().fg(pal().text_muted)),
+            Span::styled("Alt+/", Style::default().fg(pal().accent_cyan)),
+            Span::styled(" 搜索", Style::default().fg(pal().text_muted)),
         ]),
         Line::from(vec![
             Span::styled(
                 " [↓ 导入]",
                 Style::default()
-                    .fg(STATUS_WORKING)
+                    .fg(pal().status_working)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 " [⚙ 设置]",
                 Style::default()
-                    .fg(ACCENT_VIOLET)
+                    .fg(pal().accent_violet)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 " [? 帮助]",
                 Style::default()
-                    .fg(ACCENT_CYAN)
+                    .fg(pal().accent_cyan)
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
@@ -1114,34 +1262,34 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
 
     let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
     let top = Line::from(vec![
-        Span::styled(toggle_icon, Style::default().fg(ACCENT_CYAN).bg(BG_HEADER)),
+        Span::styled(toggle_icon, Style::default().fg(pal().accent_cyan).bg(pal().bg_header)),
         Span::styled(
             " NEW ",
             Style::default()
                 .fg(Color::Rgb(12, 14, 22))
-                .bg(STATUS_WORKING)
+                .bg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!(" {ws_short}/<auto>  "),
-            Style::default().fg(TEXT_MAIN),
+            Style::default().fg(pal().text_main),
         ),
         Span::styled(
             format!("[{}]", state.draft_harness),
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  Alt+M 切换", Style::default().fg(TEXT_MUTED)),
+        Span::styled("  Alt+M 切换", Style::default().fg(pal().text_muted)),
     ]);
-    frame.render_widget(Paragraph::new(top).style(Style::default().bg(BG_HEADER)), chunks[0]);
+    frame.render_widget(Paragraph::new(top).style(Style::default().bg(pal().bg_header)), chunks[0]);
 
     // Center input card
     let center = centered_rect(86, 62, chunks[1]);
     let border_color = if state.focus == FocusPane::Main {
-        BORDER_ACTIVE
+        pal().border_active
     } else {
-        BORDER_DIM
+        pal().border_dim
     };
 
     let title = format!(" Qcin — 输入任务并回车 0ms 秒启 ({}) ", state.draft_harness);
@@ -1149,10 +1297,10 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let input_block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(BG_PANEL))
+        .style(Style::default().bg(pal().bg_panel))
         .title(Span::styled(
             title,
-            Style::default().fg(ACCENT_CYAN).add_modifier(Modifier::BOLD),
+            Style::default().fg(pal().accent_cyan).add_modifier(Modifier::BOLD),
         ));
 
     let inner = input_block.inner(center);
@@ -1162,18 +1310,18 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         let placeholder = vec![
             Line::from(Span::styled(
                 "直接输入你的任务指令，回车 0ms 秒启 CLI，后台自动 AI 命名...",
-                Style::default().fg(TEXT_MUTED),
+                Style::default().fg(pal().text_muted),
             )),
             Line::from(""),
             Line::from(vec![
-                Span::styled("Enter", Style::default().fg(ACCENT_CYAN)),
-                Span::styled(" 发送启动   ", Style::default().fg(TEXT_MUTED)),
-                Span::styled("Shift/Alt+Enter", Style::default().fg(ACCENT_CYAN)),
-                Span::styled(" 换行   ", Style::default().fg(TEXT_MUTED)),
-                Span::styled("Alt+M", Style::default().fg(ACCENT_VIOLET)),
-                Span::styled(" 切换 Harness   ", Style::default().fg(TEXT_MUTED)),
-                Span::styled("Alt+↑/↓", Style::default().fg(ACCENT_CYAN)),
-                Span::styled(" 翻阅历史", Style::default().fg(TEXT_MUTED)),
+                Span::styled("Enter", Style::default().fg(pal().accent_cyan)),
+                Span::styled(" 发送启动   ", Style::default().fg(pal().text_muted)),
+                Span::styled("Shift/Alt+Enter", Style::default().fg(pal().accent_cyan)),
+                Span::styled(" 换行   ", Style::default().fg(pal().text_muted)),
+                Span::styled("Alt+M", Style::default().fg(pal().accent_violet)),
+                Span::styled(" 切换 Harness   ", Style::default().fg(pal().text_muted)),
+                Span::styled("Alt+↑/↓", Style::default().fg(pal().accent_cyan)),
+                Span::styled(" 翻阅历史", Style::default().fg(pal().text_muted)),
             ]),
         ];
         frame.render_widget(
@@ -1182,7 +1330,7 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         );
     } else {
         let para = Paragraph::new(state.draft.text.as_str())
-            .style(Style::default().fg(TEXT_MAIN))
+            .style(Style::default().fg(pal().text_main))
             .wrap(Wrap { trim: false });
         frame.render_widget(para, inner);
     }
@@ -1192,13 +1340,13 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         let h_bg = if state.draft_hover_btn == Some(0) {
             Color::Rgb(42, 54, 84)
         } else {
-            BG_SELECTED
+            pal().bg_selected
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!(" Harness: {} ▾ ", state.draft_harness),
                 Style::default()
-                    .fg(ACCENT_CYAN)
+                    .fg(pal().accent_cyan)
                     .bg(h_bg)
                     .add_modifier(Modifier::BOLD),
             ))),
@@ -1213,13 +1361,13 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         let prev_bg = if state.draft_hover_btn == Some(1) {
             Color::Rgb(42, 54, 84)
         } else {
-            BG_SELECTED
+            pal().bg_selected
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 prev_label,
                 Style::default()
-                    .fg(ACCENT_VIOLET)
+                    .fg(pal().accent_violet)
                     .bg(prev_bg)
                     .add_modifier(Modifier::BOLD),
             ))),
@@ -1230,12 +1378,12 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             let next_bg = if state.draft_hover_btn == Some(2) && next_active {
                 Color::Rgb(42, 54, 84)
             } else {
-                BG_SELECTED
+                pal().bg_selected
             };
             let next_fg = if next_active {
-                ACCENT_VIOLET
+                pal().accent_violet
             } else {
-                TEXT_MUTED
+                pal().text_muted
             };
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -1255,10 +1403,10 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         } else if state.draft_hover_btn == Some(3) {
             Color::Rgb(110, 255, 190)
         } else {
-            STATUS_WORKING
+            pal().status_working
         };
         let submit_fg = if state.draft.is_empty() {
-            TEXT_MUTED
+            pal().text_muted
         } else {
             Color::Rgb(12, 14, 22)
         };
@@ -1290,13 +1438,13 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let toast = state.status_toast.unwrap_or("");
     let bottom = vec![
         Line::from(vec![
-            Span::styled(" 命名模型: ", Style::default().fg(TEXT_MUTED)),
-            Span::styled(naming_info, Style::default().fg(ACCENT_VIOLET)),
-            Span::styled("  (Alt+, 修改)", Style::default().fg(TEXT_MUTED)),
+            Span::styled(" 命名模型: ", Style::default().fg(pal().text_muted)),
+            Span::styled(naming_info, Style::default().fg(pal().accent_violet)),
+            Span::styled("  (Alt+, 修改)", Style::default().fg(pal().text_muted)),
         ]),
         Line::from(Span::styled(
             format!(" {toast}"),
-            Style::default().fg(STATUS_BLOCKED),
+            Style::default().fg(pal().status_blocked),
         )),
     ];
     frame.render_widget(Paragraph::new(bottom), chunks[2]);
@@ -1308,11 +1456,11 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
     };
 
     let (st_label, st_color) = match item.cached_status {
-        SessionStatus::Working => ("WORKING", STATUS_WORKING),
-        SessionStatus::Blocked => ("WAITING", STATUS_BLOCKED),
-        SessionStatus::Idle => ("READY", STATUS_IDLE),
-        SessionStatus::Dormant => ("DORMANT", STATUS_DORMANT),
-        SessionStatus::Exited => ("EXITED", ACCENT_PINK),
+        SessionStatus::Working => ("WORKING", pal().status_working),
+        SessionStatus::Blocked => ("WAITING", pal().status_blocked),
+        SessionStatus::Idle => ("READY", pal().status_idle),
+        SessionStatus::Dormant => ("DORMANT", pal().status_dormant),
+        SessionStatus::Exited => ("EXITED", pal().accent_pink),
     };
 
     let header_area = Rect {
@@ -1332,7 +1480,7 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
     };
 
     let mut header_spans = vec![
-        Span::styled(toggle_icon, Style::default().fg(ACCENT_CYAN).bg(BG_HEADER)),
+        Span::styled(toggle_icon, Style::default().fg(pal().accent_cyan).bg(pal().bg_header)),
         Span::styled(
             format!(" {st_label} "),
             Style::default()
@@ -1342,45 +1490,45 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         ),
         Span::styled(
             format!(" {} ", item.meta.display_title()),
-            Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD),
+            Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD),
         ),
     ];
     if let Some(ms) = state.naming_in_progress {
         header_spans.push(Span::styled(
             format!("✦ AI命名中({ms}ms) "),
-            Style::default().fg(ACCENT_VIOLET),
+            Style::default().fg(pal().accent_violet),
         ));
     }
     header_spans.extend([
         Span::styled(
             format!("({}) ", item.meta.name),
-            Style::default().fg(TEXT_MUTED),
+            Style::default().fg(pal().text_muted),
         ),
         Span::styled(
             format!("[{}] ", item.meta.harness),
-            Style::default().fg(ACCENT_CYAN),
+            Style::default().fg(pal().accent_cyan),
         ),
-        Span::styled(extra_hint, Style::default().fg(TEXT_MUTED)),
+        Span::styled(extra_hint, Style::default().fg(pal().text_muted)),
     ]);
     let header = Line::from(header_spans);
     frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(BG_HEADER)),
+        Paragraph::new(header).style(Style::default().bg(pal().bg_header)),
         header_area,
     );
 
     if areas.header_shell_btn.width >= 10 {
         let active_sub = state.subshell.is_some();
         let sh_bg = if active_sub {
-            ACCENT_VIOLET
+            pal().accent_violet
         } else if state.header_shell_hovered {
             Color::Rgb(42, 54, 84)
         } else {
-            BG_SELECTED
+            pal().bg_selected
         };
         let sh_fg = if active_sub {
             Color::Rgb(12, 14, 22)
         } else {
-            ACCENT_CYAN
+            pal().accent_cyan
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -1397,7 +1545,7 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
         let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
-            .style(Style::default().fg(TEXT_MUTED));
+            .style(Style::default().fg(pal().text_muted));
         frame.render_widget(msg, pty_area);
         return;
     };
@@ -1463,26 +1611,26 @@ fn draw_subshell_overlay(
     let title = format!(" >_ 临时终端 · {} ({}) · Alt+T 关闭 ", sub.title, sub.dir_display);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
+        .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(11, 13, 20)))
         .title(Span::styled(
             title,
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, modal);
 
     if close_btn.width >= 6 {
         let close_bg = if sub.close_hovered {
-            ACCENT_PINK
+            pal().accent_pink
         } else {
             Color::Rgb(42, 48, 68)
         };
         let close_fg = if sub.close_hovered {
             Color::Rgb(12, 14, 22)
         } else {
-            TEXT_MAIN
+            pal().text_main
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -1535,12 +1683,12 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_VIOLET))
-        .style(Style::default().bg(Color::Rgb(20, 22, 34)))
+        .border_style(Style::default().fg(pal().accent_violet))
+        .style(Style::default().bg(pal().bg_header))
         .title(Span::styled(
             " Qcin 设置 (鼠标点击或 ↑/↓ 切换 · Enter 保存 · Esc 取消) ",
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, area);
@@ -1549,6 +1697,7 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         NamingMode::Inherit => "inherit (复用当前对话默认模型) [点击/Space切换]",
         NamingMode::Custom => "custom (使用下方独立命名模型) [点击/Space切换]",
     };
+    let theme_str = format!("{} [点击/Space/←→实时预览]", theme_display_name(&sm.theme));
 
     let rows = [
         ("Workspace Dir", sm.workspace_dir.as_str()),
@@ -1557,6 +1706,7 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         ("Custom Base URL", sm.custom_base_url.as_str()),
         ("Custom Model", sm.custom_model.as_str()),
         ("Custom API Key Env", sm.custom_api_key_env.as_str()),
+        ("Color Theme", theme_str.as_str()),
     ];
 
     for (i, (label, val)) in rows.iter().enumerate() {
@@ -1565,18 +1715,27 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
             continue;
         }
         let active = sm.field == i;
-        let prefix = if active { " ▶ " } else { "   " };
+        let hovered = sm.hover_target == Some(i as u8);
+        let prefix = if active {
+            " ▶ "
+        } else if hovered {
+            " · "
+        } else {
+            "   "
+        };
         let lstyle = if active {
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD)
+        } else if hovered {
+            Style::default().fg(pal().accent_violet)
         } else {
-            Style::default().fg(TEXT_MUTED)
+            Style::default().fg(pal().text_muted)
         };
-        let vstyle = if active {
-            Style::default().fg(TEXT_MAIN).bg(BG_SELECTED)
+        let vstyle = if active || hovered {
+            Style::default().fg(pal().text_main).bg(pal().bg_selected)
         } else {
-            Style::default().fg(TEXT_MAIN)
+            Style::default().fg(pal().text_main)
         };
         let line = Line::from(vec![
             Span::styled(format!("{prefix}{label}: "), lstyle),
@@ -1585,12 +1744,18 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         frame.render_widget(Paragraph::new(line), r);
     }
 
+    let save_hover = sm.hover_target == Some(10);
+    let cancel_hover = sm.hover_target == Some(11);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "  [ 保存 (Enter) ] ",
             Style::default()
-                .fg(Color::Rgb(12, 14, 22))
-                .bg(STATUS_WORKING)
+                .fg(pal().bg_panel)
+                .bg(if save_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
                 .add_modifier(Modifier::BOLD),
         ))),
         save_btn,
@@ -1599,8 +1764,12 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         Paragraph::new(Line::from(Span::styled(
             "  [ 取消 (Esc) ] ",
             Style::default()
-                .fg(TEXT_MAIN)
-                .bg(Color::Rgb(54, 60, 82))
+                .fg(pal().text_main)
+                .bg(if cancel_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                })
                 .add_modifier(Modifier::BOLD),
         ))),
         cancel_btn,
@@ -1622,12 +1791,12 @@ fn draw_context_menu(
     let (short_title, _) = truncate_display_width(title, 23);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
-        .style(Style::default().bg(BG_HEADER))
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
         .title(Span::styled(
             format!(" {short_title} "),
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(area);
@@ -1641,13 +1810,13 @@ fn draw_context_menu(
             let is_sel = i == selected;
             let is_danger = i == CONTEXT_MENU_COUNT - 1;
             let fg = if is_danger {
-                ACCENT_PINK
+                pal().accent_pink
             } else if is_sel {
-                TEXT_MAIN
+                pal().text_main
             } else {
                 Color::Rgb(195, 202, 220)
             };
-            let bg = if is_sel { BG_SELECTED } else { BG_HEADER };
+            let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
             let prefix = if is_sel { " ▶ " } else { "   " };
             Line::from(Span::styled(
                 format!("{prefix}{label:<26}"),
@@ -1671,7 +1840,7 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str, is_external: 
     frame.render_widget(Clear, area);
     let (border_fg, bg, modal_title, desc, btn_label) = if is_external {
         (
-            STATUS_BLOCKED,
+            pal().status_blocked,
             Color::Rgb(24, 24, 34),
             " 从列表移除外部项目 ",
             "  仅从 Qcin 侧栏移除，不会删除外部项目目录内任何文件。",
@@ -1679,7 +1848,7 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str, is_external: 
         )
     } else {
         (
-            ACCENT_PINK,
+            pal().accent_pink,
             Color::Rgb(28, 18, 28),
             " 删除对话及全部内容 ",
             "  将同时删除工作目录内全部文件与会话记录。",
@@ -1697,16 +1866,16 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str, is_external: 
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  确认操作 ", Style::default().fg(TEXT_MAIN)),
+            Span::styled("  确认操作 ", Style::default().fg(pal().text_main)),
             Span::styled(
                 format!("{title} ({slug})"),
                 Style::default()
                     .fg(border_fg)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" ?", Style::default().fg(TEXT_MAIN)),
+            Span::styled(" ?", Style::default().fg(pal().text_main)),
         ]),
-        Line::from(Span::styled(desc, Style::default().fg(TEXT_MUTED))),
+        Line::from(Span::styled(desc, Style::default().fg(pal().text_muted))),
     ];
     frame.render_widget(Paragraph::new(text), inner);
 
@@ -1724,7 +1893,7 @@ fn draw_confirm_delete(frame: &mut Frame, title: &str, slug: &str, is_external: 
         Paragraph::new(Line::from(Span::styled(
             "  [ 取消 (N) ] ",
             Style::default()
-                .fg(TEXT_MAIN)
+                .fg(pal().text_main)
                 .bg(Color::Rgb(54, 60, 82))
                 .add_modifier(Modifier::BOLD),
         ))),
@@ -1737,7 +1906,7 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
+        .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(20, 24, 36)))
         .title(" 修改会话标题 ");
     let inner = block.inner(area);
@@ -1746,10 +1915,10 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  新标题: ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("  新标题: ", Style::default().fg(pal().text_muted)),
             Span::styled(
                 format!(" {input}▏"),
-                Style::default().fg(TEXT_MAIN).bg(BG_SELECTED),
+                Style::default().fg(pal().text_main).bg(pal().bg_selected),
             ),
         ]),
     ];
@@ -1760,7 +1929,7 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
             "  [ 保存 (Enter) ] ",
             Style::default()
                 .fg(Color::Rgb(12, 14, 22))
-                .bg(STATUS_WORKING)
+                .bg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ))),
         save_btn,
@@ -1769,7 +1938,7 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
         Paragraph::new(Line::from(Span::styled(
             "  [ 取消 (Esc) ] ",
             Style::default()
-                .fg(TEXT_MAIN)
+                .fg(pal().text_main)
                 .bg(Color::Rgb(54, 60, 82))
                 .add_modifier(Modifier::BOLD),
         ))),
@@ -1782,12 +1951,12 @@ fn draw_help_modal(frame: &mut Frame) {
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
+        .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(18, 21, 32)))
         .title(Span::styled(
             format!(" ⚡ Qcin 快捷键与鼠标速查 (v{}) ", env!("CARGO_PKG_VERSION")),
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(area);
@@ -1819,10 +1988,10 @@ fn draw_help_modal(frame: &mut Frame) {
             Span::styled(
                 format!("  {k:<20}"),
                 Style::default()
-                    .fg(ACCENT_CYAN)
+                    .fg(pal().accent_cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(*desc, Style::default().fg(TEXT_MAIN)),
+            Span::styled(*desc, Style::default().fg(pal().text_main)),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -1832,7 +2001,7 @@ fn draw_help_modal(frame: &mut Frame) {
             "  [ 关闭 (Esc) ] ",
             Style::default()
                 .fg(Color::Rgb(12, 14, 22))
-                .bg(ACCENT_CYAN)
+                .bg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ))),
         close_btn,
@@ -1854,12 +2023,12 @@ fn draw_command_palette(
     let total = entries.len();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
+        .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
             format!(" ⚡ 命令面板 ({total}) · ↑↓/鼠标选择 · Enter 执行 · Esc 关闭 "),
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, modal);
@@ -1869,15 +2038,15 @@ fn draw_command_palette(
         Span::styled(
             " ❯ ",
             Style::default()
-                .fg(STATUS_WORKING)
+                .fg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ),
         if query.is_empty() {
-            Span::styled("输入命令或会话关键词...", Style::default().fg(TEXT_MUTED))
+            Span::styled("输入命令或会话关键词...", Style::default().fg(pal().text_muted))
         } else {
-            Span::styled(query, Style::default().fg(TEXT_MAIN))
+            Span::styled(query, Style::default().fg(pal().text_main))
         },
-        Span::styled("▏", Style::default().fg(ACCENT_CYAN)),
+        Span::styled("▏", Style::default().fg(pal().accent_cyan)),
     ]);
     frame.render_widget(
         Paragraph::new(input_line).style(Style::default().bg(Color::Rgb(24, 30, 48))),
@@ -1889,7 +2058,7 @@ fn draw_command_palette(
         let div_rect = Rect::new(modal.x + 1, modal.y + 2, modal.width.saturating_sub(2), 1);
         let div = "─".repeat(div_rect.width as usize);
         frame.render_widget(
-            Paragraph::new(Span::styled(div, Style::default().fg(BORDER_DIM))),
+            Paragraph::new(Span::styled(div, Style::default().fg(pal().border_dim))),
             div_rect,
         );
     }
@@ -1901,11 +2070,11 @@ fn draw_command_palette(
     for (rel_idx, entry) in entries.iter().skip(scroll).take(list_h).enumerate() {
         let abs_idx = scroll + rel_idx;
         let is_sel = abs_idx == selected;
-        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let row_bg = if is_sel { pal().bg_selected } else { Color::Rgb(16, 20, 32) };
         let cat_fg = match entry.category {
-            "当前" => STATUS_WORKING,
-            "会话" => ACCENT_VIOLET,
-            _ => ACCENT_CYAN,
+            "当前" => pal().status_working,
+            "会话" => pal().accent_violet,
+            _ => pal().accent_cyan,
         };
         let hint_max = 22usize.min(inner_w / 3);
         let (hint_txt, hint_w) = truncate_display_width(&entry.hint, hint_max);
@@ -1915,7 +2084,7 @@ fn draw_command_palette(
         let prefix = if is_sel { " ▶ " } else { "   " };
 
         lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(ACCENT_CYAN).bg(row_bg)),
+            Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(row_bg)),
             Span::styled(
                 format!("[{}] ", entry.category),
                 Style::default().fg(cat_fg).bg(row_bg),
@@ -1923,7 +2092,7 @@ fn draw_command_palette(
             Span::styled(
                 label_txt,
                 Style::default()
-                    .fg(if is_sel { TEXT_MAIN } else { Color::Rgb(205, 212, 230) })
+                    .fg(if is_sel { pal().text_main } else { Color::Rgb(205, 212, 230) })
                     .bg(row_bg)
                     .add_modifier(if is_sel {
                         Modifier::BOLD
@@ -1932,14 +2101,14 @@ fn draw_command_palette(
                     }),
             ),
             Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)),
-            Span::styled(hint_txt, Style::default().fg(TEXT_MUTED).bg(row_bg)),
+            Span::styled(hint_txt, Style::default().fg(pal().text_muted).bg(row_bg)),
         ]));
     }
 
     if entries.is_empty() {
         lines.push(Line::from(Span::styled(
             "   (未找到匹配的命令或会话)",
-            Style::default().fg(TEXT_MUTED),
+            Style::default().fg(pal().text_muted),
         )));
     }
     frame.render_widget(Paragraph::new(lines), list_rect);
@@ -1955,7 +2124,7 @@ fn draw_command_palette(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "  支持中文/英文子串与首字母模糊匹配 · 滚轮翻页 · 点击即执行",
-                Style::default().fg(TEXT_MUTED),
+                Style::default().fg(pal().text_muted),
             )),
             foot,
         );
@@ -1983,23 +2152,23 @@ fn draw_scrollback_search(
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT_CYAN))
+        .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
             format!(" ⌕ 会话回滚搜索 ({count_badge} · Enter 跳转 · Esc 关闭) "),
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, modal);
 
     // Search input line
     let input_line = Line::from(vec![
-        Span::styled(" ⌕ ", Style::default().fg(ACCENT_VIOLET).add_modifier(Modifier::BOLD)),
+        Span::styled(" ⌕ ", Style::default().fg(pal().accent_violet).add_modifier(Modifier::BOLD)),
         if query.is_empty() {
-            Span::styled("输入关键词搜索 2000 行终端输出...", Style::default().fg(TEXT_MUTED))
+            Span::styled("输入关键词搜索 2000 行终端输出...", Style::default().fg(pal().text_muted))
         } else {
-            Span::styled(query, Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD))
+            Span::styled(query, Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD))
         },
     ]);
     frame.render_widget(
@@ -2018,7 +2187,7 @@ fn draw_scrollback_search(
     if modal.height > 4 {
         let div = Rect::new(modal.x + 1, modal.y + 2, modal.width.saturating_sub(2), 1);
         frame.render_widget(
-            Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(BORDER_DIM)),
+            Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(pal().border_dim)),
             div,
         );
     }
@@ -2030,18 +2199,18 @@ fn draw_scrollback_search(
     for (rel_idx, item) in matches.iter().skip(scroll).take(list_h).enumerate() {
         let abs_idx = scroll + rel_idx;
         let is_sel = abs_idx == selected;
-        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let row_bg = if is_sel { pal().bg_selected } else { Color::Rgb(16, 20, 32) };
         let prefix = if is_sel { " ▶ " } else { "   " };
         let ln_tag = format!("L{:>4} ", item.line_no);
         let text_max = inner_w.saturating_sub(10);
         let (preview, _) = truncate_display_width(&item.text, text_max);
         lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(ACCENT_CYAN).bg(row_bg)),
-            Span::styled(ln_tag, Style::default().fg(ACCENT_VIOLET).bg(row_bg)),
+            Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(row_bg)),
+            Span::styled(ln_tag, Style::default().fg(pal().accent_violet).bg(row_bg)),
             Span::styled(
                 preview,
                 Style::default()
-                    .fg(if is_sel { TEXT_MAIN } else { Color::Rgb(205, 212, 230) })
+                    .fg(if is_sel { pal().text_main } else { Color::Rgb(205, 212, 230) })
                     .bg(row_bg)
                     .add_modifier(if is_sel {
                         Modifier::BOLD
@@ -2054,7 +2223,7 @@ fn draw_scrollback_search(
     if matches.is_empty() {
         lines.push(Line::from(Span::styled(
             "   (未找到匹配的终端输出行)",
-            Style::default().fg(TEXT_MUTED),
+            Style::default().fg(pal().text_muted),
         )));
     }
     frame.render_widget(Paragraph::new(lines), list_rect);
@@ -2070,23 +2239,23 @@ fn draw_scrollback_search(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "  ↑/↓/滚轮 选择 · Enter/点击 定位回滚位置 · Alt+C 复制",
-                Style::default().fg(TEXT_MUTED),
+                Style::default().fg(pal().text_muted),
             )),
             foot,
         );
         let copy_bg = if matches.is_empty() {
             Color::Rgb(42, 46, 62)
         } else if hover_copy {
-            STATUS_WORKING
+            pal().status_working
         } else {
-            BG_SELECTED
+            pal().bg_selected
         };
         let copy_fg = if matches.is_empty() {
-            TEXT_MUTED
+            pal().text_muted
         } else if hover_copy {
             Color::Rgb(12, 14, 22)
         } else {
-            ACCENT_CYAN
+            pal().accent_cyan
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -2120,7 +2289,7 @@ fn draw_import_modal(
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(STATUS_WORKING))
+        .border_style(Style::default().fg(pal().status_working))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
             format!(
@@ -2128,7 +2297,7 @@ fn draw_import_modal(
                 matches.len()
             ),
             Style::default()
-                .fg(STATUS_WORKING)
+                .fg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, modal);
@@ -2138,18 +2307,18 @@ fn draw_import_modal(
         Span::styled(
             " ❯ ",
             Style::default()
-                .fg(ACCENT_CYAN)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ),
         if query.is_empty() {
             Span::styled(
                 "搜索标题/目录/ID，或直接粘贴 .jsonl 路径 / 会话 UUID 回车导入...",
-                Style::default().fg(TEXT_MUTED),
+                Style::default().fg(pal().text_muted),
             )
         } else {
             Span::styled(
                 query,
-                Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD),
+                Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD),
             )
         },
     ]);
@@ -2171,11 +2340,11 @@ fn draw_import_modal(
         let active = i == harness_filter;
         let hovered = hover_target == Some(i as u8);
         let (fg, bg) = if active {
-            (Color::Rgb(12, 14, 22), STATUS_WORKING)
+            (Color::Rgb(12, 14, 22), pal().status_working)
         } else if hovered {
-            (TEXT_MAIN, BG_SELECTED)
+            (pal().text_main, pal().bg_selected)
         } else {
-            (TEXT_MUTED, Color::Rgb(24, 29, 44))
+            (pal().text_muted, Color::Rgb(24, 29, 44))
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -2195,7 +2364,7 @@ fn draw_import_modal(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "─".repeat(div.width as usize),
-                Style::default().fg(BORDER_DIM),
+                Style::default().fg(pal().border_dim),
             )),
             div,
         );
@@ -2208,7 +2377,7 @@ fn draw_import_modal(
     for (rel_idx, conv) in matches.iter().skip(scroll).take(list_h).enumerate() {
         let abs_idx = scroll + rel_idx;
         let is_sel = abs_idx == selected;
-        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let row_bg = if is_sel { pal().bg_selected } else { Color::Rgb(16, 20, 32) };
         let prefix = if is_sel { " ▶ " } else { "   " };
         let tag = short_harness_tag(&conv.harness);
         let rel_t = format_relative_time(conv.updated_at);
@@ -2221,11 +2390,11 @@ fn draw_import_modal(
         let pad = inner_w.saturating_sub(9 + title_w + right_w);
 
         lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(STATUS_WORKING).bg(row_bg)),
+            Span::styled(prefix, Style::default().fg(pal().status_working).bg(row_bg)),
             Span::styled(
                 format!("[{tag}] "),
                 Style::default()
-                    .fg(ACCENT_VIOLET)
+                    .fg(pal().accent_violet)
                     .bg(row_bg)
                     .add_modifier(Modifier::BOLD),
             ),
@@ -2233,7 +2402,7 @@ fn draw_import_modal(
                 title_txt,
                 Style::default()
                     .fg(if is_sel {
-                        TEXT_MAIN
+                        pal().text_main
                     } else {
                         Color::Rgb(208, 215, 232)
                     })
@@ -2245,7 +2414,7 @@ fn draw_import_modal(
                     }),
             ),
             Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)),
-            Span::styled(right_txt, Style::default().fg(TEXT_MUTED).bg(row_bg)),
+            Span::styled(right_txt, Style::default().fg(pal().text_muted).bg(row_bg)),
         ]));
     }
 
@@ -2255,7 +2424,7 @@ fn draw_import_modal(
         } else {
             "   (无匹配扫描项 — 按 Enter 将直接把输入内容作为路径/会话 ID 导入)"
         };
-        lines.push(Line::from(Span::styled(msg, Style::default().fg(TEXT_MUTED))));
+        lines.push(Line::from(Span::styled(msg, Style::default().fg(pal().text_muted))));
     }
     frame.render_widget(Paragraph::new(lines), list_rect);
 
@@ -2268,7 +2437,7 @@ fn draw_import_modal(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "  ↑/↓/滚轮 选择 · 点击直接导入 · 删除外部导入仅移出侧栏不删原文件",
-                Style::default().fg(TEXT_MUTED),
+                Style::default().fg(pal().text_muted),
             )),
             foot,
         );
@@ -2276,11 +2445,11 @@ fn draw_import_modal(
         let can_import = !matches.is_empty() || !query.trim().is_empty();
         let imp_hover = hover_target == Some(10);
         let (imp_fg, imp_bg) = if !can_import {
-            (TEXT_MUTED, Color::Rgb(42, 46, 62))
+            (pal().text_muted, Color::Rgb(42, 46, 62))
         } else if imp_hover {
-            (Color::Rgb(12, 14, 22), ACCENT_CYAN)
+            (Color::Rgb(12, 14, 22), pal().accent_cyan)
         } else {
-            (Color::Rgb(12, 14, 22), STATUS_WORKING)
+            (Color::Rgb(12, 14, 22), pal().status_working)
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -2298,7 +2467,7 @@ fn draw_import_modal(
             Paragraph::new(Line::from(Span::styled(
                 " [ ✕ 取消 ] ",
                 Style::default()
-                    .fg(if can_hover { TEXT_MAIN } else { TEXT_MUTED })
+                    .fg(if can_hover { pal().text_main } else { pal().text_muted })
                     .bg(if can_hover {
                         Color::Rgb(60, 68, 92)
                     } else {
@@ -2457,5 +2626,27 @@ mod tests {
         assert!(modal.y >= pane.y && modal.y + modal.height <= pane.y + pane.height);
         assert!(inner.width >= 20 && inner.height >= 5);
         assert!(close_btn.x >= modal.x && close_btn.x + close_btn.width <= modal.x + modal.width);
+    }
+
+    #[test]
+    fn all_five_themes_have_distinct_palettes_and_settings_layout_fits() {
+        let ids = crate::config::THEME_IDS;
+        let palettes: Vec<ThemePalette> = ids.iter().map(|id| theme_palette(id)).collect();
+        for i in 0..palettes.len() {
+            for j in (i + 1)..palettes.len() {
+                assert_ne!(palettes[i], palettes[j], "themes {} and {} collided", ids[i], ids[j]);
+            }
+            assert!(!theme_display_name(ids[i]).is_empty());
+        }
+        assert_eq!(theme_palette("nonexistent"), ThemePalette::vivid());
+
+        let frame = Rect::new(0, 0, 100, 32);
+        let (modal, fields, save_btn, cancel_btn) = settings_modal_rects(frame);
+        assert_eq!(fields.len(), SettingsModal::field_count());
+        assert!(fields.iter().all(|r| r.height == 1 && r.y < save_btn.y));
+        assert!(cancel_btn.x + cancel_btn.width <= modal.x + modal.width);
+
+        let entries = filter_palette_entries(&[], None, "theme");
+        assert!(entries.iter().any(|e| e.action == PaletteAction::CycleTheme));
     }
 }
