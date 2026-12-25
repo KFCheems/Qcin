@@ -1637,6 +1637,51 @@ pub fn load_session_preview_messages(item: &SessionItem, max_turns: usize) -> Ve
     extract_preview_turns_from_jsonl(&path, max_turns)
 }
 
+/// Zero-subprocess pure-Rust Git HEAD branch reader (supports standard repos,
+/// detached HEAD short SHA, and linked worktrees where `.git` is a `gitdir:` file).
+pub fn read_git_branch(dir: &Path) -> Option<String> {
+    let mut cur = Some(dir);
+    for _ in 0..16 {
+        let Some(d) = cur else {
+            break;
+        };
+        let dot_git = d.join(".git");
+        let head_path = if dot_git.is_dir() {
+            Some(dot_git.join("HEAD"))
+        } else if dot_git.is_file() {
+            fs::read_to_string(&dot_git).ok().and_then(|s| {
+                let raw = s.trim().strip_prefix("gitdir:")?.trim();
+                let p = PathBuf::from(raw);
+                let resolved = if p.is_absolute() { p } else { d.join(p) };
+                Some(resolved.join("HEAD"))
+            })
+        } else {
+            None
+        };
+        if let Some(hp) = head_path {
+            let content = fs::read_to_string(&hp).ok()?;
+            let line = content.lines().next()?.trim();
+            if let Some(r) = line.strip_prefix("ref: refs/heads/") {
+                let branch: String = r.chars().take(24).collect();
+                if !branch.is_empty() {
+                    return Some(branch);
+                }
+            } else if let Some(r) = line.strip_prefix("ref: ") {
+                let tail = r.rsplit('/').next().unwrap_or(r);
+                let branch: String = tail.chars().take(24).collect();
+                if !branch.is_empty() {
+                    return Some(branch);
+                }
+            } else if line.len() >= 7 && line.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(format!("@{}", &line[..7]));
+            }
+            return None;
+        }
+        cur = d.parent();
+    }
+    None
+}
+
 pub fn format_relative_time(ts_secs: u64) -> String {
     let diff = now_secs().saturating_sub(ts_secs);
     if diff < 60 {
@@ -1951,5 +1996,38 @@ mod tests {
         assert!(capped[0].text.contains("验证 Codex 格式"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_git_branch_handles_normal_repo_detached_head_and_worktree() {
+        let base = std::env::temp_dir().join(format!("qcin-git-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Standard repo with nested subdir
+        let repo = base.join("repo");
+        let sub = repo.join("src").join("nested");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/feat/swarm\n").unwrap();
+        assert_eq!(read_git_branch(&sub).as_deref(), Some("feat/swarm"));
+
+        // 2. Detached HEAD short SHA
+        fs::write(
+            repo.join(".git").join("HEAD"),
+            "14e6d5489abcdef0123456789abcdef012345678\n",
+        )
+        .unwrap();
+        assert_eq!(read_git_branch(&repo).as_deref(), Some("@14e6d54"));
+
+        // 3. Linked worktree via `.git` file pointing to relative gitdir
+        let wt = base.join("wt");
+        let wt_gitdir = base.join("wt-gitdir");
+        fs::create_dir_all(&wt).unwrap();
+        fs::create_dir_all(&wt_gitdir).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../wt-gitdir\n").unwrap();
+        fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(read_git_branch(&wt).as_deref(), Some("main"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

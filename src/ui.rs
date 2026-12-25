@@ -836,7 +836,9 @@ pub struct RenderState<'a> {
     pub draft_history_pos: Option<(usize, usize)>,
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
+    pub header_sleep_hovered: bool,
     pub dormant_wake_hovered: bool,
+    pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
     pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
@@ -861,6 +863,7 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_sleep_btn: Rect,
     pub header_shell_btn: Rect,
     pub draft_harness_btn: Rect,
     pub draft_hist_prev_btn: Rect,
@@ -974,6 +977,12 @@ pub fn compute_layout(
         Rect::default()
     };
 
+    let header_sleep_btn = if main_pane.width >= 48 && main_pane.height >= 1 {
+        Rect::new(header_shell_btn.x.saturating_sub(11), main_pane.y, 11, 1)
+    } else {
+        Rect::default()
+    };
+
     let pty_area = if main_pane.height > 1 {
         Rect {
             x: main_pane.x,
@@ -1027,6 +1036,7 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_sleep_btn,
         header_shell_btn,
         draft_harness_btn,
         draft_hist_prev_btn,
@@ -1915,13 +1925,50 @@ fn draw_session(
             format!("[{}] ", item.meta.harness),
             Style::default().fg(pal().accent_cyan),
         ),
-        Span::styled(extra_hint, Style::default().fg(pal().text_muted)),
     ]);
+    if let Some(branch) = state.active_git_branch {
+        header_spans.push(Span::styled(
+            format!("⎇ {branch} "),
+            Style::default()
+                .fg(pal().status_working)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    header_spans.push(Span::styled(extra_hint, Style::default().fg(pal().text_muted)));
     let header = Line::from(header_spans);
     frame.render_widget(
         Paragraph::new(header).style(Style::default().bg(pal().bg_header)),
         header_area,
     );
+
+    if areas.header_sleep_btn.width >= 10 {
+        let is_running = item.runtime.is_some();
+        let (sl_label, sl_fg, sl_bg) = if is_running {
+            let bg = if state.header_sleep_hovered {
+                Color::Rgb(48, 42, 74)
+            } else {
+                pal().bg_selected
+            };
+            (" [ ☾ 休眠 ]", pal().status_blocked, bg)
+        } else {
+            let bg = if state.header_sleep_hovered {
+                pal().accent_cyan
+            } else {
+                pal().status_working
+            };
+            (" [ ▶ 唤醒 ]", Color::Rgb(12, 14, 22), bg)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                sl_label,
+                Style::default()
+                    .fg(sl_fg)
+                    .bg(sl_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.header_sleep_btn,
+        );
+    }
 
     if areas.header_shell_btn.width >= 10 {
         let active_sub = state.subshell.is_some();
@@ -1972,6 +2019,25 @@ fn draw_session(
             let (title_disp, _) = truncate_display_width(item.meta.display_title(), max_text_w);
             let (dir_disp, _) = truncate_display_width(&dir_short, max_text_w);
 
+            let mut engine_spans = vec![
+                Span::styled("  引擎: ", Style::default().fg(pal().text_muted)),
+                Span::styled(
+                    format!("[{}]", item.meta.harness),
+                    Style::default().fg(pal().accent_cyan),
+                ),
+            ];
+            if let Some(branch) = state.active_git_branch {
+                engine_spans.push(Span::styled(
+                    format!("   ⎇ {branch}"),
+                    Style::default()
+                        .fg(pal().status_working)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            engine_spans.push(Span::styled(
+                format!("   上次活跃: {rel}"),
+                Style::default().fg(pal().text_muted),
+            ));
             let mut info_lines = vec![
                 Line::from(vec![
                     Span::styled("  标题: ", Style::default().fg(pal().text_muted)),
@@ -1986,17 +2052,7 @@ fn draw_session(
                     Span::styled("  目录: ", Style::default().fg(pal().text_muted)),
                     Span::styled(dir_disp, Style::default().fg(pal().text_main)),
                 ]),
-                Line::from(vec![
-                    Span::styled("  引擎: ", Style::default().fg(pal().text_muted)),
-                    Span::styled(
-                        format!("[{}]", item.meta.harness),
-                        Style::default().fg(pal().accent_cyan),
-                    ),
-                    Span::styled(
-                        format!("   上次活跃: {rel}"),
-                        Style::default().fg(pal().text_muted),
-                    ),
-                ]),
+                Line::from(engine_spans),
             ];
             if let Some(ref sid) = item.meta.external_session_id {
                 let short_sid: String = sid.chars().take(32).collect();
@@ -3563,6 +3619,12 @@ mod tests {
             let areas = compute_layout(frame, true, 28, true);
             assert!(areas.main_pane.x + areas.main_pane.width <= w);
             assert!(areas.main_pane.y + areas.main_pane.height <= h);
+            if areas.header_sleep_btn.width > 0 && areas.header_shell_btn.width > 0 {
+                assert!(
+                    areas.header_sleep_btn.x + areas.header_sleep_btn.width
+                        <= areas.header_shell_btn.x
+                );
+            }
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);

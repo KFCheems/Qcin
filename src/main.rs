@@ -31,9 +31,9 @@ use ratatui::Terminal;
 use session::{
     discover_importable_conversations, extract_screen_selection, filter_importable_conversations,
     inspect_conversation_file, load_session_preview_messages, load_sessions, now_secs,
-    save_sessions, search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty,
-    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
-    SessionStatus,
+    read_git_branch, save_sessions, search_scrollback_lines, sort_sessions, spawn_harness_pty,
+    spawn_shell_pty, ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta,
+    SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -205,7 +205,10 @@ struct App {
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
     header_shell_hovered: bool,
+    header_sleep_hovered: bool,
     dormant_wake_hovered: bool,
+    active_git_branch: Option<String>,
+    last_git_poll: Instant,
     subshell: Option<SubshellOverlay>,
     pty_selection: Option<PtySelection>,
     scrollback_cache: Vec<ScrollbackLine>,
@@ -253,7 +256,10 @@ impl App {
             draft_history,
             draft_hover_btn: None,
             header_shell_hovered: false,
+            header_sleep_hovered: false,
             dormant_wake_hovered: false,
+            active_git_branch: None,
+            last_git_poll: Instant::now(),
             subshell: None,
             pty_selection: None,
             scrollback_cache: Vec::new(),
@@ -730,11 +736,29 @@ impl App {
             false
         };
         self.ensure_visible_in_sidebar(idx);
+        self.refresh_active_git_branch(true);
         if is_running {
             self.dormant_preview.clear();
             self.resize_active_pty();
         } else if let Some(item) = self.sessions.get(idx) {
             self.dormant_preview = load_session_preview_messages(item, 8);
+        }
+    }
+
+    fn refresh_active_git_branch(&mut self, force: bool) -> bool {
+        if !force && self.last_git_poll.elapsed() < Duration::from_secs(3) {
+            return false;
+        }
+        self.last_git_poll = Instant::now();
+        let next = self
+            .active_session_index()
+            .and_then(|idx| self.sessions.get(idx))
+            .and_then(|item| read_git_branch(&item.path));
+        if next != self.active_git_branch {
+            self.active_git_branch = next;
+            true
+        } else {
+            false
         }
     }
 
@@ -2975,6 +2999,22 @@ impl App {
                     self.toggle_subshell();
                     return;
                 }
+                if let ActiveView::Session(idx) = self.active_view {
+                    if in_rect(self.last_areas.header_sleep_btn, mouse.column, mouse.row) {
+                        let is_running = self
+                            .sessions
+                            .get(idx)
+                            .map(|s| s.runtime.is_some())
+                            .unwrap_or(false);
+                        if is_running {
+                            self.sleep_session(idx);
+                        } else {
+                            self.ensure_session_running(idx, false);
+                            self.resize_active_pty();
+                        }
+                        return;
+                    }
+                }
                 if self.sidebar_visible
                     && in_rect(self.last_areas.sidebar_import_btn, mouse.column, mouse.row)
                 {
@@ -3073,6 +3113,8 @@ impl App {
             MouseEventKind::Moved => {
                 self.header_shell_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
+                self.header_sleep_hovered = matches!(self.active_view, ActiveView::Session(_))
+                    && in_rect(self.last_areas.header_sleep_btn, mouse.column, mouse.row);
                 self.dormant_wake_hovered = matches!(self.active_view, ActiveView::Session(idx) if self.sessions.get(idx).map(|s| s.runtime.is_none()).unwrap_or(false))
                     && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row);
                 self.sidebar_filter_hover = if self.sidebar_visible {
@@ -3553,6 +3595,9 @@ fn main() -> io::Result<()> {
         if app.poll_config_hot_reload() {
             scheduler.mark_dirty();
         }
+        if app.refresh_active_git_branch(false) {
+            scheduler.mark_dirty();
+        }
 
         if let Some(ref mut sub) = app.subshell {
             let st = sub.runtime.poll_status();
@@ -3634,7 +3679,9 @@ fn main() -> io::Result<()> {
                     draft_history_pos: app.draft_history.browse_position(),
                     draft_hover_btn: app.draft_hover_btn,
                     header_shell_hovered: app.header_shell_hovered,
+                    header_sleep_hovered: app.header_sleep_hovered,
                     dormant_wake_hovered: app.dormant_wake_hovered,
+                    active_git_branch: app.active_git_branch.as_deref(),
                     subshell: app.subshell.as_ref().map(|s| SubshellRender {
                         title: &s.title,
                         dir_display: &s.dir_display,
