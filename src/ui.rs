@@ -814,6 +814,11 @@ pub struct LayoutAreas {
     pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
     pub pty_area: Rect,
+    /// When the active PTY hides the hardware cursor (`ESC[?25l`, used by Pi/Codex/Claude/OpenCode
+    /// which draw a software cursor), `main.rs` moves the hidden hardware cursor here right after
+    /// `terminal.draw()` so OS IME pre-edit & candidate popups anchor at the right-pane input box
+    /// instead of top-left `(0, 0)`.
+    pub ime_anchor: Option<(u16, u16)>,
 }
 
 pub fn compute_layout(
@@ -971,7 +976,83 @@ pub fn compute_layout(
         draft_hist_next_btn,
         draft_submit_btn,
         pty_area,
+        ime_anchor: None,
     }
+}
+
+/// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
+/// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
+pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+    let (srows, scols) = screen.size();
+    let max_rows = area.height.min(srows);
+    let max_cols = area.width.min(scols);
+    if max_rows == 0 || max_cols == 0 {
+        return None;
+    }
+
+    // 1. Scan bottom-up for a 1–2 cell inverse-video software cursor (skipping full-width inverted bars)
+    for r in (0..max_rows).rev() {
+        let mut inv_count = 0u16;
+        let mut first_inv_col: Option<u16> = None;
+        for c in 0..max_cols {
+            if let Some(cell) = screen.cell(r, c) {
+                if cell.inverse() {
+                    inv_count += 1;
+                    if first_inv_col.is_none() {
+                        first_inv_col = Some(c);
+                    }
+                    if inv_count > 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if inv_count > 0 && inv_count <= 2 {
+            if let Some(c) = first_inv_col {
+                return Some((area.x + c, area.y + r));
+            }
+        }
+    }
+
+    // 2. Fallback: non-zero VT100 cursor position inside the pane
+    let (cr, cc) = screen.cursor_position();
+    if (cr != 0 || cc != 0) && cr < max_rows && cc < max_cols {
+        return Some((area.x + cc, area.y + cr));
+    }
+
+    // 3. Fallback: bottom-most prompt line (`❯`, `›`, `> `)
+    let scan_top = max_rows.saturating_sub(10);
+    for r in (scan_top..max_rows).rev() {
+        let mut row_text = String::new();
+        for c in 0..max_cols {
+            if let Some(cell) = screen.cell(r, c) {
+                if !cell.is_wide_continuation() {
+                    let s = cell.contents();
+                    if s.is_empty() {
+                        row_text.push(' ');
+                    } else {
+                        row_text.push_str(&s);
+                    }
+                }
+            }
+        }
+        let trimmed = row_text.trim_end();
+        let lead = trimmed.trim_start();
+        if lead.starts_with('❯') || lead.starts_with('›') || lead.starts_with("> ") || lead == ">" {
+            let col = unicode_width::UnicodeWidthStr::width(trimmed)
+                .min(max_cols.saturating_sub(1) as usize) as u16;
+            return Some((area.x + col, area.y + r));
+        }
+    }
+
+    // 4. Final fallback: inside the bottom-left of the right pane (never top-left sidebar)
+    Some((
+        area.x + 2.min(max_cols.saturating_sub(1)),
+        area.y + max_rows.saturating_sub(3),
+    ))
 }
 
 pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
@@ -981,7 +1062,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     };
     ACTIVE_THEME.with(|c| c.set(theme_palette(preview_theme)));
 
-    let areas = compute_layout(
+    let mut areas = compute_layout(
         frame.area(),
         state.sidebar_visible,
         state.sidebar_width,
@@ -994,11 +1075,20 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
 
     match state.active_view {
         ActiveView::Draft => draw_draft(frame, areas, state),
-        ActiveView::Session(idx) => draw_session(frame, areas, idx, state),
+        ActiveView::Session(idx) => {
+            areas.ime_anchor = draw_session(frame, areas, idx, state);
+        }
     }
 
     if let Some(ref sub) = state.subshell {
-        draw_subshell_overlay(frame, areas.main_pane, sub, matches!(state.modal, ModalState::None));
+        if let Some(anchor) = draw_subshell_overlay(
+            frame,
+            areas.main_pane,
+            sub,
+            matches!(state.modal, ModalState::None),
+        ) {
+            areas.ime_anchor = Some(anchor);
+        }
     }
 
     match state.modal {
@@ -1218,6 +1308,11 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             Paragraph::new(search_line).style(Style::default().bg(Color::Rgb(26, 32, 50))),
             search_area,
         );
+        if matches!(state.modal, ModalState::None) && state.subshell.is_none() {
+            let q_w = unicode_width::UnicodeWidthStr::width(state.search_query) as u16;
+            let cx = (search_area.x + 3 + q_w).min(search_area.x + search_area.width.saturating_sub(1));
+            frame.set_cursor_position((cx, search_area.y));
+        }
     }
 
     // Session list
@@ -1569,9 +1664,14 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     frame.render_widget(Paragraph::new(bottom), chunks[2]);
 }
 
-fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &RenderState) {
+fn draw_session(
+    frame: &mut Frame,
+    areas: LayoutAreas,
+    idx: usize,
+    state: &RenderState,
+) -> Option<(u16, u16)> {
     let Some(item) = state.sessions.get(idx) else {
-        return;
+        return None;
     };
 
     let (st_label, st_color) = match item.cached_status {
@@ -1666,7 +1766,7 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
             .style(Style::default().fg(pal().text_muted));
         frame.render_widget(msg, pty_area);
-        return;
+        return None;
     };
 
     if let Ok(parser) = rt.parser.lock() {
@@ -1708,14 +1808,18 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
             && matches!(state.modal, ModalState::None)
             && state.subshell.is_none()
             && !state.search_active
-            && !screen.hide_cursor()
         {
-            let (cr, cc) = screen.cursor_position();
-            if cr < pty_area.height && cc < pty_area.width {
-                frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
+            if !screen.hide_cursor() {
+                let (cr, cc) = screen.cursor_position();
+                if cr < pty_area.height && cc < pty_area.width {
+                    frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
+                }
+            } else {
+                return locate_hidden_ime_cursor(screen, pty_area);
             }
         }
     }
+    None
 }
 
 fn draw_subshell_overlay(
@@ -1723,7 +1827,7 @@ fn draw_subshell_overlay(
     main_pane: Rect,
     sub: &SubshellRender,
     has_focus: bool,
-) {
+) -> Option<(u16, u16)> {
     let (modal, close_btn, inner) = subshell_modal_rects(main_pane);
     frame.render_widget(Clear, modal);
 
@@ -1787,13 +1891,18 @@ fn draw_subshell_overlay(
             }
         }
 
-        if has_focus && !screen.hide_cursor() {
-            let (cr, cc) = screen.cursor_position();
-            if cr < inner.height && cc < inner.width {
-                frame.set_cursor_position((inner.x + cc, inner.y + cr));
+        if has_focus {
+            if !screen.hide_cursor() {
+                let (cr, cc) = screen.cursor_position();
+                if cr < inner.height && cc < inner.width {
+                    frame.set_cursor_position((inner.x + cc, inner.y + cr));
+                }
+            } else {
+                return locate_hidden_ime_cursor(screen, inner);
             }
         }
     }
+    None
 }
 
 fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
@@ -2042,6 +2151,10 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
         ]),
     ];
     frame.render_widget(Paragraph::new(text), inner);
+    let in_w = unicode_width::UnicodeWidthStr::width(input) as u16;
+    let cx = (inner.x + 11 + in_w).min(inner.x + inner.width.saturating_sub(1));
+    let cy = (inner.y + 1).min(inner.y + inner.height.saturating_sub(1));
+    frame.set_cursor_position((cx, cy));
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -2800,5 +2913,21 @@ mod tests {
 
         let entries = filter_palette_entries(&[], None, "筛选");
         assert!(entries.iter().any(|e| e.action == PaletteAction::CycleSessionFilter));
+    }
+
+    #[test]
+    fn locate_hidden_ime_cursor_tracks_inverse_software_cursor_and_prompt() {
+        let pty_area = Rect::new(28, 1, 80, 20);
+        // 1. Inverse software cursor (Pi/Codex/Claude style) + full-width inverted status bar below
+        let mut p = vt100::Parser::new(20, 80, 0);
+        p.process(b"\x1b[?25l\x1b[18;1H> hello \x1b[7m \x1b[0m\x1b[20;1H\x1b[7m   STATUS BAR FULL WIDTH   \x1b[0m");
+        let pos = locate_hidden_ime_cursor(p.screen(), pty_area);
+        assert_eq!(pos, Some((28 + 8, 1 + 17)));
+
+        // 2. Prompt line fallback when no inverse cell and hardware cursor is parked at (0,0)
+        let mut p2 = vt100::Parser::new(20, 80, 0);
+        p2.process(b"\x1b[?25l\x1b[19;1H> test\x1b[1;1H");
+        let pos2 = locate_hidden_ime_cursor(p2.screen(), pty_area);
+        assert_eq!(pos2, Some((28 + 6, 1 + 18)));
     }
 }

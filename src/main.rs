@@ -3071,6 +3071,7 @@ fn main() -> io::Result<()> {
             Instant::now(),
         ) {
             let visible_indices = app.visible_session_indices();
+            let mut ime_anchor: Option<(u16, u16)> = None;
             terminal.draw(|frame| {
                 let rs = RenderState {
                     config: &app.config,
@@ -3104,8 +3105,13 @@ fn main() -> io::Result<()> {
                     status_toast: toast.as_deref(),
                     modal: &app.modal,
                 };
-                let _ = draw(frame, &rs);
+                let drawn = draw(frame, &rs);
+                ime_anchor = drawn.ime_anchor;
             })?;
+            if let Some((ix, iy)) = ime_anchor {
+                let mut stdout = io::stdout();
+                let _ = execute!(stdout, crossterm::cursor::MoveTo(ix, iy));
+            }
         }
 
         let poll_ms = RenderScheduler::poll_timeout(
