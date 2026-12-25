@@ -47,11 +47,11 @@ use swarm::{
     SwarmTarget,
 };
 use ui::{
-    compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
-    help_modal_rects, import_filter_harness, import_modal_rects, media_modal_rects,
-    palette_modal_rects, rename_modal_rects, scrollback_modal_rects, settings_modal_rects,
-    subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView, FocusPane,
-    LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
+    compute_layout, confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
+    filter_palette_entries, help_modal_rects, import_filter_harness, import_modal_rects,
+    media_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
+    settings_modal_rects, subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView,
+    FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
     SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
@@ -206,6 +206,7 @@ struct App {
     draft_hover_btn: Option<u8>,
     header_shell_hovered: bool,
     header_sleep_hovered: bool,
+    header_urgent_hovered: bool,
     dormant_wake_hovered: bool,
     active_git_branch: Option<String>,
     last_git_poll: Instant,
@@ -257,6 +258,7 @@ impl App {
             draft_hover_btn: None,
             header_shell_hovered: false,
             header_sleep_hovered: false,
+            header_urgent_hovered: false,
             dormant_wake_hovered: false,
             active_git_branch: None,
             last_git_poll: Instant::now(),
@@ -852,6 +854,22 @@ impl App {
         }
     }
 
+    fn jump_next_urgent_session(&mut self) {
+        let cur = self.active_session_index();
+        if let Some((idx, reason)) = next_urgent_session_index(&self.sessions, cur) {
+            let title = self
+                .sessions
+                .get(idx)
+                .map(|s| s.meta.display_title().to_string())
+                .unwrap_or_default();
+            self.select_session(idx);
+            self.focus = FocusPane::Main;
+            self.set_toast(format!("⚡ 跳转至{reason}: {title}"));
+        } else {
+            self.set_toast("当前无待确认或未读后台会话");
+        }
+    }
+
     fn ensure_session_running(&mut self, idx: usize, force_restart: bool) {
         let (need_spawn, harness_name, dir_path, external_sid) = {
             let Some(item) = self.sessions.get_mut(idx) else {
@@ -1239,6 +1257,9 @@ impl App {
             PaletteAction::OpenSwarm => {
                 self.open_swarm_modal();
             }
+            PaletteAction::JumpNextUrgent => {
+                self.jump_next_urgent_session();
+            }
             PaletteAction::OpenMediaPreview => {
                 self.open_media_preview();
             }
@@ -1489,6 +1510,10 @@ impl App {
                 }
                 KeyCode::Char('w') | KeyCode::Char('W') => {
                     self.open_swarm_modal();
+                    return;
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') => {
+                    self.jump_next_urgent_session();
                     return;
                 }
                 KeyCode::Char('v') | KeyCode::Char('V') => {
@@ -2993,6 +3018,12 @@ impl App {
                     self.sidebar_visible = !self.sidebar_visible;
                     return;
                 }
+                if count_urgent_sessions(&self.sessions, self.active_view) > 0
+                    && in_rect(self.last_areas.header_urgent_btn, mouse.column, mouse.row)
+                {
+                    self.jump_next_urgent_session();
+                    return;
+                }
                 if matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row)
                 {
@@ -3115,6 +3146,9 @@ impl App {
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
                 self.header_sleep_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_sleep_btn, mouse.column, mouse.row);
+                self.header_urgent_hovered =
+                    count_urgent_sessions(&self.sessions, self.active_view) > 0
+                        && in_rect(self.last_areas.header_urgent_btn, mouse.column, mouse.row);
                 self.dormant_wake_hovered = matches!(self.active_view, ActiveView::Session(idx) if self.sessions.get(idx).map(|s| s.runtime.is_none()).unwrap_or(false))
                     && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row);
                 self.sidebar_filter_hover = if self.sidebar_visible {
@@ -3680,6 +3714,7 @@ fn main() -> io::Result<()> {
                     draft_hover_btn: app.draft_hover_btn,
                     header_shell_hovered: app.header_shell_hovered,
                     header_sleep_hovered: app.header_sleep_hovered,
+                    header_urgent_hovered: app.header_urgent_hovered,
                     dormant_wake_hovered: app.dormant_wake_hovered,
                     active_git_branch: app.active_git_branch.as_deref(),
                     subshell: app.subshell.as_ref().map(|s| SubshellRender {
@@ -3781,6 +3816,38 @@ fn main() -> io::Result<()> {
 
     save_sessions(&app.sessions);
     Ok(())
+}
+
+/// Pick the highest-priority background session needing attention:
+/// Tier 0: Blocked (waiting confirmation) -> Tier 1: Unread -> Tier 2: Working.
+/// Scans cyclically starting after `current` so repeated `Alt+U` visits every urgent agent.
+fn next_urgent_session_index(
+    sessions: &[SessionItem],
+    current: Option<usize>,
+) -> Option<(usize, &'static str)> {
+    let n = sessions.len();
+    if n == 0 {
+        return None;
+    }
+    let start = current.map(|c| (c + 1) % n).unwrap_or(0);
+    let order = (0..n).map(|offset| (start + offset) % n);
+    type UrgentPred = fn(&SessionItem) -> bool;
+    let tiers: [(UrgentPred, &'static str); 3] = [
+        (|s| s.cached_status == SessionStatus::Blocked, "待确认"),
+        (|s| s.has_unread, "未读完成"),
+        (|s| s.cached_status == SessionStatus::Working, "运行中"),
+    ];
+    for (pred, label) in tiers {
+        for idx in order.clone() {
+            if Some(idx) == current {
+                continue;
+            }
+            if pred(&sessions[idx]) {
+                return Some((idx, label));
+            }
+        }
+    }
+    None
 }
 
 fn open_in_file_manager(path: &Path) {
@@ -4025,6 +4092,53 @@ mod tests {
         assert!(existed2);
         assert_eq!(idx1, idx2);
         assert_eq!(app.sessions.len(), 1);
+    }
+
+    #[test]
+    fn next_urgent_session_prioritizes_blocked_then_unread_then_working_and_wraps() {
+        let make = |name: &str, status: SessionStatus, unread: bool| SessionItem {
+            meta: SessionMeta {
+                name: name.to_string(),
+                title: name.to_string(),
+                harness: "pi".to_string(),
+                created_at: 1,
+                last_active_at: 1,
+                pinned: false,
+                custom_path: None,
+                external_session_id: None,
+            },
+            path: PathBuf::from("/tmp"),
+            runtime: None,
+            cached_status: status,
+            has_unread: unread,
+        };
+
+        let sessions = vec![
+            make("s0", SessionStatus::Working, false),
+            make("s1", SessionStatus::Idle, true),
+            make("s2", SessionStatus::Blocked, false),
+            make("s3", SessionStatus::Blocked, true),
+        ];
+
+        // From Draft (None): jumps to first Blocked (idx 2)
+        assert_eq!(next_urgent_session_index(&sessions, None), Some((2, "待确认")));
+        // From idx 2: wraps to next Blocked (idx 3)
+        assert_eq!(next_urgent_session_index(&sessions, Some(2)), Some((3, "待确认")));
+        // From idx 3: wraps back to idx 2
+        assert_eq!(next_urgent_session_index(&sessions, Some(3)), Some((2, "待确认")));
+
+        // When no Blocked exists: prefers Unread (idx 1) over Working (idx 0)
+        let no_blocked = vec![
+            make("s0", SessionStatus::Working, false),
+            make("s1", SessionStatus::Idle, true),
+            make("s2", SessionStatus::Dormant, false),
+        ];
+        assert_eq!(next_urgent_session_index(&no_blocked, Some(2)), Some((1, "未读完成")));
+        // When currently on the only Unread (idx 1): falls back to Working (idx 0)
+        assert_eq!(next_urgent_session_index(&no_blocked, Some(1)), Some((0, "运行中")));
+        // When only Dormant/Idle without unread: returns None
+        let calm = vec![make("s0", SessionStatus::Dormant, false)];
+        assert_eq!(next_urgent_session_index(&calm, None), None);
     }
 }
 

@@ -222,6 +222,7 @@ pub enum PaletteAction {
     NewDraft,
     ImportConversation,
     OpenSwarm,
+    JumpNextUrgent,
     OpenMediaPreview,
     ToggleSubshell,
     CycleHarness,
@@ -449,6 +450,12 @@ pub fn filter_palette_entries(
             hint: "Alt+W".to_string(),
             category: "操作",
             action: PaletteAction::OpenSwarm,
+        },
+        PaletteEntry {
+            label: "跳到下一个待确认 / 未读 Agent (Urgent)".to_string(),
+            hint: "Alt+U".to_string(),
+            category: "操作",
+            action: PaletteAction::JumpNextUrgent,
         },
         PaletteEntry {
             label: "终端内联图片预览 (Kitty Graphics)".to_string(),
@@ -837,6 +844,7 @@ pub struct RenderState<'a> {
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
     pub header_sleep_hovered: bool,
+    pub header_urgent_hovered: bool,
     pub dormant_wake_hovered: bool,
     pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
@@ -863,6 +871,7 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_urgent_btn: Rect,
     pub header_sleep_btn: Rect,
     pub header_shell_btn: Rect,
     pub draft_harness_btn: Rect,
@@ -983,6 +992,12 @@ pub fn compute_layout(
         Rect::default()
     };
 
+    let header_urgent_btn = if main_pane.width >= 64 && main_pane.height >= 1 {
+        Rect::new(header_sleep_btn.x.saturating_sub(15), main_pane.y, 15, 1)
+    } else {
+        Rect::default()
+    };
+
     let pty_area = if main_pane.height > 1 {
         Rect {
             x: main_pane.x,
@@ -1036,6 +1051,7 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_urgent_btn,
         header_sleep_btn,
         header_shell_btn,
         draft_harness_btn,
@@ -1656,6 +1672,42 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     frame.render_widget(Paragraph::new(footer), footer_area);
 }
 
+pub fn count_urgent_sessions(sessions: &[SessionItem], active_view: ActiveView) -> usize {
+    let active_idx = match active_view {
+        ActiveView::Session(i) => Some(i),
+        ActiveView::Draft => None,
+    };
+    sessions
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| {
+            Some(*i) != active_idx && (s.cached_status == SessionStatus::Blocked || s.has_unread)
+        })
+        .count()
+}
+
+fn draw_header_urgent_btn(frame: &mut Frame, area: Rect, count: usize, hovered: bool) {
+    if count == 0 || area.width < 13 || area.height == 0 {
+        return;
+    }
+    let bg = if hovered {
+        pal().accent_pink
+    } else {
+        pal().status_blocked
+    };
+    let label = format!(" [ 🔔 {count} 待处理 ]");
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            label,
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        area,
+    );
+}
+
 fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     let area = areas.main_pane;
     let chunks = Layout::default()
@@ -1697,6 +1749,13 @@ fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         Span::styled("  Alt+M 切换", Style::default().fg(pal().text_muted)),
     ]);
     frame.render_widget(Paragraph::new(top).style(Style::default().bg(pal().bg_header)), chunks[0]);
+    let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
+    draw_header_urgent_btn(
+        frame,
+        areas.header_urgent_btn,
+        urgent_cnt,
+        state.header_urgent_hovered,
+    );
 
     // Center input card
     let center = centered_rect(86, 62, chunks[1]);
@@ -1939,6 +1998,14 @@ fn draw_session(
     frame.render_widget(
         Paragraph::new(header).style(Style::default().bg(pal().bg_header)),
         header_area,
+    );
+
+    let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
+    draw_header_urgent_btn(
+        frame,
+        areas.header_urgent_btn,
+        urgent_cnt,
+        state.header_urgent_hovered,
     );
 
     if areas.header_sleep_btn.width >= 10 {
@@ -2575,6 +2642,7 @@ fn draw_help_modal(frame: &mut Frame) {
     let rows: &[(&str, &str)] = &[
         ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
         ("Alt+W", "打开多 Agent Swarm 并发控制面（一键接管/休眠）"),
+        ("Alt+U", "一键跳到下一个待确认 / 未读后台 Agent (Urgent)"),
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
@@ -3625,6 +3693,12 @@ mod tests {
                         <= areas.header_shell_btn.x
                 );
             }
+            if areas.header_urgent_btn.width > 0 && areas.header_sleep_btn.width > 0 {
+                assert!(
+                    areas.header_urgent_btn.x + areas.header_urgent_btn.width
+                        <= areas.header_sleep_btn.x
+                );
+            }
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);
@@ -3653,6 +3727,8 @@ mod tests {
 
         let swarm_p = filter_palette_entries(&[], None, "swarm");
         assert!(swarm_p.iter().any(|e| e.action == PaletteAction::OpenSwarm));
+        let urgent_p = filter_palette_entries(&[], None, "urgent");
+        assert!(urgent_p.iter().any(|e| e.action == PaletteAction::JumpNextUrgent));
         let media_p = filter_palette_entries(&[], None, "kitty");
         assert!(media_p.iter().any(|e| e.action == PaletteAction::OpenMediaPreview));
 
