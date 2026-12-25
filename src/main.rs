@@ -1,7 +1,9 @@
 mod config;
 mod input;
+mod media;
 mod naming;
 mod session;
+mod swarm;
 mod ui;
 mod updater;
 
@@ -18,6 +20,10 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
+use media::{
+    build_kitty_delete_sequence, capture_desktop_screenshot, discover_media_candidates,
+    load_kitty_png_sequence, supports_kitty_graphics, MediaCandidate, KITTY_PREVIEW_IMAGE_ID,
+};
 use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
@@ -35,13 +41,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
+use swarm::{
+    collect_swarm_entries, discover_external_agent_procs, filter_swarm_entries, SwarmEntry,
+    SwarmTarget,
+};
 use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
-    help_modal_rects, import_filter_harness, import_modal_rects, palette_modal_rects,
-    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
-    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
-    IMPORT_FILTER_LABELS,
+    help_modal_rects, import_filter_harness, import_modal_rects, media_modal_rects,
+    palette_modal_rects, rename_modal_rects, scrollback_modal_rects, settings_modal_rects,
+    subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView, FocusPane,
+    LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
+    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -198,6 +208,9 @@ struct App {
     pty_selection: Option<PtySelection>,
     scrollback_cache: Vec<ScrollbackLine>,
     import_candidates: Vec<ImportableConversation>,
+    swarm_entries: Vec<SwarmEntry>,
+    media_candidates: Vec<MediaCandidate>,
+    active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -241,6 +254,9 @@ impl App {
             pty_selection: None,
             scrollback_cache: Vec::new(),
             import_candidates: Vec::new(),
+            swarm_entries: Vec::new(),
+            media_candidates: Vec::new(),
+            active_kitty_image: None,
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -1027,6 +1043,91 @@ impl App {
         }
     }
 
+    fn refresh_swarm_entries(&mut self) {
+        let procs = discover_external_agent_procs();
+        self.swarm_entries = collect_swarm_entries(&self.sessions, &procs);
+    }
+
+    fn open_swarm_modal(&mut self) {
+        self.refresh_swarm_entries();
+        self.modal = ModalState::SwarmMonitor {
+            filter: 0,
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn takeover_swarm_target(&mut self, target: SwarmTarget) {
+        self.modal = ModalState::None;
+        match target {
+            SwarmTarget::Managed(idx) => {
+                self.select_session(idx);
+                self.focus = FocusPane::Main;
+            }
+            SwarmTarget::External { pid, harness, cwd } => {
+                if self.config.harnesses.contains_key(&harness) {
+                    self.draft_harness = harness.clone();
+                }
+                self.attach_external_dir(&cwd);
+                self.focus = FocusPane::Main;
+                self.set_toast(format!("已接管外部 Agent [{harness} · PID {pid}] 所在目录"));
+            }
+        }
+    }
+
+    fn refresh_media_candidates(&mut self) {
+        let (session_dir, screen_text) = if let Some(idx) = self.active_session_index() {
+            if let Some(item) = self.sessions.get(idx) {
+                let text = item
+                    .runtime
+                    .as_ref()
+                    .and_then(|rt| rt.parser.lock().ok().map(|p| p.screen().contents()))
+                    .unwrap_or_default();
+                (item.path.clone(), text)
+            } else {
+                (self.config.resolved_workspace_dir(), String::new())
+            }
+        } else {
+            (self.config.resolved_workspace_dir(), String::new())
+        };
+        self.media_candidates = discover_media_candidates(&session_dir, &screen_text);
+    }
+
+    fn open_media_preview(&mut self) {
+        self.refresh_media_candidates();
+        self.active_kitty_image = None;
+        self.modal = ModalState::MediaPreview {
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+            kitty_supported: supports_kitty_graphics(),
+        };
+    }
+
+    fn capture_and_preview_screenshot(&mut self) {
+        match capture_desktop_screenshot() {
+            Ok(path) => {
+                self.refresh_media_candidates();
+                let abs = fs::canonicalize(&path).unwrap_or(path);
+                let idx = self
+                    .media_candidates
+                    .iter()
+                    .position(|c| c.path == abs)
+                    .unwrap_or(0);
+                self.active_kitty_image = None;
+                self.modal = ModalState::MediaPreview {
+                    selected: idx,
+                    scroll: 0,
+                    hover_target: None,
+                    kitty_supported: supports_kitty_graphics(),
+                };
+                self.set_toast("已截取桌面画面并加载内联预览");
+            }
+            Err(e) => self.set_toast(e),
+        }
+    }
+
     fn execute_palette_action(&mut self, action: PaletteAction) {
         self.modal = ModalState::None;
         match action {
@@ -1037,6 +1138,12 @@ impl App {
             }
             PaletteAction::ImportConversation => {
                 self.open_import_modal();
+            }
+            PaletteAction::OpenSwarm => {
+                self.open_swarm_modal();
+            }
+            PaletteAction::OpenMediaPreview => {
+                self.open_media_preview();
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1273,6 +1380,14 @@ impl App {
                 }
                 KeyCode::Char('i') | KeyCode::Char('I') => {
                     self.open_import_modal();
+                    return;
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') => {
+                    self.open_swarm_modal();
+                    return;
+                }
+                KeyCode::Char('v') | KeyCode::Char('V') => {
+                    self.open_media_preview();
                     return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -1550,10 +1665,16 @@ impl App {
         let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
+        let mut do_takeover: Option<SwarmTarget> = None;
+        let mut do_refresh_swarm = false;
+        let mut do_refresh_media = false;
+        let mut do_capture_shot = false;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
+        let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let media_list_h = media_modal_rects(self.last_frame).1.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -1884,6 +2005,109 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::SwarmMonitor {
+                filter,
+                selected,
+                scroll,
+                ..
+            } => {
+                let matches = filter_swarm_entries(&self.swarm_entries, *filter);
+                let len = matches.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('w') | KeyCode::Char('W') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
+                        *filter = (*filter + 1) % swarm::SWARM_FILTER_LABELS.len();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
+                        *filter = (*filter + swarm::SWARM_FILTER_LABELS.len() - 1)
+                            % swarm::SWARM_FILTER_LABELS.len();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + swarm_list_h {
+                                *scroll = *selected + 1 - swarm_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + swarm_list_h {
+                                *scroll = *selected + 1 - swarm_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(entry) = matches.get(*selected) {
+                            do_takeover = Some(entry.target.clone());
+                        } else {
+                            toast_msg = Some("当前筛选下暂无可接管的 Agent".to_string());
+                        }
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        do_refresh_swarm = true;
+                    }
+                    _ => {}
+                }
+            }
+            ModalState::MediaPreview {
+                selected, scroll, ..
+            } => {
+                let len = self.media_candidates.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('v') | KeyCode::Char('V') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + media_list_h {
+                                *scroll = *selected + 1 - media_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + media_list_h {
+                                *scroll = *selected + 1 - media_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Char('s') | KeyCode::Char('S') => {
+                        do_capture_shot = true;
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        do_refresh_media = true;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -1910,6 +2134,21 @@ impl App {
         if let Some(idx) = do_delete {
             self.delete_session(idx);
         }
+        if let Some(target) = do_takeover {
+            self.takeover_swarm_target(target);
+        }
+        if do_refresh_swarm {
+            self.refresh_swarm_entries();
+            self.set_toast(format!("已刷新 Swarm ({} 个 Agent)", self.swarm_entries.len()));
+        }
+        if do_capture_shot {
+            self.capture_and_preview_screenshot();
+        }
+        if do_refresh_media {
+            self.refresh_media_candidates();
+            self.active_kitty_image = None;
+            self.set_toast(format!("已刷新图片列表 ({} 张)", self.media_candidates.len()));
+        }
         if let Some(t) = toast_msg {
             self.set_toast(t);
         }
@@ -1926,6 +2165,197 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // -5. SwarmMonitor modal mouse hover, filter pills, click takeover, scroll
+        if let ModalState::SwarmMonitor {
+            filter,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal
+        {
+            let (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn) =
+                swarm_modal_rects(self.last_frame);
+            let matches: Vec<SwarmEntry> = filter_swarm_entries(&self.swarm_entries, filter)
+                .into_iter()
+                .cloned()
+                .collect();
+            let len = matches.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let mut next_hover = None;
+                    for (i, pill) in pills.iter().enumerate() {
+                        if in_rect(*pill, mouse.column, mouse.row) {
+                            next_hover = Some(i as u8);
+                            break;
+                        }
+                    }
+                    if next_hover.is_none() {
+                        if in_rect(takeover_btn, mouse.column, mouse.row) {
+                            next_hover = Some(10);
+                        } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                            next_hover = Some(11);
+                        } else if in_rect(close_btn, mouse.column, mouse.row) {
+                            next_hover = Some(12);
+                        }
+                    }
+                    let mut next_sel = selected;
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len {
+                            next_sel = idx;
+                        }
+                    }
+                    if next_sel != selected || next_hover != hover_target {
+                        self.modal = ModalState::SwarmMonitor {
+                            filter,
+                            selected: next_sel,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    for (i, pill) in pills.iter().enumerate() {
+                        if in_rect(*pill, mouse.column, mouse.row) {
+                            self.modal = ModalState::SwarmMonitor {
+                                filter: i,
+                                selected: 0,
+                                scroll: 0,
+                                hover_target: Some(i as u8),
+                            };
+                            return;
+                        }
+                    }
+                    if in_rect(close_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                        self.refresh_swarm_entries();
+                        self.set_toast(format!(
+                            "已刷新 Swarm ({} 个 Agent)",
+                            self.swarm_entries.len()
+                        ));
+                    } else if in_rect(takeover_btn, mouse.column, mouse.row) {
+                        if let Some(entry) = matches.get(selected.min(len.saturating_sub(1))) {
+                            self.takeover_swarm_target(entry.target.clone());
+                        }
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if let Some(entry) = matches.get(idx) {
+                            self.takeover_swarm_target(entry.target.clone());
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::SwarmMonitor {
+                            filter,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::SwarmMonitor {
+                        filter,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -4. MediaPreview modal mouse hover, click select, screenshot, refresh, scroll
+        if let ModalState::MediaPreview {
+            selected,
+            scroll,
+            hover_target,
+            kitty_supported,
+        } = self.modal
+        {
+            let (modal, list_rect, _, shot_btn, refresh_btn, close_btn) =
+                media_modal_rects(self.last_frame);
+            let len = self.media_candidates.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(shot_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if in_rect(close_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::MediaPreview {
+                            selected,
+                            scroll,
+                            hover_target: next_hover,
+                            kitty_supported,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(close_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(shot_btn, mouse.column, mouse.row) {
+                        self.capture_and_preview_screenshot();
+                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                        self.refresh_media_candidates();
+                        self.active_kitty_image = None;
+                        self.set_toast(format!(
+                            "已刷新图片列表 ({} 张)",
+                            self.media_candidates.len()
+                        ));
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len && idx != selected {
+                            self.modal = ModalState::MediaPreview {
+                                selected: idx,
+                                scroll,
+                                hover_target,
+                                kitty_supported,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::MediaPreview {
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                            kitty_supported,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::MediaPreview {
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                        kitty_supported,
+                    };
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // -3. ImportConversation modal mouse hover, filter pills, click, scroll
         if let ModalState::ImportConversation {
             ref query,
@@ -3063,6 +3493,7 @@ fn main() -> io::Result<()> {
         ) {
             let visible_indices = app.visible_session_indices();
             let mut ime_anchor: Option<(u16, u16)> = None;
+            let mut kitty_rect: Option<Rect> = None;
             terminal.draw(|frame| {
                 let rs = RenderState {
                     config: &app.config,
@@ -3092,13 +3523,65 @@ fn main() -> io::Result<()> {
                     pty_selection: app.pty_selection,
                     scrollback_lines: &app.scrollback_cache,
                     import_candidates: &app.import_candidates,
+                    swarm_entries: &app.swarm_entries,
+                    media_candidates: &app.media_candidates,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,
                 };
                 let drawn = draw(frame, &rs);
                 ime_anchor = drawn.ime_anchor;
+                kitty_rect = drawn.kitty_preview_rect;
             })?;
+            if let Some(vp) = kitty_rect {
+                let target = match app.modal {
+                    ModalState::MediaPreview {
+                        selected,
+                        kitty_supported: true,
+                        ..
+                    } => app.media_candidates.get(selected).map(|c| c.path.clone()),
+                    _ => None,
+                };
+                match target {
+                    Some(path) => {
+                        if app.active_kitty_image.as_ref() != Some(&(path.clone(), vp)) {
+                            let mut stdout = io::stdout();
+                            let del = build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID);
+                            let _ = write!(stdout, "{del}");
+                            match load_kitty_png_sequence(
+                                &path,
+                                KITTY_PREVIEW_IMAGE_ID,
+                                vp.width,
+                                vp.height,
+                            ) {
+                                Ok(seq) => {
+                                    let _ = execute!(stdout, crossterm::cursor::MoveTo(vp.x, vp.y));
+                                    let _ = write!(stdout, "{seq}");
+                                    let _ = stdout.flush();
+                                    app.active_kitty_image = Some((path, vp));
+                                }
+                                Err(err) => {
+                                    let _ = stdout.flush();
+                                    app.active_kitty_image = None;
+                                    app.set_toast(err);
+                                }
+                            }
+                        }
+                    }
+                    None if app.active_kitty_image.is_some() => {
+                        let mut stdout = io::stdout();
+                        let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
+                        let _ = stdout.flush();
+                        app.active_kitty_image = None;
+                    }
+                    None => {}
+                }
+            } else if app.active_kitty_image.is_some() {
+                let mut stdout = io::stdout();
+                let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
+                let _ = stdout.flush();
+                app.active_kitty_image = None;
+            }
             if let Some((ix, iy)) = ime_anchor {
                 let mut stdout = io::stdout();
                 let _ = execute!(stdout, crossterm::cursor::MoveTo(ix, iy));
@@ -3160,7 +3643,7 @@ fn open_in_file_manager(path: &Path) {
 /// Copy text to system clipboard via BOTH native OS clipboard helper (non-blocking)
 /// and OSC 52 escape sequence (works locally on Wayland/X11/macOS/Windows and over SSH).
 fn copy_to_clipboard_osc52(text: &str) {
-    let encoded = base64_encode(text.as_bytes());
+    let encoded = media::base64_encode(text.as_bytes());
     let mut stdout = io::stdout();
     let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
     let _ = stdout.flush();
@@ -3205,30 +3688,6 @@ fn copy_to_clipboard_osc52(text: &str) {
             }
         }
     });
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// Remove Pi's per-directory session history folder (e.g. ~/.pi/agent/sessions/--home-user-QcinSpace-slug--).

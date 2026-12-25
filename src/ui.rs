@@ -1,9 +1,11 @@
 use crate::config::{format_short_path, normalize_theme_id, NamingMode, QcinConfig};
 use crate::input::DraftInput;
+use crate::media::{format_bytes_short, MediaCandidate};
 use crate::session::{
     filter_importable_conversations, format_relative_time, search_scrollback_lines,
     ImportableConversation, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
 };
+use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -218,6 +220,8 @@ pub enum ActiveView {
 pub enum PaletteAction {
     NewDraft,
     ImportConversation,
+    OpenSwarm,
+    OpenMediaPreview,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -277,6 +281,21 @@ pub enum ModalState {
         scroll: usize,
         /// Some(0..=3) = filter pill hover, Some(10) = import btn, Some(11) = cancel btn
         hover_target: Option<u8>,
+    },
+    SwarmMonitor {
+        /// 0 = 全部, 1 = 运行中, 2 = 待确认, 3 = 外部发现
+        filter: usize,
+        selected: usize,
+        scroll: usize,
+        /// Some(0..=3) = filter pill, Some(10) = takeover btn, Some(11) = refresh btn, Some(12) = close btn
+        hover_target: Option<u8>,
+    },
+    MediaPreview {
+        selected: usize,
+        scroll: usize,
+        /// Some(10) = screenshot btn, Some(11) = refresh btn, Some(12) = close btn
+        hover_target: Option<u8>,
+        kitty_supported: bool,
     },
 }
 
@@ -421,6 +440,18 @@ pub fn filter_palette_entries(
             hint: "Alt+I".to_string(),
             category: "操作",
             action: PaletteAction::ImportConversation,
+        },
+        PaletteEntry {
+            label: "打开多 Agent Swarm 并发控制面 (Swarm)".to_string(),
+            hint: "Alt+W".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenSwarm,
+        },
+        PaletteEntry {
+            label: "终端内联图片预览 (Kitty Graphics)".to_string(),
+            hint: "Alt+V".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenMediaPreview,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -791,6 +822,8 @@ pub struct RenderState<'a> {
     pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
     pub import_candidates: &'a [ImportableConversation],
+    pub swarm_entries: &'a [SwarmEntry],
+    pub media_candidates: &'a [MediaCandidate],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -819,6 +852,8 @@ pub struct LayoutAreas {
     /// `terminal.draw()` so OS IME pre-edit & candidate popups anchor at the right-pane input box
     /// instead of top-left `(0, 0)`.
     pub ime_anchor: Option<(u16, u16)>,
+    /// Inner viewport rect for Kitty Graphics inline PNG preview when `ModalState::MediaPreview` is open.
+    pub kitty_preview_rect: Option<Rect>,
 }
 
 pub fn compute_layout(
@@ -977,7 +1012,77 @@ pub fn compute_layout(
         draft_submit_btn,
         pty_area,
         ime_anchor: None,
+        kitty_preview_rect: None,
     }
+}
+
+pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(84, 78, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let filter_y = modal.y.saturating_add(1).min(modal.y + modal.height.saturating_sub(1));
+    let mut pills = [Rect::default(); 4];
+    let mut px = inner_x.saturating_add(1);
+    let widths: [u16; 4] = [8, 10, 10, 12];
+    for i in 0..4 {
+        let avail = (inner_x + inner_w).saturating_sub(px);
+        let w = widths[i].min(avail);
+        pills[i] = Rect::new(px, filter_y, w, if w > 0 { 1 } else { 0 });
+        px = px.saturating_add(w + 1);
+    }
+    let list_y = modal.y.saturating_add(3);
+    let list_h = modal.height.saturating_sub(6);
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let takeover_btn = Rect::new(inner_x.saturating_add(1), btn_y, 16.min(inner_w), 1);
+    let refresh_x = takeover_btn.x.saturating_add(takeover_btn.width + 2);
+    let refresh_btn = Rect::new(
+        refresh_x,
+        btn_y,
+        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
+        1,
+    );
+    let close_w = 12.min(inner_w);
+    let close_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(close_w + 1),
+        btn_y,
+        close_w,
+        1,
+    );
+    (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn)
+}
+
+pub fn media_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(88, 84, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_y = modal.y.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let inner_h = modal.height.saturating_sub(4);
+    let left_w = (inner_w / 3).clamp(18.min(inner_w), 34.min(inner_w));
+    let list_rect = Rect::new(inner_x, inner_y, left_w, inner_h);
+    let right_x = inner_x.saturating_add(left_w + 1);
+    let right_w = inner_w.saturating_sub(left_w + 1);
+    // Reserve 2 header lines above the Kitty Graphics image viewport for metadata
+    let img_y = inner_y.saturating_add(2);
+    let img_h = inner_h.saturating_sub(2);
+    let preview_rect = Rect::new(right_x, img_y, right_w, img_h);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let shot_btn = Rect::new(inner_x.saturating_add(1), btn_y, 16.min(inner_w), 1);
+    let refresh_x = shot_btn.x.saturating_add(shot_btn.width + 2);
+    let refresh_btn = Rect::new(
+        refresh_x,
+        btn_y,
+        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
+        1,
+    );
+    let close_w = 12.min(inner_w);
+    let close_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(close_w + 1),
+        btn_y,
+        close_w,
+        1,
+    );
+    (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn)
 }
 
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
@@ -1167,6 +1272,36 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *selected,
                 *scroll,
                 *hover_target,
+            );
+        }
+        ModalState::SwarmMonitor {
+            filter,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_swarm_modal(
+                frame,
+                state.swarm_entries,
+                *filter,
+                *selected,
+                *scroll,
+                *hover_target,
+            );
+        }
+        ModalState::MediaPreview {
+            selected,
+            scroll,
+            hover_target,
+            kitty_supported,
+        } => {
+            areas.kitty_preview_rect = draw_media_modal(
+                frame,
+                state.media_candidates,
+                *selected,
+                *scroll,
+                *hover_target,
+                *kitty_supported,
             );
         }
     }
@@ -2709,6 +2844,304 @@ fn draw_import_modal(
     }
 }
 
+fn draw_swarm_modal(
+    frame: &mut Frame,
+    entries: &[SwarmEntry],
+    filter: usize,
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn) =
+        swarm_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let working_n = entries
+        .iter()
+        .filter(|e| e.status == SessionStatus::Working)
+        .count();
+    let blocked_n = entries
+        .iter()
+        .filter(|e| e.status == SessionStatus::Blocked)
+        .count();
+    let ext_n = entries.iter().filter(|e| e.is_external()).count();
+    let title = format!(
+        " ⚡ 多 Agent Swarm 控制面 · 运行 {working_n} · 待确认 {blocked_n} · 外部 {ext_n} (Enter 接管 · r 刷新 · Esc 关闭) "
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    for (i, label) in SWARM_FILTER_LABELS.iter().enumerate() {
+        let r = pills[i];
+        if r.width == 0 || r.height == 0 {
+            continue;
+        }
+        let is_active = filter == i;
+        let is_hover = hover_target == Some(i as u8);
+        let style = if is_active {
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD)
+        } else if is_hover {
+            Style::default()
+                .fg(pal().accent_violet)
+                .bg(pal().bg_selected)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().text_muted).bg(pal().bg_panel)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(format!(" {label} "), style))).style(style),
+            r,
+        );
+    }
+
+    let filtered = filter_swarm_entries(entries, filter);
+    let list_h = list_rect.height as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    let row_w = list_rect.width as usize;
+
+    for (vis_idx, entry) in filtered.iter().enumerate().skip(scroll).take(list_h) {
+        let is_sel = vis_idx == selected;
+        let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+        let (dot, dot_fg) = match entry.status {
+            SessionStatus::Working => ("●", pal().status_working),
+            SessionStatus::Blocked => ("◐", pal().status_blocked),
+            SessionStatus::Idle => ("○", pal().status_idle),
+            SessionStatus::Dormant => ("·", pal().status_dormant),
+            SessionStatus::Exited => ("×", pal().accent_pink),
+        };
+        let badge = if entry.is_external() { "EXT" } else { "QCN" };
+        let badge_fg = if entry.is_external() {
+            pal().accent_pink
+        } else {
+            pal().accent_violet
+        };
+        let (t_str, t_w) = truncate_display_width(&entry.title, 24.min(row_w.saturating_sub(20)));
+        let snip_budget = row_w.saturating_sub(t_w + 18);
+        let (s_str, _) = truncate_display_width(&entry.live_snippet, snip_budget);
+        let prefix = if is_sel { " ▶ " } else { "   " };
+        lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(bg)),
+            Span::styled(format!("{dot} "), Style::default().fg(dot_fg).bg(bg)),
+            Span::styled(
+                format!("[{badge}:{}] ", short_harness_tag(&entry.harness)),
+                Style::default().fg(badge_fg).bg(bg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                t_str,
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(bg)
+                    .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+            Span::styled(format!("  {s_str}"), Style::default().fg(pal().text_muted).bg(bg)),
+        ]));
+    }
+    if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   (当前筛选下暂无 Agent 流 · 按 Tab/点击标签切换筛选或按 r 刷新)",
+            Style::default().fg(pal().text_muted),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    let tk_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↵ 一键接管 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if tk_hover { pal().accent_cyan } else { pal().status_working })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        takeover_btn,
+    );
+    let rf_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↻ 刷新 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        refresh_btn,
+    );
+    let cl_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
+        ))),
+        close_btn,
+    );
+}
+
+fn draw_media_modal(
+    frame: &mut Frame,
+    candidates: &[MediaCandidate],
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+    kitty_supported: bool,
+) -> Option<Rect> {
+    let (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn) =
+        media_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let proto_tag = if kitty_supported {
+        "Kitty Graphics 已就绪"
+    } else {
+        "非 Kitty 终端（元信息模式）"
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_violet))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(" 🖼 终端内联视觉预览 · {proto_tag} (↑/↓ 切换 · s 截屏 · r 刷新 · Esc 关闭) "),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    // Left list of discovered PNG candidates
+    let mut list_lines: Vec<Line> = Vec::new();
+    let list_h = list_rect.height as usize;
+    let lw = list_rect.width as usize;
+    for (idx, cand) in candidates.iter().enumerate().skip(scroll).take(list_h) {
+        let is_sel = idx == selected;
+        let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+        let (name_s, _) = truncate_display_width(&cand.name, lw.saturating_sub(12));
+        let prefix = if is_sel { " ▶ " } else { "   " };
+        list_lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(bg)),
+            Span::styled(
+                name_s,
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(bg)
+                    .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+            Span::styled(
+                format!(" [{}]", cand.source),
+                Style::default().fg(pal().text_muted).bg(bg),
+            ),
+        ]));
+    }
+    if candidates.is_empty() {
+        list_lines.push(Line::from(Span::styled(
+            "  (暂无 PNG 图片)",
+            Style::default().fg(pal().text_muted),
+        )));
+        list_lines.push(Line::from(Span::styled(
+            "  按 s 或点下方截屏",
+            Style::default().fg(pal().accent_cyan),
+        )));
+    }
+    frame.render_widget(Paragraph::new(list_lines), list_rect);
+
+    // Right metadata header (2 lines above preview_rect)
+    let mut active_vp: Option<Rect> = None;
+    if let Some(cand) = candidates.get(selected) {
+        if preview_rect.width >= 8 && preview_rect.y >= 2 {
+            let meta_rect = Rect::new(preview_rect.x, preview_rect.y - 2, preview_rect.width, 2);
+            let dim_str = cand
+                .dimensions
+                .map(|(w, h)| format!("{w}×{h}"))
+                .unwrap_or_else(|| "未知尺寸".to_string());
+            let path_s = format_short_path(&cand.path);
+            let (short_p, _) = truncate_display_width(&path_s, preview_rect.width as usize);
+            let meta_lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        format!("{} ", cand.name),
+                        Style::default()
+                            .fg(pal().accent_cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("({dim_str} · {} · {})", format_bytes_short(cand.size_bytes), cand.source),
+                        Style::default().fg(pal().text_muted),
+                    ),
+                ]),
+                Line::from(Span::styled(short_p, Style::default().fg(pal().text_muted))),
+            ];
+            frame.render_widget(Paragraph::new(meta_lines), meta_rect);
+        }
+
+        if preview_rect.width >= 6 && preview_rect.height >= 3 {
+            if kitty_supported {
+                active_vp = Some(preview_rect);
+            } else {
+                frame.render_widget(
+                    Paragraph::new(vec![
+                        Line::from(""),
+                        Line::from(Span::styled(
+                            "  当前终端未声明 Kitty Graphics 协议支持。",
+                            Style::default().fg(pal().status_blocked),
+                        )),
+                        Line::from(Span::styled(
+                            "  在 Kitty / Ghostty / WezTerm / Konsole 中打开 Qcin 即可原生内联渲染此 PNG。",
+                            Style::default().fg(pal().text_muted),
+                        )),
+                    ]),
+                    preview_rect,
+                );
+            }
+        }
+    }
+
+    let sh_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ 📷 截取桌面 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if sh_hover { pal().accent_cyan } else { pal().status_working })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        shot_btn,
+    );
+    let rf_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↻ 刷新 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        refresh_btn,
+    );
+    let cl_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
+        ))),
+        close_btn,
+    );
+
+    active_vp
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -2955,7 +3388,16 @@ mod tests {
             assert!(rn.x + rn.width <= w && rn.y + rn.height <= h);
             let (hp, _) = help_modal_rects(frame);
             assert!(hp.x + hp.width <= w && hp.y + hp.height <= h);
+            let (sw, _, _, _, _, _) = swarm_modal_rects(frame);
+            assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
+            let (md, _, _, _, _, _) = media_modal_rects(frame);
+            assert!(md.x + md.width <= w && md.y + md.height <= h);
         }
+
+        let swarm_p = filter_palette_entries(&[], None, "swarm");
+        assert!(swarm_p.iter().any(|e| e.action == PaletteAction::OpenSwarm));
+        let media_p = filter_palette_entries(&[], None, "kitty");
+        assert!(media_p.iter().any(|e| e.action == PaletteAction::OpenMediaPreview));
 
         let sample = "🚀✨中文测试Mixed🔥边界";
         for max_w in 0..=24 {
