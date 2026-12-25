@@ -234,6 +234,7 @@ pub enum PaletteAction {
     JumpNextUrgent,
     OpenMediaPreview,
     OpenGitDiff,
+    OpenFilePicker,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -324,6 +325,13 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
         /// Some(10) = attach btn, Some(11) = cancel btn
+        hover_target: Option<u8>,
+    },
+    FilePicker {
+        query: String,
+        selected: usize,
+        scroll: usize,
+        /// Some(10) = inject btn, Some(11) = copy path btn, Some(12) = close btn
         hover_target: Option<u8>,
     },
 }
@@ -501,6 +509,12 @@ pub fn filter_palette_entries(
             action: PaletteAction::OpenGitDiff,
         },
         PaletteEntry {
+            label: "项目文件模糊定位与 @引用 (File Picker)".to_string(),
+            hint: "Alt+A".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenFilePicker,
+        },
+        PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
             hint: "Alt+T".to_string(),
             category: "操作",
@@ -662,6 +676,36 @@ pub fn filter_palette_entries(
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// Fuzzy-filter and rank project file paths, prioritizing exact basename matches over path matches.
+pub fn filter_project_files<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
+    let q = query.trim();
+    if q.is_empty() {
+        return files.iter().map(|s| s.as_str()).collect();
+    }
+    let mut scored: Vec<(u8, usize, &str)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(ord, path)| {
+            let base = path.rsplit('/').next().unwrap_or(path);
+            let base_score = fuzzy_score(base, q).map(|s| s.saturating_add(1));
+            let full_score = fuzzy_score(path, q);
+            let best = match (base_score, full_score) {
+                (Some(a), Some(b)) => a.max(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => return None,
+            };
+            Some((best, ord, path.as_str()))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.2.len().cmp(&b.2.len()))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    scored.into_iter().map(|(_, _, p)| p).collect()
 }
 
 pub const CONTEXT_MENU_COUNT: usize = 9;
@@ -905,6 +949,7 @@ pub struct RenderState<'a> {
     pub git_diff: &'a GitDiffSnapshot,
     pub git_diff_lines: &'a [String],
     pub dir_candidates: &'a [DirCandidate],
+    pub project_files: &'a [String],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
@@ -1447,6 +1492,38 @@ pub fn attach_folder_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect) 
     (modal, input_rect, list_rect, attach_btn, cancel_btn)
 }
 
+pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(78, 76, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let input_rect = Rect::new(
+        inner_x,
+        modal.y.saturating_add(1),
+        inner_w,
+        1.min(modal.height.saturating_sub(2)),
+    );
+    let list_y = modal.y.saturating_add(3);
+    let list_h = modal.height.saturating_sub(6);
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 20.min(inner_w), 1);
+    let copy_x = inject_btn.x.saturating_add(inject_btn.width + 2);
+    let copy_btn = Rect::new(
+        copy_x,
+        btn_y,
+        16.min((inner_x + inner_w).saturating_sub(copy_x)),
+        1,
+    );
+    let close_w = 12.min(inner_w);
+    let close_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(close_w + 1),
+        btn_y,
+        close_w,
+        1,
+    );
+    (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn)
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -1700,6 +1777,21 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 input,
                 state.dir_candidates,
+                *selected,
+                *scroll,
+                *hover_target,
+            );
+        }
+        ModalState::FilePicker {
+            query,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_file_picker_modal(
+                frame,
+                query,
+                state.project_files,
                 *selected,
                 *scroll,
                 *hover_target,
@@ -3375,6 +3467,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+U", "一键跳到下一个待确认 / 未读后台 Agent (Urgent)"),
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
+        ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
@@ -4535,6 +4628,137 @@ fn draw_attach_folder_modal(
     );
 }
 
+fn draw_file_picker_modal(
+    frame: &mut Frame,
+    query: &str,
+    all_files: &[String],
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn) =
+        file_picker_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let filtered = filter_project_files(all_files, query);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(
+                " @ 项目文件模糊定位 ({}/{}) · Enter/双击 @引用 · Alt+C 复制 · Esc 关闭 ",
+                filtered.len(),
+                all_files.len()
+            ),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    let iw = input_rect.width as usize;
+    let (clipped_q, _) = truncate_display_width(query, iw.saturating_sub(12));
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" 搜索: ", Style::default().fg(pal().text_muted)),
+            Span::styled(
+                clipped_q,
+                Style::default()
+                    .fg(pal().text_main)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+        ]))
+        .style(Style::default().bg(pal().bg_surface)),
+        input_rect,
+    );
+
+    let list_h = list_rect.height as usize;
+    let lw = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (无匹配文件)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (idx, rel) in filtered.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let (clipped_p, _) = truncate_display_width(rel, lw.saturating_sub(6));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled("@", Style::default().fg(pal().status_working).bg(bg)),
+                Span::styled(
+                    clipped_p,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    let inj_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↵ @引用到对话 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if inj_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        inject_btn,
+    );
+    let cp_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ⎘ 复制路径 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cp_hover {
+                    pal().accent_violet
+                } else {
+                    pal().bg_selected
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        copy_btn,
+    );
+    let cl_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        close_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -4675,6 +4899,15 @@ mod tests {
         assert!(s_prefix > s_sub);
         assert!(s_sub > s_fuzzy);
         assert_eq!(fuzzy_score("hello", "xyz"), None);
+
+        let files = vec![
+            "docs/ui_guide.md".to_string(),
+            "src/ui.rs".to_string(),
+            "src/main.rs".to_string(),
+        ];
+        let ranked = filter_project_files(&files, "ui");
+        assert_eq!(ranked.first().copied(), Some("src/ui.rs"));
+        assert_eq!(ranked.len(), 2);
     }
 
     #[test]
@@ -4807,6 +5040,8 @@ mod tests {
             assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
             let (af, _, _, _, _) = attach_folder_modal_rects(frame);
             assert!(af.x + af.width <= w && af.y + af.height <= h);
+            let (fp, _, _, _, _, _) = file_picker_modal_rects(frame);
+            assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);

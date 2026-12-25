@@ -1962,6 +1962,72 @@ pub fn export_session_markdown(
     Ok(out_path)
 }
 
+/// Pure-Rust bounded project file collector for `Alt+A` Quick File Picker (`@path` injection).
+/// Skips noisy build/VCS dirs and symlinks; capped at depth 7 and 1500 files for <5ms response.
+pub fn collect_project_files(root: &Path) -> Vec<String> {
+    const MAX_DEPTH: usize = 7;
+    const MAX_FILES: usize = 1500;
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "target",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        "dist",
+        "build",
+        ".next",
+        ".cache",
+        "vendor",
+    ];
+
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        if out.len() >= MAX_FILES {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut subdirs = Vec::new();
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ft.is_dir() {
+                if depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                    let rel = if prefix.is_empty() {
+                        name
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    subdirs.push((entry.path(), rel, depth + 1));
+                }
+            } else if ft.is_file() {
+                let rel = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                out.push(rel);
+                if out.len() >= MAX_FILES {
+                    break;
+                }
+            }
+        }
+        for sd in subdirs.into_iter().rev() {
+            stack.push(sd);
+        }
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2501,5 +2567,28 @@ mod tests {
 
         let _ = fs::remove_dir_all(&ws);
         let _ = fs::remove_dir_all(&ext);
+    }
+
+    #[test]
+    fn collect_project_files_skips_heavy_dirs_and_normalizes_paths() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("qcin_file_picker_{ts}"));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(root.join("target/debug/qcin"), "bin").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), "js").unwrap();
+        fs::write(root.join(".git/objects/aa"), "git").unwrap();
+
+        let files = collect_project_files(&root);
+        assert_eq!(files, vec!["Cargo.toml", "src/main.rs"]);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
