@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & Test (${{ matrix.target }})
+    name: Build & Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -33,25 +33,126 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
-      - run: cargo build --release
-      - name: Package Unix tarball
-        if: runner.os != 'Windows'
+      - name: Extract package version
+        id: ver
         shell: bash
         run: |
+          VERSION="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - run: cargo test
+      - run: cargo build --release
+
+      - name: Package Linux archive + .deb + .rpm
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p dist
+
+          # Portable tarball
           tar -czf "dist/${{ matrix.archive }}" -C target/release "${{ matrix.bin }}"
-      - name: Package Windows zip
+
+          # Debian / Ubuntu .deb installer
+          DEB_DIR="debroot"
+          mkdir -p "${DEB_DIR}/DEBIAN" "${DEB_DIR}/usr/bin"
+          install -m 0755 "target/release/${{ matrix.bin }}" "${DEB_DIR}/usr/bin/qcin"
+          cat > "${DEB_DIR}/DEBIAN/control" <<EOF
+          Package: qcin
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: KFCheems <2043979076@qq.com>
+          Homepage: https://kfcheems.github.io/Qcin/
+          Description: Qcin — ultra-light pure-Rust dual-pane TUI for coding agents
+           Instant-capture, harness-agnostic dual-pane terminal TUI for Pi, Codex,
+           Claude, and OpenCode with 0ms PTY startup and zero tokio overhead.
+          EOF
+          dpkg-deb --build --root-owner-group "${DEB_DIR}" "dist/qcin-linux-x86_64.deb"
+
+          # Fedora / RHEL / openSUSE .rpm installer
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm
+          RPM_TOP="$(pwd)/rpmbuild"
+          mkdir -p "${RPM_TOP}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cp "target/release/${{ matrix.bin }}" "${RPM_TOP}/SOURCES/qcin"
+          cat > "${RPM_TOP}/SPECS/qcin.spec" <<EOF
+          %define _build_id_links none
+          %global debug_package %{nil}
+          Name:           qcin
+          Version:        ${VERSION}
+          Release:        1
+          Summary:        Qcin — ultra-light pure-Rust dual-pane TUI for coding agents
+          License:        MIT
+          URL:            https://kfcheems.github.io/Qcin/
+          Source0:        qcin
+
+          %description
+          Instant-capture, harness-agnostic dual-pane terminal TUI for Pi, Codex,
+          Claude, and OpenCode with 0ms PTY startup and zero tokio overhead.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          install -m 0755 %{SOURCE0} %{buildroot}/usr/bin/qcin
+
+          %files
+          /usr/bin/qcin
+          EOF
+          rpmbuild --define "_topdir ${RPM_TOP}" -bb "${RPM_TOP}/SPECS/qcin.spec"
+          cp "${RPM_TOP}"/RPMS/x86_64/qcin-*.rpm "dist/qcin-linux-x86_64.rpm"
+          ls -lh dist/
+
+      - name: Package macOS archive + .pkg installer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          mkdir -p dist pkgroot/usr/local/bin
+
+          # Portable tarball
+          tar -czf "dist/${{ matrix.archive }}" -C target/release "${{ matrix.bin }}"
+
+          # Native macOS .pkg installer
+          install -m 0755 "target/release/${{ matrix.bin }}" "pkgroot/usr/local/bin/qcin"
+          pkgbuild \
+            --root pkgroot \
+            --identifier io.github.kfcheems.qcin \
+            --version "${VERSION}" \
+            --install-location / \
+            "dist/qcin-macos-arm64.pkg"
+          ls -lh dist/
+
+      - name: Package Windows zip + .exe Setup installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $Version = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # Portable zip
           Compress-Archive -Path "target/release/${{ matrix.bin }}" -DestinationPath "dist/${{ matrix.archive }}" -Force
-      - name: Upload artifact
+
+          # Native Windows GUI Setup installer (.exe via Inno Setup)
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $isccPath = $iscc.Source
+          } elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          } else {
+            choco install innosetup -y --no-progress
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $isccPath "/DMyAppVersion=$Version" "packaging\windows\qcin.iss"
+          Get-ChildItem dist
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: dist/${{ matrix.archive }}
+          path: dist/*
 
   release:
     name: Publish GitHub Release

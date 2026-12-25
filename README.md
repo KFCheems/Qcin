@@ -10,9 +10,9 @@
 免去建目录与选路径的摩擦——敲下第一句话 **0ms 秒启 CLI**，后台异步 AI 自动热更新语义标题。
 
 <p>
-  <a href="https://kfcheems.github.io/qcin/"><strong>🌐 官网与发布下载页</strong></a>
+  <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 官网与发布下载页</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.5.0"><strong>📦 v0.5.0 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.1 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
   &nbsp;·&nbsp;
@@ -90,37 +90,36 @@
 
 ## 📦 安装与快速上手
 
-> **推荐**：直接访问 **[Qcin 发布与下载页](https://kfcheems.github.io/qcin/)**，页面会自动识别你的操作系统并高亮对应架构的安装包与一键复制命令。
+> **推荐**：直接访问 **[Qcin 发布与下载页](https://kfcheems.github.io/Qcin/)**，页面会自动识别你的操作系统并提供对应平台的预编译安装器直链。
 
-### 方式一：下载预编译单二进制（推荐）
+### 方式一：下载预编译系统安装器（推荐）
 
-前往 **[v0.5.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.5.0)** 获取对应平台压缩包（均附带 `SHA256SUMS.txt` 校验）：
+前往 **[Latest Release (v0.5.1)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
 
-| 平台 | 架构 | 发布包 |
-| --- | --- | --- |
-| **Linux** | `x86_64` | `qcin-linux-x86_64.tar.gz` |
-| **Windows** | `x86_64` | `qcin-windows-x86_64.zip` |
-| **macOS** | `Apple Silicon (arm64)` | `qcin-macos-arm64.tar.gz` |
+| 平台 | 架构 | 原生安装器（推荐） | 免安装便携包 |
+| --- | --- | --- | --- |
+| **Windows** | `x86_64` | `qcin-windows-x86_64-setup.exe`（图形安装向导，自动配置 PATH） | `qcin-windows-x86_64.zip` |
+| **macOS** | `Apple Silicon (arm64)` | `qcin-macos-arm64.pkg`（双击安装至 `/usr/local/bin/qcin`） | `qcin-macos-arm64.tar.gz` |
+| **Linux (Ubuntu/Debian)** | `x86_64` | `qcin-linux-x86_64.deb`（`sudo apt install ./qcin-linux-x86_64.deb`） | `qcin-linux-x86_64.tar.gz` |
+| **Linux (Fedora/RHEL)** | `x86_64` | `qcin-linux-x86_64.rpm`（`sudo dnf install ./qcin-linux-x86_64.rpm`） | `qcin-linux-x86_64.tar.gz` |
 
-Linux / macOS 解压即用：
+或使用终端一行命令自动下载安装最新版本：
 
 ```bash
-tar -xzf qcin-*.tar.gz
-chmod +x qcin && mkdir -p ~/.local/bin && mv qcin ~/.local/bin/qcin
+# Linux / macOS
+curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh
 ```
 
-或通过 GitHub CLI 一键拉取：
-
-```bash
-gh release download -R KFCheems/qcin -p "qcin-linux-x86_64.tar.gz"
-tar -xzf qcin-linux-x86_64.tar.gz && chmod +x qcin && mv qcin ~/.local/bin/qcin
+```powershell
+# Windows (PowerShell)
+irm https://kfcheems.github.io/Qcin/install.ps1 | iex
 ```
 
 ### 方式二：从源码编译
 
 ```bash
-git clone https://github.com/KFCheems/qcin.git
-cd qcin
+git clone https://github.com/KFCheems/Qcin.git
+cd Qcin
 cargo build --release
 cp target/release/qcin ~/.local/bin/qcin
 ```

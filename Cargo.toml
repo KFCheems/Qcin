@@ -1,8 +1,11 @@
 [package]
 name = "qcin"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Qcin — instant-capture, harness-agnostic dual-pane TUI for coding agents"
+license = "MIT"
+homepage = "https://kfcheems.github.io/Qcin/"
+repository = "https://github.com/KFCheems/Qcin"
 
 [dependencies]
 crossterm = "0.28"

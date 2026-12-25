@@ -225,6 +225,12 @@
     }
     .copy-btn:hover { color: var(--text); border-color: var(--cyan); }
 
+    .dl-btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .dl-btn-row .btn-primary { flex: 1; min-width: 118px; padding: 9px 12px; font-size: 13px; }
+    .dl-sublinks { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 11.5px; color: var(--dim); }
+    .dl-sublinks a { color: var(--muted); }
+    .dl-sublinks a:hover { color: var(--cyan); }
+
     .dl-footer {
       margin-top: 28px; text-align: center; display: flex; flex-wrap: wrap;
       justify-content: center; gap: 18px; font-size: 13px; color: var(--muted); font-family: var(--mono);
@@ -247,7 +253,7 @@
       <div class="nav-links">
         <a href="#features" data-i18n="nav_features">特性</a>
         <a href="#download" data-i18n="nav_download">下载</a>
-        <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener">GitHub</a>
       </div>
       <div class="nav-actions">
         <button class="lang-btn" id="langToggle" type="button">EN</button>
@@ -264,7 +270,7 @@
         </div>
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="versionBadge">v0.5.0 · Rust Single Binary (~3.3 MB)</span>
+          <span id="versionBadge">v0.5.1 · Rust Single Binary (~3.3 MB)</span>
         </div>
         <h1 data-i18n="hero_title">打开即输入，秒启你的 Coding Agent。</h1>
         <p class="hero-sub" data-i18n="hero_sub">
@@ -273,7 +279,7 @@
         <div class="hero-cta">
           <a id="heroPrimaryBtn" href="#download" class="btn-primary">下载 Qcin</a>
           <a href="#download" class="btn-secondary" data-i18n="hero_all_platforms">全部平台</a>
-          <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" class="btn-secondary">GitHub ↗</a>
+          <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener" class="btn-secondary">GitHub ↗</a>
         </div>
         <div class="hero-meta" data-i18n="hero_meta">
           Linux x64 · Windows x64 · macOS arm64 · 本地与 SSH 通吃 · 零 tokio 零外部依赖
@@ -288,7 +294,7 @@
             <div class="term-titlebar">
               <div class="term-dots"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
               <span>qcin — ~/QcinSpace</span>
-              <span id="termVer">v0.5.0</span>
+              <span id="termVer">v0.5.1</span>
             </div>
             <div class="term-body">
               <div class="term-sidebar">
@@ -414,7 +420,7 @@
         <div class="sec-head">
           <div class="sec-kicker">Download</div>
           <h2 data-i18n="dl_title">获取 Qcin</h2>
-          <p class="sec-desc">最新版本 <span id="dlVersion">v0.5.0</span> · 免费开源（MIT License）</p>
+          <p class="sec-desc">最新版本 <span id="dlVersion">v0.5.1</span> · 预编译各系统安装器 · MIT License</p>
         </div>
 
         <div class="grid-3">
@@ -424,13 +430,20 @@
                 <h3>Linux</h3>
                 <span class="dl-badge" id="badge-linux" style="display:none;">当前系统</span>
               </div>
-              <div class="dl-file">qcin-linux-x86_64.tar.gz</div>
-              <p style="margin-top:10px;" data-i18n="dl_linux_d">适用于 Fedora、Ubuntu、Arch 等主流 x86_64 发行版及 SSH 服务器。</p>
+              <div class="dl-file">qcin-linux-x86_64.deb / .rpm</div>
+              <p style="margin-top:10px;" data-i18n="dl_linux_d">适用于 Ubuntu/Debian (.deb)、Fedora/RHEL (.rpm) 及 SSH 服务器。</p>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <a id="link-linux" class="btn-primary" href="#download">下载 Linux (x64)</a>
+              <div class="dl-btn-row">
+                <a id="link-linux-deb" class="btn-primary" href="#download">下载 .deb</a>
+                <a id="link-linux-rpm" class="btn-primary" href="#download">下载 .rpm</a>
+              </div>
+              <div class="dl-sublinks">
+                <span data-i18n="dl_oneliner">一键脚本安装：</span>
+                <a id="link-linux" href="#download" data-i18n="dl_portable_tar">便携包 .tar.gz ↗</a>
+              </div>
               <div class="code-box">
-                <span id="cmd-linux">tar -xzf qcin-linux-x86_64.tar.gz && mv qcin ~/.local/bin/</span>
+                <span id="cmd-linux">curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh</span>
                 <button class="copy-btn" data-copy="cmd-linux" type="button">复制</button>
               </div>
             </div>
@@ -442,13 +455,17 @@
                 <h3>Windows</h3>
                 <span class="dl-badge" id="badge-windows" style="display:none;">当前系统</span>
               </div>
-              <div class="dl-file">qcin-windows-x86_64.zip</div>
-              <p style="margin-top:10px;" data-i18n="dl_win_d">原生 ConPTY + Windows Terminal 真彩色支持，自动兼容 npm .cmd CLI。</p>
+              <div class="dl-file">qcin-windows-x86_64-setup.exe</div>
+              <p style="margin-top:10px;" data-i18n="dl_win_d">图形安装向导（自动配置 PATH），原生 ConPTY + Windows Terminal 真彩色支持。</p>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <a id="link-windows" class="btn-primary" href="#download">下载 Windows (x64)</a>
+              <a id="link-windows" class="btn-primary" href="#download">下载 Windows 安装器 (.exe)</a>
+              <div class="dl-sublinks">
+                <span data-i18n="dl_oneliner">PowerShell 一键安装：</span>
+                <a id="link-windows-zip" href="#download" data-i18n="dl_portable_zip">便携包 .zip ↗</a>
+              </div>
               <div class="code-box">
-                <span id="cmd-windows">Expand-Archive qcin-windows-x86_64.zip -DestinationPath $HOME\.local\bin</span>
+                <span id="cmd-windows">irm https://kfcheems.github.io/Qcin/install.ps1 | iex</span>
                 <button class="copy-btn" data-copy="cmd-windows" type="button">复制</button>
               </div>
             </div>
@@ -460,13 +477,17 @@
                 <h3>macOS</h3>
                 <span class="dl-badge" id="badge-macos" style="display:none;">当前系统</span>
               </div>
-              <div class="dl-file">qcin-macos-arm64.tar.gz</div>
-              <p style="margin-top:10px;" data-i18n="dl_mac_d">Apple Silicon (arm64) 原生编译，完美适配 Ghostty、iTerm2 与内置终端。</p>
+              <div class="dl-file">qcin-macos-arm64.pkg</div>
+              <p style="margin-top:10px;" data-i18n="dl_mac_d">Apple Silicon (arm64) 原生 .pkg 安装器，双击安装至 /usr/local/bin/qcin。</p>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <a id="link-macos" class="btn-primary" href="#download">下载 macOS (arm64)</a>
+              <a id="link-macos" class="btn-primary" href="#download">下载 macOS 安装器 (.pkg)</a>
+              <div class="dl-sublinks">
+                <span data-i18n="dl_oneliner">一键脚本安装：</span>
+                <a id="link-macos-tar" href="#download" data-i18n="dl_portable_tar">便携包 .tar.gz ↗</a>
+              </div>
               <div class="code-box">
-                <span id="cmd-macos">tar -xzf qcin-macos-arm64.tar.gz && mv qcin /usr/local/bin/</span>
+                <span id="cmd-macos">curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh</span>
                 <button class="copy-btn" data-copy="cmd-macos" type="button">复制</button>
               </div>
             </div>
@@ -475,8 +496,8 @@
 
         <div class="dl-footer">
           <a id="link-sha" href="#download">SHA256SUMS.txt ↗</a>
-          <a id="link-releases" href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" data-i18n="dl_all">查看所有历史版本 ↗</a>
-          <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" data-i18n="dl_docs">快捷键与配置文档 ↗</a>
+          <a id="link-releases" href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener" data-i18n="dl_all">查看所有历史版本 ↗</a>
+          <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener" data-i18n="dl_docs">快捷键与配置文档 ↗</a>
         </div>
       </div>
     </section>
@@ -484,18 +505,18 @@
 
   <footer>
     <div class="container foot-inner">
-      <div>© 2026 Qcin · Built by <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener" style="color:var(--text);">KFCheems</a></div>
+      <div>© 2026 Qcin · Built by <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener" style="color:var(--text);">KFCheems</a></div>
       <div class="foot-links">
-        <a href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">Repository</a>
-        <a id="foot-releases" href="https://github.com/KFCheems/qcin" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener">Repository</a>
+        <a id="foot-releases" href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener">Releases</a>
       </div>
     </div>
   </footer>
 
   <script>
     const OWNER = "KFCheems";
-    const REPO_NAME = "qcin";
-    const FALLBACK_TAG = "v0.5.0";
+    const REPO_NAME = "Qcin";
+    const FALLBACK_TAG = "v0.5.1";
     const GH_WEB = ["https:/", "github.com", OWNER, REPO_NAME].join("/");
     const GH_API_LATEST = ["https:/", "api.github.com", "repos", OWNER, REPO_NAME, "releases", "latest"].join("/");
 
@@ -522,11 +543,14 @@
         f6_t: "零项目污染",
         f6_d: "所有会话元数据集中存在系统状态目录，不在项目文件夹里残留任何隐藏文件；删除对话时连带清理工作目录与历史记录。",
         dl_title: "获取 Qcin",
-        dl_linux_d: "适用于 Fedora、Ubuntu、Arch 等主流 x86_64 发行版及 SSH 服务器。",
-        dl_win_d: "原生 ConPTY + Windows Terminal 真彩色支持，自动兼容 npm .cmd CLI。",
-        dl_mac_d: "Apple Silicon (arm64) 原生编译，完美适配 Ghostty、iTerm2 与内置终端。",
+        dl_linux_d: "适用于 Ubuntu/Debian (.deb)、Fedora/RHEL (.rpm) 及 SSH 服务器。",
+        dl_win_d: "图形安装向导（自动配置 PATH），原生 ConPTY + Windows Terminal 真彩色支持。",
+        dl_mac_d: "Apple Silicon (arm64) 原生 .pkg 安装器，双击安装至 /usr/local/bin/qcin。",
+        dl_oneliner: "一键脚本安装：",
+        dl_portable_tar: "便携包 .tar.gz ↗",
+        dl_portable_zip: "便携包 .zip ↗",
         dl_all: "查看所有历史版本 ↗", dl_docs: "快捷键与配置文档 ↗",
-        dl_btn_linux: "下载 Linux (x64)", dl_btn_windows: "下载 Windows (x64)", dl_btn_macos: "下载 macOS (arm64)"
+        dl_btn_linux: "下载 Linux 安装包 (.deb / .rpm)", dl_btn_windows: "下载 Windows 安装器 (.exe)", dl_btn_macos: "下载 macOS 安装器 (.pkg)"
       },
       en: {
         nav_features: "Features", nav_download: "Download", nav_cta: "Download",
@@ -550,11 +574,14 @@
         f6_t: "Zero Workspace Pollution",
         f6_d: "Session metadata lives cleanly outside your project folders. Deleting a session removes both files and agent history.",
         dl_title: "Get Qcin.",
-        dl_linux_d: "For Fedora, Ubuntu, Arch, and headless x86_64 Linux servers over SSH.",
-        dl_win_d: "Native ConPTY & Windows Terminal TrueColor with automatic npm .cmd shim handling.",
-        dl_mac_d: "Native Apple Silicon (arm64) binary for Ghostty, iTerm2, and Terminal.app.",
+        dl_linux_d: "Prebuilt .deb (Ubuntu/Debian) & .rpm (Fedora/RHEL) installers plus headless SSH binary.",
+        dl_win_d: "GUI Setup installer (.exe) with automatic PATH setup and native ConPTY TrueColor.",
+        dl_mac_d: "Native Apple Silicon (arm64) .pkg installer into /usr/local/bin/qcin.",
+        dl_oneliner: "One-line install:",
+        dl_portable_tar: "Portable .tar.gz ↗",
+        dl_portable_zip: "Portable .zip ↗",
         dl_all: "All Releases on GitHub ↗", dl_docs: "Shortcuts & Docs ↗",
-        dl_btn_linux: "Download for Linux", dl_btn_windows: "Download for Windows", dl_btn_macos: "Download for macOS"
+        dl_btn_linux: "Download for Linux (.deb / .rpm)", dl_btn_windows: "Download Windows Installer (.exe)", dl_btn_macos: "Download macOS Installer (.pkg)"
       }
     };
 
@@ -569,15 +596,23 @@
     let currentLang = "zh";
     let releaseAssets = {
       linux: `${GH_WEB}/releases/latest/download/qcin-linux-x86_64.tar.gz`,
-      windows: `${GH_WEB}/releases/latest/download/qcin-windows-x86_64.zip`,
-      macos: `${GH_WEB}/releases/latest/download/qcin-macos-arm64.tar.gz`,
+      linuxDeb: `${GH_WEB}/releases/latest/download/qcin-linux-x86_64.deb`,
+      linuxRpm: `${GH_WEB}/releases/latest/download/qcin-linux-x86_64.rpm`,
+      windows: `${GH_WEB}/releases/latest/download/qcin-windows-x86_64-setup.exe`,
+      windowsZip: `${GH_WEB}/releases/latest/download/qcin-windows-x86_64.zip`,
+      macos: `${GH_WEB}/releases/latest/download/qcin-macos-arm64.pkg`,
+      macosTar: `${GH_WEB}/releases/latest/download/qcin-macos-arm64.tar.gz`,
       sha: `${GH_WEB}/releases/latest/download/SHA256SUMS.txt`
     };
 
     function bindLinks() {
       document.getElementById("link-linux").href = releaseAssets.linux;
+      document.getElementById("link-linux-deb").href = releaseAssets.linuxDeb;
+      document.getElementById("link-linux-rpm").href = releaseAssets.linuxRpm;
       document.getElementById("link-windows").href = releaseAssets.windows;
+      document.getElementById("link-windows-zip").href = releaseAssets.windowsZip;
       document.getElementById("link-macos").href = releaseAssets.macos;
+      document.getElementById("link-macos-tar").href = releaseAssets.macosTar;
       document.getElementById("link-sha").href = releaseAssets.sha;
       document.getElementById("link-releases").href = `${GH_WEB}/releases`;
       document.getElementById("foot-releases").href = `${GH_WEB}/releases`;
@@ -589,7 +624,11 @@
       if (card) card.classList.add("recommended");
       if (badge) badge.style.display = "inline-block";
       const heroBtn = document.getElementById("heroPrimaryBtn");
-      heroBtn.href = releaseAssets[os];
+      if (os === "linux") {
+        heroBtn.href = "#download";
+      } else {
+        heroBtn.href = releaseAssets[os];
+      }
       heroBtn.textContent = I18N[currentLang][`dl_btn_${os}`];
     }
 
@@ -643,9 +682,13 @@
         document.getElementById("termVer").textContent = tag;
         document.getElementById("dlVersion").textContent = tag;
         for (const a of data.assets || []) {
-          if (a.name.includes("linux")) releaseAssets.linux = a.browser_download_url;
-          if (a.name.includes("windows")) releaseAssets.windows = a.browser_download_url;
-          if (a.name.includes("macos")) releaseAssets.macos = a.browser_download_url;
+          if (a.name === "qcin-linux-x86_64.tar.gz") releaseAssets.linux = a.browser_download_url;
+          if (a.name === "qcin-linux-x86_64.deb") releaseAssets.linuxDeb = a.browser_download_url;
+          if (a.name === "qcin-linux-x86_64.rpm") releaseAssets.linuxRpm = a.browser_download_url;
+          if (a.name === "qcin-windows-x86_64-setup.exe") releaseAssets.windows = a.browser_download_url;
+          if (a.name === "qcin-windows-x86_64.zip") releaseAssets.windowsZip = a.browser_download_url;
+          if (a.name === "qcin-macos-arm64.pkg") releaseAssets.macos = a.browser_download_url;
+          if (a.name === "qcin-macos-arm64.tar.gz") releaseAssets.macosTar = a.browser_download_url;
           if (a.name === "SHA256SUMS.txt") releaseAssets.sha = a.browser_download_url;
         }
         bindLinks();

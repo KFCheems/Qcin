@@ -10,9 +10,9 @@ An ultra-light (~3.3 MB), pure-Rust, zero-`tokio`, harness-agnostic dual-pane te
 Zero directory-creation friction — type your first prompt for **0ms instant PTY launch** with background async AI title refinement for `pi`, `codex`, `claude`, or `opencode`.
 
 <p>
-  <a href="https://kfcheems.github.io/qcin/"><strong>🌐 Landing & Download Page</strong></a>
+  <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 Landing & Download Page</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/qcin/releases/tag/v0.5.0"><strong>📦 v0.5.0 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.1 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-installation"><strong>⚡ Quick Install</strong></a>
   &nbsp;·&nbsp;
@@ -46,14 +46,25 @@ Zero directory-creation friction — type your first prompt for **0ms instant PT
 
 ## 📦 Installation
 
-Visit the **[Qcin Download Page](https://kfcheems.github.io/qcin/)** for automatic OS detection, or download archives (`qcin-linux-x86_64.tar.gz`, `qcin-windows-x86_64.zip`, `qcin-macos-arm64.tar.gz`, `SHA256SUMS.txt`) from **[v0.5.0 Release](https://github.com/KFCheems/qcin/releases/tag/v0.5.0)**:
+Visit the **[Qcin Download Page](https://kfcheems.github.io/Qcin/)** for automatic OS detection, or grab the prebuilt native installer for your OS from **[Latest Release (v0.5.1)](https://github.com/KFCheems/Qcin/releases/latest)**:
+
+- **Windows (`x86_64`)**: `qcin-windows-x86_64-setup.exe` (GUI installer with automatic PATH setup) or portable `qcin-windows-x86_64.zip`
+- **macOS (`arm64`)**: `qcin-macos-arm64.pkg` (native installer to `/usr/local/bin/qcin`) or portable `qcin-macos-arm64.tar.gz`
+- **Linux (`x86_64`)**: `qcin-linux-x86_64.deb` (Ubuntu/Debian), `qcin-linux-x86_64.rpm` (Fedora/RHEL), or portable `qcin-linux-x86_64.tar.gz`
+
+Or install via one-liner:
 
 ```bash
-tar -xzf qcin-*.tar.gz
-chmod +x qcin && mkdir -p ~/.local/bin && mv qcin ~/.local/bin/qcin
+# Linux / macOS
+curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh
 
 # Verify config & auto-detected naming endpoint
 qcin --check
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://kfcheems.github.io/Qcin/install.ps1 | iex
 ```
 
 ## ⌨️ Keybindings & Mouse
