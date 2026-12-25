@@ -525,7 +525,7 @@ impl App {
             .unwrap_or_else(|| self.config.resolved_workspace_dir());
         let short_id: String = trimmed.chars().take(8).collect();
         let conv = ImportableConversation {
-            harness: harness.clone(),
+            harness,
             session_ref: trimmed.to_string(),
             short_id: short_id.clone(),
             cwd,
@@ -4864,7 +4864,7 @@ mod tests {
             harness: "claude".to_string(),
             session_ref: "11111111-2222-3333-4444-555555555555".to_string(),
             short_id: "11111111".to_string(),
-            cwd: tmp_dir.clone(),
+            cwd: tmp_dir,
             title: "重构并发调度".to_string(),
             updated_at: 1_700_000_000,
         };

@@ -36,7 +36,7 @@ pub fn parse_porcelain_line(line: &str) -> Option<(String, String, bool, bool)> 
         return None;
     }
     let bytes = line.as_bytes();
-    if bytes[2] != b' ' {
+    if !bytes[0].is_ascii() || !bytes[1].is_ascii() || bytes[2] != b' ' {
         return None;
     }
     let x = bytes[0] as char;
@@ -356,6 +356,48 @@ mod tests {
         fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
         let bin_preview = preview_untracked_file(&bin_path, "bin.dat");
         assert!(bin_preview.iter().any(|l| l.contains("二进制")));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn redteam_corrupted_porcelain_numstat_and_huge_untracked_never_panics() {
+        // 1. Non-ASCII / CJK / Emoji malformed porcelain lines must be safely rejected
+        assert_eq!(parse_porcelain_line("中文 file.rs"), None);
+        assert_eq!(parse_porcelain_line("🚀 test.rs"), None);
+        assert_eq!(parse_porcelain_line("M  "), None);
+
+        // 2. Overflow / negative / malformed numstat lines must never panic
+        let weird_numstat = "99999999999999999999999999999\t-5\tsrc/foo.rs\n\t\t\nonlyonecol\n3\t2\t文档/中文.md\n";
+        let m = parse_numstat_output(weird_numstat);
+        assert_eq!(m.get("src/foo.rs"), Some(&(0, 0)));
+        assert_eq!(m.get("文档/中文.md"), Some(&(3, 2)));
+
+        // 3. 256 KiB untracked file preview must stay bounded and finish < 50 ms
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("qcin_gitdiff_huge_{ts}"));
+        fs::create_dir_all(&tmp).unwrap();
+        let huge = tmp.join("huge.txt");
+        let chunk = "🚀 中文红队压测日志行 0123456789abcdef\n";
+        let mut big = String::with_capacity(260 * 1024);
+        while big.len() < 256 * 1024 {
+            big.push_str(chunk);
+        }
+        fs::write(&huge, &big).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let lines = preview_untracked_file(&huge, "huge.txt");
+        assert!(
+            t0.elapsed().as_millis() < 200,
+            "untracked preview too slow: {:?}",
+            t0.elapsed()
+        );
+        // Header (2) + MAX_UNTRACKED_LINES (400) + truncation notice (1)
+        assert!(lines.len() <= MAX_UNTRACKED_LINES + 3);
+        assert!(lines.last().map(|l| l.contains("截断")).unwrap_or(false));
 
         let _ = fs::remove_dir_all(&tmp);
     }

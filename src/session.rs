@@ -2449,4 +2449,57 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
         let _ = fs::remove_dir_all(&ext);
     }
+
+    #[test]
+    fn redteam_markdown_export_cjk_emoji_and_large_scrollback_bounded() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let ws = std::env::temp_dir().join(format!("qcin_rt_exp_ws_{ts}"));
+        let ext = std::env::temp_dir().join(format!("qcin_rt_exp_ext_{ts}"));
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+
+        // Session name with path traversal / CJK / Emoji / Windows-illegal chars
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: "../测试:项目*🚀?\\evil".into(),
+                title: "红队🚀极限导出".into(),
+                harness: "codex".into(),
+                created_at: 1,
+                last_active_at: 2,
+                pinned: false,
+                custom_path: Some(ext.to_string_lossy().into_owned()),
+                external_session_id: None,
+            },
+            path: ext.clone(),
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        };
+
+        let sb: Vec<ScrollbackLine> = (0..2000)
+            .map(|i| ScrollbackLine {
+                line_no: i + 1,
+                text: format!("line {i:04}: 🚀 中文测试 0123456789"),
+                scrollback_offset: 0,
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let md = format_session_markdown(&item, &sb, &[], Some("feat/redteam"), 1700000001);
+        assert!(t0.elapsed().as_millis() < 200);
+        assert!(md.contains("line 1999: 🚀 中文测试"));
+
+        let out = export_session_markdown(&item, &ws).unwrap();
+        assert!(out.starts_with(ws.join("exports")));
+        let fname = out.file_name().unwrap().to_string_lossy();
+        assert!(!fname.contains(".."));
+        assert!(!fname.contains(':'));
+        assert!(!fname.contains('*'));
+        assert_eq!(fs::read_dir(&ext).unwrap().count(), 0);
+
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&ext);
+    }
 }
