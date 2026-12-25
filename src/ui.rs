@@ -225,7 +225,7 @@ pub enum ActiveView {
     Session(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteAction {
     NewDraft,
     AttachFolder,
@@ -5718,5 +5718,44 @@ mod tests {
             assert!(used <= max_w, "width overflow at max_w={max_w}: {out:?} ({used})");
             assert_eq!(unicode_width::UnicodeWidthStr::width(out.as_str()), used);
         }
+    }
+
+    #[test]
+    fn redteam_file_picker_snippets_and_broadcast_cjk_stress() {
+        let frames = [(0u16, 0u16), (1, 1), (10, 4), (30, 8), (80, 24), (240, 60)];
+        for (w, h) in frames {
+            let f = Rect::new(0, 0, w, h);
+            let (af, _, _, _, _) = attach_folder_modal_rects(f);
+            assert!(af.x + af.width <= w && af.y + af.height <= h);
+            let (fp, _, _, _, _, _) = file_picker_modal_rects(f);
+            assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
+            let (sp, _, _, _, _, _, _) = snippet_modal_rects(f);
+            assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
+            let (gd, _, _, _, _, _, _) = git_diff_modal_rects(f);
+            assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
+            let br = broadcast_modal_rects(f);
+            assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
+            assert!(br.input.x + br.input.width <= w && br.input.y + br.input.height <= h);
+            assert!(br.list.x + br.list.width <= w && br.list.y + br.list.height <= h);
+        }
+
+        let files: Vec<String> = (0..1500)
+            .map(|i| format!("src/模块_{i}/文件_🚀_{i}.rs"))
+            .collect();
+        let hits = filter_project_files(&files, "🚀_999");
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0], "src/模块_999/文件_🚀_999.rs");
+        assert_eq!(filter_project_files(&files, "").len(), 1500);
+
+        let snippets: Vec<PromptSnippet> = (0..200)
+            .map(|i| PromptSnippet {
+                title: format!("模板#{i} 性能审计🔥"),
+                body: format!("请审计模块 {i} 的内存与延迟"),
+            })
+            .collect();
+        let s_hits = filter_snippets(&snippets, "性能审计🔥");
+        assert_eq!(s_hits.len(), 200);
+        let exact = filter_snippets(&snippets, "#199");
+        assert_eq!(exact.len(), 1);
     }
 }

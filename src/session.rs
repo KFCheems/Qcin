@@ -2591,4 +2591,34 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn redteam_collect_project_files_symlink_loop_deep_tree_and_cjk_bounded() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qcin_redteam_files_{}_{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("中文目录/子目录🚀")).unwrap();
+        fs::write(tmp.join("中文目录/子目录🚀/说明.md"), "ok").unwrap();
+        // Create deep nesting beyond MAX_DEPTH (7)
+        let mut deep = tmp.clone();
+        for i in 0..12 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("too_deep.rs"), "deep").unwrap();
+        // Create symlink loop on Unix
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&tmp, tmp.join("loop_back"));
+        }
+
+        let files = collect_project_files(&tmp);
+        assert!(files.iter().any(|f| f == "中文目录/子目录🚀/说明.md"));
+        assert!(!files.iter().any(|f| f.ends_with("too_deep.rs")));
+        assert!(!files.iter().any(|f| f.contains("loop_back")));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

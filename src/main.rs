@@ -2402,7 +2402,7 @@ impl App {
                     }
                     KeyCode::Enter => {
                         if let Some(entry) = entries.get(*selected) {
-                            exec_palette = Some(entry.action.clone());
+                            exec_palette = Some(entry.action);
                         } else {
                             next_modal = Some(ModalState::None);
                         }
@@ -4107,7 +4107,7 @@ impl App {
                     if in_rect(list_rect, mouse.column, mouse.row) {
                         let idx = scroll + (mouse.row - list_rect.y) as usize;
                         if let Some(entry) = entries.get(idx) {
-                            self.execute_palette_action(entry.action.clone());
+                            self.execute_palette_action(entry.action);
                             return;
                         }
                     } else if !in_rect(modal, mouse.column, mouse.row) {
@@ -4834,8 +4834,9 @@ impl App {
         rt.write_bytes(if up { b"\x1b[5~" } else { b"\x1b[6~" });
     }
 
-    fn handle_paste(&mut self, text: String) {
+    fn handle_paste(&mut self, text: &str) {
         let clean_single = text.replace(['\r', '\n'], "");
+        let mut refresh_attach_dir: Option<String> = None;
         match &mut self.modal {
             ModalState::Settings(sm) => {
                 match sm.field {
@@ -4883,8 +4884,44 @@ impl App {
                 *scroll = 0;
                 return;
             }
+            ModalState::AttachFolder {
+                input,
+                selected,
+                scroll,
+                ..
+            } => {
+                input.push_str(&clean_single);
+                *selected = 0;
+                *scroll = 0;
+                refresh_attach_dir = Some(input.clone());
+            }
+            ModalState::FilePicker {
+                query,
+                selected,
+                scroll,
+                ..
+            }
+            | ModalState::SnippetPicker {
+                query,
+                selected,
+                scroll,
+                ..
+            } => {
+                query.push_str(&clean_single);
+                *selected = 0;
+                *scroll = 0;
+                return;
+            }
+            ModalState::Broadcast { prompt, .. } => {
+                prompt.push_str(&clean_single);
+                return;
+            }
             ModalState::None => {}
             _ => return,
+        }
+        if let Some(inp) = refresh_attach_dir {
+            self.refresh_dir_candidates(&inp);
+            return;
         }
 
         if self.search_active {
@@ -4906,7 +4943,7 @@ impl App {
             ActiveView::Draft => {
                 self.draft_history.reset_browse();
                 self.reset_slash_nav();
-                self.draft.insert_str(&text);
+                self.draft.insert_str(text);
             }
             ActiveView::Session(idx) => {
                 if let Some(item) = self.sessions.get(idx) {
@@ -5307,7 +5344,7 @@ fn main() -> io::Result<()> {
                 match event::read()? {
                     Event::Key(k) => app.handle_key(k),
                     Event::Mouse(m) => app.handle_mouse(m),
-                    Event::Paste(s) => app.handle_paste(s),
+                    Event::Paste(s) => app.handle_paste(&s),
                     Event::Resize(_, _) => {}
                     _ => {}
                 }
