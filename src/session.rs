@@ -592,12 +592,14 @@ fn spawn_pty_command(
     let output_log = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
 
     let parser_bg = Arc::clone(&parser);
+    let writer_bg = Arc::clone(&writer);
     let alive_bg = Arc::clone(&alive);
     let last_out_bg = Arc::clone(&last_output_ms);
     let dirty_gen_bg = Arc::clone(&dirty_gen);
     let output_log_bg = Arc::clone(&output_log);
 
     // Background reader thread with Synchronized Output (DEC 2026) anti-flicker coalescing
+    // and embedded terminal query responder (DSR 6n/5n, DA1/DA2, Kitty keyboard, OSC 10/11).
     thread::spawn(move || {
         const SYNC_START: &[u8] = b"\x1b[?2026h";
         const SYNC_END: &[u8] = b"\x1b[?2026l";
@@ -605,6 +607,7 @@ fn spawn_pty_command(
 
         let mut buf = [0u8; 32768];
         let mut sync_buf: Vec<u8> = Vec::new();
+        let mut query_tail: Vec<u8> = Vec::new();
         let mut log_pending = String::new();
         let mut in_sync = false;
 
@@ -659,6 +662,20 @@ fn spawn_pty_command(
                             in_sync = false;
                         }
                     }
+
+                    // Reply to terminal capability / cursor position queries (fixes Codex/Claude/Pi
+                    // startup hangs when awaiting DSR ESC[6n, DA1 ESC[c, Kitty ESC[?u, OSC 10/11).
+                    let cursor_pos = parser_bg
+                        .lock()
+                        .map(|p| p.screen().cursor_position())
+                        .unwrap_or((0, 0));
+                    let replies = collect_terminal_query_replies(&mut query_tail, chunk, cursor_pos);
+                    if !replies.is_empty() {
+                        if let Ok(mut w) = writer_bg.lock() {
+                            let _ = w.write_all(&replies);
+                            let _ = w.flush();
+                        }
+                    }
                 }
                 Err(_) => break,
             }
@@ -705,6 +722,109 @@ fn build_cross_platform_command(program: &str, args: &[String]) -> CommandBuilde
         }
         cmd
     }
+}
+
+/// Scan PTY output (preserving partial escape sequences across chunk boundaries via `tail`)
+/// and synthesize standard terminal replies so child TUIs (Codex, Claude, Pi, OpenCode)
+/// never stall waiting for DSR / DA / Kitty / OSC color responses.
+pub fn collect_terminal_query_replies(
+    tail: &mut Vec<u8>,
+    chunk: &[u8],
+    cursor_pos: (u16, u16),
+) -> Vec<u8> {
+    let mut combined = Vec::with_capacity(tail.len() + chunk.len());
+    combined.extend_from_slice(tail);
+    combined.extend_from_slice(chunk);
+    tail.clear();
+
+    let mut out = Vec::new();
+    let len = combined.len();
+    let mut i = 0usize;
+
+    while i < len {
+        if combined[i] != 0x1b {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= len {
+            tail.extend_from_slice(&combined[i..]);
+            break;
+        }
+        match combined[i + 1] {
+            b'[' => {
+                // CSI sequence: ESC [ <params/intermediates> <final 0x40..=0x7e>
+                let mut j = i + 2;
+                while j < len && !(0x40..=0x7e).contains(&combined[j]) {
+                    if j - i > 20 {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j >= len {
+                    if len - i <= 20 {
+                        tail.extend_from_slice(&combined[i..]);
+                    }
+                    break;
+                }
+                if (0x40..=0x7e).contains(&combined[j]) {
+                    let seq = &combined[i + 2..=j];
+                    match seq {
+                        b"6n" => {
+                            let (r, c) = cursor_pos;
+                            out.extend_from_slice(
+                                format!("\x1b[{};{}R", r.saturating_add(1), c.saturating_add(1))
+                                    .as_bytes(),
+                            );
+                        }
+                        b"5n" => out.extend_from_slice(b"\x1b[0n"),
+                        b"c" | b"0c" => out.extend_from_slice(b"\x1b[?62;22c"),
+                        b">c" | b">0c" => out.extend_from_slice(b"\x1b[>0;10;1c"),
+                        b"?u" => out.extend_from_slice(b"\x1b[?0u"),
+                        b"?2026$p" => out.extend_from_slice(b"\x1b[?2026;1$y"),
+                        _ => {}
+                    }
+                    i = j + 1;
+                } else {
+                    i += 2;
+                }
+            }
+            b']' => {
+                // OSC sequence: ESC ] ... (BEL 0x07 or ST ESC \)
+                let mut j = i + 2;
+                let mut end = None;
+                while j < len && j - i <= 24 {
+                    if combined[j] == 0x07 {
+                        end = Some((j, j + 1));
+                        break;
+                    }
+                    if combined[j] == 0x1b && j + 1 < len && combined[j + 1] == b'\\' {
+                        end = Some((j, j + 2));
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some((body_end, next_i)) = end {
+                    let body = &combined[i + 2..body_end];
+                    if body == b"10;?" {
+                        out.extend_from_slice(b"\x1b]10;rgb:ecec/f0f0/fafa\x1b\\");
+                    } else if body == b"11;?" {
+                        out.extend_from_slice(b"\x1b]11;rgb:1010/1212/1a1a\x1b\\");
+                    }
+                    i = next_i;
+                } else if len - i <= 24 {
+                    tail.extend_from_slice(&combined[i..]);
+                    break;
+                } else {
+                    i += 2;
+                }
+            }
+            _ => {
+                i += 2;
+            }
+        }
+    }
+
+    out
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -892,7 +1012,7 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ImportableConversation> {
     let mut cwd: Option<PathBuf> = None;
     let mut title = String::new();
 
-    for line in reader.lines().take(40) {
+    for line in reader.lines().take(120) {
         let Ok(line) = line else {
             break;
         };
@@ -1347,5 +1467,28 @@ mod tests {
         assert_eq!(filter_importable_conversations(&all, "网关", None).len(), 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn terminal_query_responder_answers_dsr_da_kitty_osc_and_split_chunks() {
+        let mut tail = Vec::new();
+        let r1 = collect_terminal_query_replies(
+            &mut tail,
+            b"hello\x1b[6n\x1b[c\x1b[?u\x1b]11;?\x07",
+            (4, 9),
+        );
+        assert_eq!(
+            r1,
+            b"\x1b[5;10R\x1b[?62;22c\x1b[?0u\x1b]11;rgb:1010/1212/1a1a\x1b\\"
+        );
+        assert!(tail.is_empty());
+
+        // Query split across two read() chunks
+        let r2 = collect_terminal_query_replies(&mut tail, b"abc\x1b[6", (0, 0));
+        assert!(r2.is_empty());
+        assert_eq!(tail, b"\x1b[6");
+        let r3 = collect_terminal_query_replies(&mut tail, b"nxyz", (2, 3));
+        assert_eq!(r3, b"\x1b[3;4R");
+        assert!(tail.is_empty());
     }
 }

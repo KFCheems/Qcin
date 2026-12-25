@@ -366,10 +366,17 @@ impl App {
         self.search_query.clear();
         self.select_session(idx);
         self.focus = FocusPane::Main;
-        if existed {
-            self.set_toast(format!("已切换到已导入对话: {title}"));
-        } else {
-            self.set_toast(format!("已导入 [{harness}] 对话: {title}"));
+        let running = self
+            .sessions
+            .get(idx)
+            .and_then(|s| s.runtime.as_ref())
+            .is_some();
+        if running {
+            if existed {
+                self.set_toast(format!("已切换到已导入对话: {title}"));
+            } else {
+                self.set_toast(format!("已导入 [{harness}] 对话: {title}"));
+            }
         }
     }
 
