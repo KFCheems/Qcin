@@ -6,7 +6,8 @@ mod ui;
 mod updater;
 
 use config::{
-    format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, NamingMode, QcinConfig,
+    file_stamp, format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, FileStamp,
+    NamingMode, QcinConfig,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -175,6 +176,8 @@ struct PendingTitleUpdate {
 
 struct App {
     config: QcinConfig,
+    config_stamp: Option<FileStamp>,
+    last_config_poll: Instant,
     sessions: Vec<SessionItem>,
     search_active: bool,
     search_query: String,
@@ -205,6 +208,7 @@ struct App {
 impl App {
     fn new(harness_override: Option<String>) -> Self {
         let config = QcinConfig::load_or_create();
+        let config_stamp = file_stamp(&QcinConfig::config_path());
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
         let draft_history = DraftHistory::load(&QcinConfig::history_path());
@@ -213,6 +217,8 @@ impl App {
             .unwrap_or_else(|| config.default_harness.clone());
         Self {
             config,
+            config_stamp,
+            last_config_poll: Instant::now(),
             sessions,
             search_active: false,
             search_query: String::new(),
@@ -1031,9 +1037,15 @@ impl App {
                 self.config.theme = next.to_string();
                 let label = theme_display_name(next);
                 match self.config.save() {
-                    Ok(()) => self.set_toast(format!("配色主题 -> {label}")),
+                    Ok(()) => {
+                        self.config_stamp = file_stamp(&QcinConfig::config_path());
+                        self.set_toast(format!("配色主题 -> {label}"));
+                    }
                     Err(e) => self.set_toast(format!("主题已切换({label})，保存失败: {e}")),
                 }
+            }
+            PaletteAction::ReloadConfig => {
+                self.reload_config_from_disk(true);
             }
             PaletteAction::CopyPath => {
                 if let Some(idx) = self.active_session_index() {
@@ -1106,9 +1118,83 @@ impl App {
         }
 
         match self.config.save() {
-            Ok(()) => self.set_toast("设置已保存"),
+            Ok(()) => {
+                self.config_stamp = file_stamp(&QcinConfig::config_path());
+                self.set_toast("设置已保存");
+            }
             Err(e) => self.set_toast(format!("保存失败: {e}")),
         }
+    }
+
+    fn reload_config_from_disk(&mut self, manual: bool) -> bool {
+        let path = QcinConfig::config_path();
+        self.config_stamp = file_stamp(&path);
+        match QcinConfig::try_load_from_path(&path) {
+            Ok(new_cfg) => {
+                let mut changes: Vec<String> = Vec::new();
+                if new_cfg.theme != self.config.theme {
+                    changes.push(format!("theme={}", new_cfg.theme));
+                }
+                if new_cfg.default_harness != self.config.default_harness {
+                    changes.push(format!("harness={}", new_cfg.default_harness));
+                }
+                let old_ws = self.config.resolved_workspace_dir();
+                let new_ws = new_cfg.resolved_workspace_dir();
+                if new_ws != old_ws {
+                    changes.push("workspace".to_string());
+                }
+                if new_cfg.naming.mode != self.config.naming.mode
+                    || new_cfg.naming.custom_model != self.config.naming.custom_model
+                {
+                    changes.push("naming".to_string());
+                }
+
+                let default_changed = new_cfg.default_harness != self.config.default_harness;
+                self.config = new_cfg;
+                if default_changed || !self.config.harnesses.contains_key(&self.draft_harness) {
+                    self.draft_harness = self.config.default_harness.clone();
+                }
+                if new_ws != old_ws {
+                    self.sessions = load_sessions(&new_ws, &self.config.default_harness);
+                    self.active_view = ActiveView::Draft;
+                    self.sidebar_scroll = 0;
+                }
+
+                if changes.is_empty() {
+                    if manual {
+                        self.set_toast("配置已重载（无变更）");
+                    } else {
+                        self.set_toast("config.toml 已热重载");
+                    }
+                } else {
+                    self.set_toast(format!("配置已热重载 ({})", changes.join(", ")));
+                }
+                true
+            }
+            Err(e) => {
+                if manual {
+                    self.set_toast(format!("重载失败: {e}"));
+                } else {
+                    self.set_toast("config.toml 语法有误，保持当前配置");
+                }
+                true
+            }
+        }
+    }
+
+    fn poll_config_hot_reload(&mut self) -> bool {
+        if matches!(self.modal, ModalState::Settings(_)) {
+            return false;
+        }
+        if self.last_config_poll.elapsed() < Duration::from_millis(1000) {
+            return false;
+        }
+        self.last_config_poll = Instant::now();
+        let current = file_stamp(&QcinConfig::config_path());
+        if current.is_some() && current != self.config_stamp {
+            return self.reload_config_from_disk(false);
+        }
+        false
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -2882,6 +2968,9 @@ fn main() -> io::Result<()> {
         }
         if let Some(msg) = notify_toast {
             app.set_toast(msg);
+            scheduler.mark_dirty();
+        }
+        if app.poll_config_hot_reload() {
             scheduler.mark_dirty();
         }
 

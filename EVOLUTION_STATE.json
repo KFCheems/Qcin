@@ -1,0 +1,9 @@
+{
+  "round_count": 1,
+  "version": "0.5.3",
+  "binary_bytes": 3569488,
+  "test_count": 29,
+  "last_mode": "evolution",
+  "last_summary": "Zero-dependency config.toml live hot-reload (1s stat polling + Alt+P Reload Config + broken-TOML fallback)",
+  "last_updated": "2026-12-25T13:21:00+09:00"
+}

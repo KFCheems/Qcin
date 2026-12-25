@@ -2,6 +2,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some(FileStamp {
+        modified,
+        len: meta.len(),
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -232,15 +248,20 @@ impl QcinConfig {
         base.join("qcin").join("history.json")
     }
 
+    pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
+        let mut cfg = toml::from_str::<QcinConfig>(&text).map_err(|e| format!("parse toml: {e}"))?;
+        cfg.theme = normalize_theme_id(&cfg.theme).to_string();
+        if cfg.harnesses.is_empty() {
+            cfg.harnesses = default_harnesses();
+        }
+        Ok(cfg)
+    }
+
     pub fn load_or_create() -> Self {
         let path = Self::config_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(mut cfg) = toml::from_str::<QcinConfig>(&text) {
-                if cfg.harnesses.is_empty() {
-                    cfg.harnesses = default_harnesses();
-                }
-                return cfg;
-            }
+        if let Ok(cfg) = Self::try_load_from_path(&path) {
+            return cfg;
         }
         let cfg = Self::default();
         let _ = cfg.save();
@@ -433,5 +454,32 @@ mod tests {
         assert_eq!(visited.first(), visited.last());
         assert_eq!(prev_theme_id("vivid"), "solarized");
         assert_eq!(prev_theme_id("tokyo"), "vivid");
+    }
+
+    #[test]
+    fn hot_reload_parses_valid_config_and_rejects_broken_toml() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qcin-hotreload-test-{}.toml",
+            std::process::id()
+        ));
+        let valid = r#"
+workspace_dir = "~/MySpace"
+default_harness = "codex"
+theme = "Tokyo-Night"
+"#;
+        fs::write(&tmp, valid).unwrap();
+        let s1 = file_stamp(&tmp).expect("stamp 1");
+        let cfg = QcinConfig::try_load_from_path(&tmp).expect("valid config");
+        assert_eq!(cfg.workspace_dir, "~/MySpace");
+        assert_eq!(cfg.default_harness, "codex");
+        assert_eq!(cfg.theme, "tokyo");
+        assert!(!cfg.harnesses.is_empty());
+
+        fs::write(&tmp, "theme = [unclosed_toml").unwrap();
+        let s2 = file_stamp(&tmp).expect("stamp 2");
+        assert_ne!(s1.len, s2.len);
+        assert!(QcinConfig::try_load_from_path(&tmp).is_err());
+
+        let _ = fs::remove_file(&tmp);
     }
 }

@@ -174,6 +174,7 @@ pub enum PaletteAction {
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
+    ReloadConfig,
     CopyPath,
     CopyOutput,
     SearchScrollback,
@@ -390,6 +391,12 @@ pub fn filter_palette_entries(
             hint: "Theme".to_string(),
             category: "操作",
             action: PaletteAction::CycleTheme,
+        },
+        PaletteEntry {
+            label: "热重载配置文件 (Reload Config)".to_string(),
+            hint: "TOML".to_string(),
+            category: "操作",
+            action: PaletteAction::ReloadConfig,
         },
         PaletteEntry {
             label: "折叠 / 展开左侧栏 (Toggle Sidebar)".to_string(),
@@ -2648,5 +2655,7 @@ mod tests {
 
         let entries = filter_palette_entries(&[], None, "theme");
         assert!(entries.iter().any(|e| e.action == PaletteAction::CycleTheme));
+        let reload_entries = filter_palette_entries(&[], None, "reload");
+        assert!(reload_entries.iter().any(|e| e.action == PaletteAction::ReloadConfig));
     }
 }
