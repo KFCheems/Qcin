@@ -12,7 +12,7 @@
 <p>
   <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 官网与发布下载页</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.1 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.2 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
   &nbsp;·&nbsp;
@@ -94,7 +94,7 @@
 
 ### 方式一：下载预编译系统安装器（推荐）
 
-前往 **[Latest Release (v0.5.1)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
+前往 **[Latest Release (v0.5.2)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
 
 | 平台 | 架构 | 原生安装器（推荐） | 免安装便携包 |
 | --- | --- | --- | --- |
@@ -139,6 +139,12 @@ qcin "帮我排查网关 504 超时并补纯 Rust 重试"
 # 挂载并打开已有项目目录（外部目录在移除时绝不删原文件）
 qcin .
 qcin --dir ~/workspace/my-repo -H codex
+
+# 导入指定的 Pi / Codex / Claude 历史对话（支持 .jsonl 路径或 Session ID）
+qcin --import <path|session-id>
+
+# 一键自更新到最新 Release（三端支持，Windows 自动 .exe.old 热替换 + SHA-256 校验）
+qcin update
 ```
 
 ---
@@ -154,6 +160,7 @@ qcin --dir ~/workspace/my-repo -H codex
 | `Alt+↑` / `Alt+↓` / `[◀ 历史]` | 草稿态翻阅最近 50 条持久化历史提示词（保留未发送草稿） |
 | `Alt+P` | 打开全局模糊命令面板（中英文模糊搜索全部操作与会话，支持鼠键操作） |
 | `Alt+T` / 点击 `[ >_Shell ]` | 在当前会话目录弹出 / 关闭临时本机子 Shell（不中断运行中的 Agent） |
+| `Alt+I` | 导入已有对话（自动扫描本地 Pi/Codex/Claude 历史会话，或粘贴 `.jsonl` / Session ID） |
 | `Alt+F` | 搜索当前会话 2000 行终端回滚输出，支持一键跳转回滚与 OSC 52 复制命中行 |
 | `Alt+N` / 点击 `+ New Session` | 新建草稿会话（旧会话在后台 PTY 继续运行，随时可切回） |
 | `Alt+1` ~ `Alt+9` | 数字键一键直达左侧第 1~9 个会话 |

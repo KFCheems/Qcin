@@ -3,6 +3,7 @@ mod input;
 mod naming;
 mod session;
 mod ui;
+mod updater;
 
 use config::{format_short_path, NamingMode, QcinConfig};
 use crossterm::event::{
@@ -2554,7 +2555,17 @@ fn in_rect(r: Rect, col: u16, row: u16) -> bool {
 }
 
 fn main() -> io::Result<()> {
+    updater::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .map(|a| a == "update" || a == "--update")
+        .unwrap_or(false)
+    {
+        let check_only = args.iter().any(|a| a == "--check" || a == "-c");
+        let force = args.iter().any(|a| a == "--force" || a == "-f");
+        return updater::run_cli_update(check_only, force);
+    }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("qcin {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -2567,6 +2578,7 @@ fn main() -> io::Result<()> {
                qcin <prompt>                     Auto-name & launch a new session immediately\n\
                qcin --dir <path> | qcin .        Attach & open an existing project directory\n\
                qcin --import <path|session-id>   Import an existing Pi/Codex/Claude conversation\n\
+               qcin update [--check] [--force]   Self-update to latest GitHub Release (SHA-256 verified)\n\
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
@@ -2663,9 +2675,28 @@ fn main() -> io::Result<()> {
         app.trigger_draft_launch();
     }
 
+    let mut update_rx = Some(updater::spawn_background_update_check(
+        QcinConfig::config_path()
+            .parent()
+            .map(|p| p.join("update_check.json"))
+            .unwrap_or_else(|| PathBuf::from("update_check.json")),
+    ));
     let mut scheduler = RenderScheduler::new(now_secs());
 
     while !app.should_quit {
+        if let Some(rx) = update_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Some(tag)) => {
+                    app.set_toast(format!("↑ 新版本 {tag} 可用 (运行 qcin update 升级)"));
+                    scheduler.mark_dirty();
+                    update_rx = None;
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if app.poll_pending_renames() {
             scheduler.mark_dirty();
         }
