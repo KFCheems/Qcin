@@ -2144,7 +2144,7 @@ fn main() -> io::Result<()> {
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
-             Shortcuts: Alt+P palette | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
+             Shortcuts: Alt+P palette | Alt+T shell | Alt+F find | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
             env!("CARGO_PKG_VERSION"),
             QcinConfig::config_path().display()
         );

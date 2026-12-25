@@ -38,7 +38,7 @@
 
   <!-- Window Title & Right Controls -->
   <text x="110" y="40" fill="#38d9ff" font-family="JetBrains Mono, Fira Code, ui-monospace, Menlo, Consolas, monospace" font-size="13" font-weight="700">⚡ Qcin</text>
-  <text x="168" y="40" fill="#64708f" font-family="JetBrains Mono, Fira Code, ui-monospace, Menlo, Consolas, monospace" font-size="12">v0.4.0 · ~/QcinSpace · 3.2 MB Pure Rust</text>
+  <text x="168" y="40" fill="#64708f" font-family="JetBrains Mono, Fira Code, ui-monospace, Menlo, Consolas, monospace" font-size="12">v0.5.0 · ~/QcinSpace · 3.3 MB Pure Rust</text>
 
   <rect x="854" y="25" width="32" height="22" rx="6" fill="#1a2135" stroke="#293350" stroke-width="1"/>
   <text x="870" y="40" text-anchor="middle" fill="#94a0be" font-family="ui-monospace, monospace" font-size="11">◀</text>
@@ -139,6 +139,6 @@
   <!-- Bottom Status Bar -->
   <path d="M 20 488 H 1020 V 504 A 16 16 0 0 1 1004 520 H 36 A 16 16 0 0 1 20 504 Z" fill="#101524"/>
   <line x1="20" y1="488" x2="1020" y2="488" stroke="#1e263b" stroke-width="1"/>
-  <text x="38" y="508" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">Alt+P 命令面板  ·  Alt+N 新建  ·  Alt+1..9 直达  ·  Alt+/ 搜索  ·  Alt+B 侧栏  ·  Ctrl+* 原生透传</text>
+  <text x="38" y="508" fill="#64708f" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">Alt+P 命令面板  ·  Alt+T 临时终端  ·  Alt+F 回滚搜索  ·  Alt+N 新建  ·  Alt+1..9 直达  ·  Ctrl+* 原生透传</text>
   <text x="998" y="508" text-anchor="end" fill="#38d9ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">60FPS Dirty-Sync ✓</text>
 </svg>

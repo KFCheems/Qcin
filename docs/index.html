@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Qcin — 打开即输入，秒启你的 Coding Agent</title>
-  <meta name="description" content="Qcin 是一个 3.2MB 纯 Rust 单二进制、无特定 Agent 绑定的双栏终端 TUI，支持 Pi、Codex、Claude、OpenCode，0ms 秒启 PTY + 后台异步 AI 命名 + Alt+P 全局命令面板。" />
+  <meta name="description" content="Qcin 是一个 3.3MB 纯 Rust 单二进制、无特定 Agent 绑定的双栏终端 TUI，支持 Pi、Codex、Claude、OpenCode，0ms 秒启 PTY + Alt+T 临时子 Shell + Alt+F 回滚搜索 + Alt+P 全局命令面板。" />
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
@@ -264,7 +264,7 @@
         </div>
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="versionBadge">v0.4.0 · Rust Single Binary (~3.2 MB)</span>
+          <span id="versionBadge">v0.5.0 · Rust Single Binary (~3.3 MB)</span>
         </div>
         <h1 data-i18n="hero_title">打开即输入，秒启你的 Coding Agent。</h1>
         <p class="hero-sub" data-i18n="hero_sub">
@@ -288,7 +288,7 @@
             <div class="term-titlebar">
               <div class="term-dots"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
               <span>qcin — ~/QcinSpace</span>
-              <span id="termVer">v0.4.0</span>
+              <span id="termVer">v0.5.0</span>
             </div>
             <div class="term-body">
               <div class="term-sidebar">
@@ -357,7 +357,7 @@
                       <div><span class="c-cyan">$</span> cargo build --release</div>
                       <div class="c-green">Finished `release` profile [optimized] target(s) in 11.4s</div>
                     </div>
-                    <div><span class="c-green">✓</span> 已生成单二进制 <strong>3.2 MB</strong>，支持 0ms 秒启、Alt+P 模糊命令面板、脏区 60FPS 调度与三端 ConPTY/PTY。</div>
+                    <div><span class="c-green">✓</span> 已生成单二进制 <strong>3.3 MB</strong>，支持 0ms 秒启、Alt+T 临时子 Shell、Alt+F 回滚搜索、Alt+P 命令面板与三端 ConPTY/PTY。</div>
                   </div>
                 </div>
               </div>
@@ -377,23 +377,23 @@
         <div class="grid-3">
           <div class="card">
             <div class="card-icon">⚡</div>
-            <h3 data-i18n="f1_t">0ms 秒启 PTY + 异步 AI 命名</h3>
-            <p data-i18n="f1_d">打开即在草稿态就绪。首句回车零网络等待直接秒启 CLI，同时后台线程异步调用模型热更新中文语义标题，绝不阻塞交互。</p>
+            <h3 data-i18n="f1_t">0ms 秒启 + 异步命名 + 草稿历史</h3>
+            <p data-i18n="f1_d">首句回车零等待秒启 CLI，后台异步热更新语义标题；内置 50 条持久化草稿历史（Alt+↑/↓ 与鼠标可点），未发草稿无损暂存。</p>
           </div>
           <div class="card">
             <div class="card-icon">⌘</div>
-            <h3 data-i18n="f2_t">Harness 无关，一套通吃</h3>
-            <p data-i18n="f2_d">通过 config.toml 声明式接入 Pi、Codex、Claude Code、OpenCode 等任意 CLI，支持草稿态一键切换并自动匹配各自的续聊参数。</p>
+            <h3 data-i18n="f2_t">Harness 无关 + Alt+T 临时子 Shell</h3>
+            <p data-i18n="f2_d">声明式通吃 Pi、Codex、Claude、OpenCode；按 Alt+T 或点顶栏 [ >_Shell ] 即在当前目录弹出本机 Shell，不中断运行中的 Agent。</p>
           </div>
           <div class="card">
             <div class="card-icon">🦀</div>
-            <h3 data-i18n="f3_t">3.2 MB 纯 Rust · 脏区 60FPS</h3>
+            <h3 data-i18n="f3_t">3.3 MB 纯 Rust · 脏区 60FPS</h3>
             <p data-i18n="f3_d">标准库多线程、零 tokio、Panic 终端安全恢复；空闲跳过冗余重绘降 CPU，流式输出自动提速至 60 FPS，本地与 SSH 手感一致。</p>
           </div>
           <div class="card">
             <div class="card-icon">▣</div>
-            <h3 data-i18n="f4_t">原生 PTY 透传 + 防闪烁</h3>
-            <p data-i18n="f4_d">右侧直接运行原版 CLI TUI，完整保留你的配色主题、流式输出与快捷键；内置 DEC 2026 同步帧合并与 SGR 鼠标透传。</p>
+            <h3 data-i18n="f4_t">原生 PTY + Alt+F 回滚搜索</h3>
+            <p data-i18n="f4_d">无损透传原版 CLI 主题与 Ctrl+* 快捷键（DEC 2026 防闪烁）；Alt+F 秒搜 2000 行终端输出，一键定位回滚与 OSC 52 复制。</p>
           </div>
           <div class="card">
             <div class="card-icon">●</div>
@@ -414,7 +414,7 @@
         <div class="sec-head">
           <div class="sec-kicker">Download</div>
           <h2 data-i18n="dl_title">获取 Qcin</h2>
-          <p class="sec-desc">最新版本 <span id="dlVersion">v0.4.0</span> · 免费开源（MIT License）</p>
+          <p class="sec-desc">最新版本 <span id="dlVersion">v0.5.0</span> · 免费开源（MIT License）</p>
         </div>
 
         <div class="grid-3">
@@ -495,7 +495,7 @@
   <script>
     const OWNER = "KFCheems";
     const REPO_NAME = "qcin";
-    const FALLBACK_TAG = "v0.4.0";
+    const FALLBACK_TAG = "v0.5.0";
     const GH_WEB = ["https:/", "github.com", OWNER, REPO_NAME].join("/");
     const GH_API_LATEST = ["https:/", "api.github.com", "repos", OWNER, REPO_NAME, "releases", "latest"].join("/");
 
@@ -509,14 +509,14 @@
         tab_draft: "新建草稿态", tab_session: "实时 PTY 会话态",
         feat_title: "只留极致效率，砍掉一切冗余。",
         feat_desc: "不重造聊天前端，不拖入 Electron 与数据库，把每一毫秒还给你的思考与代码。",
-        f1_t: "0ms 秒启 PTY + 异步 AI 命名",
-        f1_d: "打开即在草稿态就绪。首句回车零网络等待直接秒启 CLI，同时后台线程异步调用模型热更新中文语义标题，绝不阻塞交互。",
-        f2_t: "Harness 无关，一套通吃",
-        f2_d: "通过 config.toml 声明式接入 Pi、Codex、Claude Code、OpenCode 等任意 CLI，支持草稿态一键切换并自动匹配各自的续聊参数。",
-        f3_t: "3.2 MB 纯 Rust · 脏区 60FPS",
+        f1_t: "0ms 秒启 + 异步命名 + 草稿历史",
+        f1_d: "首句回车零等待秒启 CLI，后台异步热更新语义标题；内置 50 条持久化草稿历史（Alt+↑/↓ 与鼠标可点），未发草稿无损暂存。",
+        f2_t: "Harness 无关 + Alt+T 临时子 Shell",
+        f2_d: "声明式通吃 Pi、Codex、Claude、OpenCode；按 Alt+T 或点顶栏 [ >_Shell ] 即在当前目录弹出本机 Shell，不中断运行中的 Agent。",
+        f3_t: "3.3 MB 纯 Rust · 脏区 60FPS",
         f3_d: "标准库多线程、零 tokio、Panic 终端安全恢复；空闲跳过冗余重绘降 CPU，流式输出自动提速至 60 FPS，本地与 SSH 手感一致。",
-        f4_t: "原生 PTY 透传 + 防闪烁",
-        f4_d: "右侧直接运行原版 CLI TUI，完整保留你的配色主题、流式输出与快捷键；内置 DEC 2026 同步帧合并与 SGR 鼠标透传。",
+        f4_t: "原生 PTY + Alt+F 回滚搜索",
+        f4_d: "无损透传原版 CLI 主题与 Ctrl+* 快捷键（DEC 2026 防闪烁）；Alt+F 秒搜 2000 行终端输出，一键定位回滚与 OSC 52 复制。",
         f5_t: "Alt+P 命令面板 + 实时计数",
         f5_d: "Alt+P 中英文模糊直达全部操作与会话；侧栏实时显示活跃计数（●N ◐M），支持 Alt+/ 搜索、置顶、右键菜单与 OSC 52 复制。",
         f6_t: "零项目污染",
@@ -537,14 +537,14 @@
         tab_draft: "Instant Draft", tab_session: "Live PTY Session",
         feat_title: "Built for speed, stripped of bloat.",
         feat_desc: "No Electron, no re-invented chat bubbles, no database. Pure native terminal velocity.",
-        f1_t: "0ms Instant PTY + Async AI Title",
-        f1_d: "Launches straight into a draft prompt. Pressing Enter spawns your CLI in <1ms while a background thread refines the session title asynchronously.",
-        f2_t: "Harness-Agnostic by Design",
-        f2_d: "Declaratively configure Pi, Codex, Claude Code, OpenCode, or any CLI agent in config.toml with instant switching and automatic resume.",
-        f3_t: "3.2 MB Rust · 60 FPS Dirty-Sync",
+        f1_t: "0ms PTY + Async AI + Prompt History",
+        f1_d: "Press Enter for <1ms PTY startup with async AI title refinement and 50-entry persistent draft prompt history (Alt+↑/↓ & mouse).",
+        f2_t: "Harness-Agnostic + Alt+T Scratch Shell",
+        f2_d: "Supports Pi, Codex, Claude, OpenCode; press Alt+T or click [ >_Shell ] to pop open a local shell in the active session folder.",
+        f3_t: "3.3 MB Rust · 60 FPS Dirty-Sync",
         f3_d: "Standard-library multithreading with zero tokio, panic-safe terminal recovery, 60 FPS active streaming, and ultra-low idle CPU.",
-        f4_t: "Native PTY + Anti-Flicker",
-        f4_d: "Passes through your real CLI TUI untouched—preserving themes, streaming output, DEC 2026 synchronized frames, and SGR mouse events.",
+        f4_t: "Native PTY + Alt+F Scrollback Search",
+        f4_d: "Passes through your real CLI TUI (DEC 2026 & SGR mouse) plus Alt+F 2,000-line scrollback search with instant jump & OSC 52 copy.",
         f5_t: "Alt+P Palette & Live Counters",
         f5_d: "Fuzzy Command Palette (Alt+P) for all actions & sessions, live sidebar working/waiting counters (●N ◐M), Alt+/ filter, and OSC 52 copy.",
         f6_t: "Zero Workspace Pollution",
@@ -639,7 +639,7 @@
         if (!res.ok) return;
         const data = await res.json();
         const tag = data.tag_name || FALLBACK_TAG;
-        document.getElementById("versionBadge").textContent = `${tag} · Rust Single Binary (~3.2 MB)`;
+        document.getElementById("versionBadge").textContent = `${tag} · Rust Single Binary (~3.3 MB)`;
         document.getElementById("termVer").textContent = tag;
         document.getElementById("dlVersion").textContent = tag;
         for (const a of data.assets || []) {
