@@ -19,9 +19,10 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
+    discover_importable_conversations, filter_importable_conversations, inspect_conversation_file,
     load_sessions, now_secs, save_sessions, search_scrollback_lines, sort_sessions,
-    spawn_harness_pty, spawn_shell_pty, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
-    SessionStatus,
+    spawn_harness_pty, spawn_shell_pty, ImportableConversation, ScrollbackLine, SessionItem,
+    SessionMeta, SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -32,9 +33,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
-    help_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
-    settings_modal_rects, subshell_modal_rects, ActiveView, FocusPane, LayoutAreas, ModalState,
-    PaletteAction, RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    help_modal_rects, import_filter_harness, import_modal_rects, palette_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
+    ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction, RenderState, SettingsModal,
+    SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -185,6 +187,7 @@ struct App {
     header_shell_hovered: bool,
     subshell: Option<SubshellOverlay>,
     scrollback_cache: Vec<ScrollbackLine>,
+    import_candidates: Vec<ImportableConversation>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -221,6 +224,7 @@ impl App {
             header_shell_hovered: false,
             subshell: None,
             scrollback_cache: Vec::new(),
+            import_candidates: Vec::new(),
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -267,6 +271,7 @@ impl App {
                 last_active_at: now,
                 pinned: false,
                 custom_path: Some(abs.to_string_lossy().to_string()),
+                external_session_id: None,
             },
             path: abs,
             runtime: None,
@@ -283,6 +288,170 @@ impl App {
         save_sessions(&self.sessions);
         self.select_session(idx);
         self.set_toast(format!("已挂载外部目录: {base_name}"));
+    }
+
+    fn open_import_modal(&mut self) {
+        self.import_candidates = discover_importable_conversations();
+        self.modal = ModalState::ImportConversation {
+            query: String::new(),
+            harness_filter: 0,
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn upsert_imported_session(&mut self, conv: ImportableConversation) -> (usize, bool) {
+        let dir = if conv.cwd.is_dir() {
+            fs::canonicalize(&conv.cwd).unwrap_or(conv.cwd.clone())
+        } else {
+            self.config.resolved_workspace_dir()
+        };
+        if let Some(existing) = self.sessions.iter().position(|s| {
+            s.meta.harness == conv.harness
+                && s.meta.external_session_id.as_deref() == Some(conv.session_ref.as_str())
+        }) {
+            return (existing, true);
+        }
+        let base_title = if conv.title.trim().is_empty() {
+            format!("{} {}", conv.harness, conv.short_id)
+        } else {
+            conv.title.trim().to_string()
+        };
+        let mut slug = naming::sanitize_slug(&format!("{}-{}", conv.harness, conv.short_id));
+        if slug.is_empty() {
+            slug = format!("imp-{}", now_secs() % 100_000);
+        }
+        let mut unique_slug = slug.clone();
+        let mut n = 2usize;
+        while self.sessions.iter().any(|s| s.meta.name == unique_slug) {
+            unique_slug = format!("{slug}-{n}");
+            n += 1;
+        }
+        let now = now_secs();
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: unique_slug.clone(),
+                title: base_title,
+                harness: conv.harness,
+                created_at: conv.updated_at.min(now),
+                last_active_at: now,
+                pinned: false,
+                custom_path: Some(dir.to_string_lossy().to_string()),
+                external_session_id: Some(conv.session_ref),
+            },
+            path: dir,
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        };
+        self.sessions.push(item);
+        sort_sessions(&mut self.sessions);
+        let idx = self
+            .sessions
+            .iter()
+            .position(|s| s.meta.name == unique_slug)
+            .unwrap_or(0);
+        (idx, false)
+    }
+
+    fn import_conversation(&mut self, conv: ImportableConversation) {
+        self.modal = ModalState::None;
+        let harness = conv.harness.clone();
+        let title = conv.title.clone();
+        let (idx, existed) = self.upsert_imported_session(conv);
+        save_sessions(&self.sessions);
+        self.search_active = false;
+        self.search_query.clear();
+        self.select_session(idx);
+        self.focus = FocusPane::Main;
+        if existed {
+            self.set_toast(format!("已切换到已导入对话: {title}"));
+        } else {
+            self.set_toast(format!("已导入 [{harness}] 对话: {title}"));
+        }
+    }
+
+    fn import_from_raw_target(
+        &mut self,
+        raw: &str,
+        harness_override: Option<&str>,
+        dir_override: Option<&Path>,
+    ) {
+        let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+        if trimmed.is_empty() {
+            self.set_toast("请输入 .jsonl 会话路径或 Session ID");
+            return;
+        }
+        let expanded = config::expand_tilde(trimmed);
+        if expanded.is_file() {
+            if let Some(mut conv) = inspect_conversation_file(&expanded) {
+                if let Some(h) = harness_override {
+                    if !h.is_empty() {
+                        conv.harness = h.to_string();
+                    }
+                }
+                if let Some(d) = dir_override {
+                    if d.is_dir() {
+                        conv.cwd = fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+                    }
+                }
+                self.import_conversation(conv);
+                return;
+            }
+            self.set_toast(format!("无法解析会话文件: {}", expanded.display()));
+            return;
+        }
+        if expanded.is_dir() {
+            self.modal = ModalState::None;
+            self.attach_external_dir(&expanded);
+            return;
+        }
+
+        // Check if raw matches a discovered conversation by full/prefix session_ref or short_id
+        if self.import_candidates.is_empty() {
+            self.import_candidates = discover_importable_conversations();
+        }
+        let needle = trimmed.to_ascii_lowercase();
+        if let Some(found) = self.import_candidates.iter().find(|c| {
+            let harness_ok = harness_override
+                .map(|h| h.is_empty() || c.harness == h)
+                .unwrap_or(true);
+            harness_ok
+                && (c.session_ref.to_ascii_lowercase() == needle
+                    || c.short_id.to_ascii_lowercase() == needle
+                    || c.session_ref.to_ascii_lowercase().contains(&needle))
+        }) {
+            let mut conv = found.clone();
+            if let Some(d) = dir_override {
+                if d.is_dir() {
+                    conv.cwd = fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+                }
+            }
+            self.import_conversation(conv);
+            return;
+        }
+
+        // Otherwise import directly as an explicit external session ID
+        let harness = harness_override
+            .filter(|h| !h.is_empty())
+            .map(|h| h.to_string())
+            .unwrap_or_else(|| self.draft_harness.clone());
+        let cwd = dir_override
+            .filter(|d| d.is_dir())
+            .map(|d| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| self.config.resolved_workspace_dir());
+        let short_id: String = trimmed.chars().take(8).collect();
+        let conv = ImportableConversation {
+            harness: harness.clone(),
+            session_ref: trimmed.to_string(),
+            short_id: short_id.clone(),
+            cwd,
+            title: format!("导入会话 {short_id}"),
+            updated_at: now_secs(),
+        };
+        self.import_conversation(conv);
     }
 
     fn visible_session_indices(&self) -> Vec<usize> {
@@ -351,7 +520,15 @@ impl App {
 
         let cols = self.last_areas.pty_area.width.max(60);
         let rows = self.last_areas.pty_area.height.max(18);
-        let rt = match spawn_harness_pty(&instant.path, &hcfg, cols, rows, Some(&prompt), false) {
+        let rt = match spawn_harness_pty(
+            &instant.path,
+            &hcfg,
+            cols,
+            rows,
+            Some(&prompt),
+            false,
+            None,
+        ) {
             Ok(rt) => rt,
             Err(e) => {
                 self.set_toast(format!("Spawn failed: {e}"));
@@ -371,6 +548,7 @@ impl App {
                 last_active_at: now,
                 pinned: false,
                 custom_path: None,
+                external_session_id: None,
             },
             path: instant.path,
             runtime: Some(rt),
@@ -533,7 +711,7 @@ impl App {
     }
 
     fn ensure_session_running(&mut self, idx: usize, force_restart: bool) {
-        let (need_spawn, harness_name, dir_path) = {
+        let (need_spawn, harness_name, dir_path, external_sid) = {
             let Some(item) = self.sessions.get_mut(idx) else {
                 return;
             };
@@ -547,7 +725,12 @@ impl App {
                 Some(rt) => rt.poll_status() == SessionStatus::Exited,
                 None => true,
             };
-            (need, item.meta.harness.clone(), item.path.clone())
+            (
+                need,
+                item.meta.harness.clone(),
+                item.path.clone(),
+                item.meta.external_session_id.clone(),
+            )
         };
         if !need_spawn {
             return;
@@ -558,7 +741,15 @@ impl App {
         };
         let cols = self.last_areas.pty_area.width.max(60);
         let rows = self.last_areas.pty_area.height.max(18);
-        match spawn_harness_pty(&dir_path, &hcfg, cols, rows, None, true) {
+        match spawn_harness_pty(
+            &dir_path,
+            &hcfg,
+            cols,
+            rows,
+            None,
+            true,
+            external_sid.as_deref(),
+        ) {
             Ok(rt) => {
                 if let Some(item) = self.sessions.get_mut(idx) {
                     item.runtime = Some(rt);
@@ -812,6 +1003,9 @@ impl App {
                 self.active_view = ActiveView::Draft;
                 self.focus = FocusPane::Main;
             }
+            PaletteAction::ImportConversation => {
+                self.open_import_modal();
+            }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
             }
@@ -946,6 +1140,10 @@ impl App {
                 }
                 KeyCode::Char('f') | KeyCode::Char('F') => {
                     self.open_scrollback_search();
+                    return;
+                }
+                KeyCode::Char('i') | KeyCode::Char('I') => {
+                    self.open_import_modal();
                     return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -1218,11 +1416,14 @@ impl App {
         let mut exec_ctx: Option<(usize, usize)> = None;
         let mut exec_palette: Option<PaletteAction> = None;
         let mut jump_sb: Option<ScrollbackLine> = None;
+        let mut do_import_conv: Option<ImportableConversation> = None;
+        let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -1460,6 +1661,93 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::ImportConversation {
+                query,
+                harness_filter,
+                selected,
+                scroll,
+                ..
+            } => {
+                let hf = import_filter_harness(*harness_filter);
+                let matches =
+                    filter_importable_conversations(&self.import_candidates, query, hf);
+                let len = matches.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('i') | KeyCode::Char('I') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Tab => {
+                        *harness_filter = (*harness_filter + 1) % IMPORT_FILTER_LABELS.len();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::BackTab => {
+                        *harness_filter = (*harness_filter + IMPORT_FILTER_LABELS.len() - 1)
+                            % IMPORT_FILTER_LABELS.len();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + imp_list_h {
+                                *scroll = *selected + 1 - imp_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + imp_list_h {
+                                *scroll = *selected + 1 - imp_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        if len > 0 {
+                            *selected = selected.saturating_sub(imp_list_h);
+                            *scroll = (*scroll).min(*selected);
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if len > 0 {
+                            *selected = (*selected + imp_list_h).min(len - 1);
+                            if *selected >= *scroll + imp_list_h {
+                                *scroll = *selected + 1 - imp_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(conv) = matches.get(*selected) {
+                            do_import_conv = Some((*conv).clone());
+                        } else if !query.trim().is_empty() {
+                            do_import_raw = Some((query.clone(), hf));
+                        } else {
+                            toast_msg = Some("暂无可导入会话，请粘贴 .jsonl 路径或 Session ID".to_string());
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) && !alt => {
+                        query.push(c);
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -1476,6 +1764,12 @@ impl App {
         }
         if let Some(line) = jump_sb {
             self.jump_scrollback_match(&line);
+        }
+        if let Some(conv) = do_import_conv {
+            self.import_conversation(conv);
+        }
+        if let Some((raw, hf)) = do_import_raw {
+            self.import_from_raw_target(&raw, hf, None);
         }
         if let Some(idx) = do_delete {
             self.delete_session(idx);
@@ -1496,6 +1790,120 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // -3. ImportConversation modal mouse hover, filter pills, click, scroll
+        if let ModalState::ImportConversation {
+            ref query,
+            harness_filter,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal
+        {
+            let query_owned = query.clone();
+            let (modal, _, tabs, list_rect, import_btn, cancel_btn) =
+                import_modal_rects(self.last_frame);
+            let hf = import_filter_harness(harness_filter);
+            let matches: Vec<ImportableConversation> =
+                filter_importable_conversations(&self.import_candidates, &query_owned, hf)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            let len = matches.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let mut next_hover = None;
+                    for (i, tab) in tabs.iter().enumerate() {
+                        if in_rect(*tab, mouse.column, mouse.row) {
+                            next_hover = Some(i as u8);
+                            break;
+                        }
+                    }
+                    if next_hover.is_none() {
+                        if in_rect(import_btn, mouse.column, mouse.row) {
+                            next_hover = Some(10);
+                        } else if in_rect(cancel_btn, mouse.column, mouse.row) {
+                            next_hover = Some(11);
+                        }
+                    }
+                    let mut next_sel = selected;
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len {
+                            next_sel = idx;
+                        }
+                    }
+                    if next_sel != selected || next_hover != hover_target {
+                        self.modal = ModalState::ImportConversation {
+                            query: query_owned,
+                            harness_filter,
+                            selected: next_sel,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    for (i, tab) in tabs.iter().enumerate() {
+                        if in_rect(*tab, mouse.column, mouse.row) {
+                            self.modal = ModalState::ImportConversation {
+                                query: query_owned,
+                                harness_filter: i,
+                                selected: 0,
+                                scroll: 0,
+                                hover_target: Some(i as u8),
+                            };
+                            return;
+                        }
+                    }
+                    if in_rect(cancel_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(import_btn, mouse.column, mouse.row) {
+                        if let Some(conv) = matches.get(selected.min(len.saturating_sub(1))) {
+                            self.import_conversation(conv.clone());
+                        } else if !query_owned.trim().is_empty() {
+                            self.import_from_raw_target(&query_owned, hf, None);
+                        } else {
+                            self.set_toast("请先选择会话或输入 .jsonl 路径 / Session ID");
+                        }
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if let Some(conv) = matches.get(idx) {
+                            self.import_conversation(conv.clone());
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::ImportConversation {
+                            query: query_owned,
+                            harness_filter,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if scroll + list_h < len {
+                        let ns = scroll + 1;
+                        self.modal = ModalState::ImportConversation {
+                            query: query_owned,
+                            harness_filter,
+                            selected: selected.max(ns),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // -2. ScrollbackSearch mouse hover, click, copy button, scroll
         if let ModalState::ScrollbackSearch {
             ref query,
@@ -1873,6 +2281,12 @@ impl App {
                     return;
                 }
                 if self.sidebar_visible
+                    && in_rect(self.last_areas.sidebar_import_btn, mouse.column, mouse.row)
+                {
+                    self.open_import_modal();
+                    return;
+                }
+                if self.sidebar_visible
                     && in_rect(self.last_areas.sidebar_settings_btn, mouse.column, mouse.row)
                 {
                     self.modal = ModalState::Settings(SettingsModal::from_config(&self.config));
@@ -2085,6 +2499,17 @@ impl App {
                 *scroll = 0;
                 return;
             }
+            ModalState::ImportConversation {
+                query,
+                selected,
+                scroll,
+                ..
+            } => {
+                query.push_str(&clean_single);
+                *selected = 0;
+                *scroll = 0;
+                return;
+            }
             ModalState::None => {}
             _ => return,
         }
@@ -2141,10 +2566,11 @@ fn main() -> io::Result<()> {
                qcin                              Open directly in Draft mode\n\
                qcin <prompt>                     Auto-name & launch a new session immediately\n\
                qcin --dir <path> | qcin .        Attach & open an existing project directory\n\
+               qcin --import <path|session-id>   Import an existing Pi/Codex/Claude conversation\n\
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
-             Shortcuts: Alt+P palette | Alt+T shell | Alt+F find | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
+             Shortcuts: Alt+P palette | Alt+I import | Alt+T shell | Alt+F find | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
             env!("CARGO_PKG_VERSION"),
             QcinConfig::config_path().display()
         );
@@ -2167,8 +2593,10 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    // Parse optional CLI flags: --dir <path>, -H/--harness <name>, -p/--prompt <text>, or positional dir/prompt
+    // Parse optional CLI flags: --dir <path>, --import <path|id>, -H/--harness <name>, -p/--prompt <text>, or positional dir/prompt
     let mut cli_dir: Option<PathBuf> = None;
+    let mut cli_import: Option<String> = None;
+    let mut cli_open_import_modal = false;
     let mut cli_harness: Option<String> = None;
     let mut cli_prompt_parts: Vec<String> = Vec::new();
     let mut i = 0;
@@ -2179,6 +2607,15 @@ fn main() -> io::Result<()> {
                     cli_dir = Some(config::expand_tilde(val));
                     i += 2;
                     continue;
+                }
+            }
+            "--import" | "-I" => {
+                if let Some(val) = args.get(i + 1).filter(|v| !v.starts_with('-')) {
+                    cli_import = Some(val.clone());
+                    i += 2;
+                    continue;
+                } else {
+                    cli_open_import_modal = true;
                 }
             }
             "--harness" | "-H" => {
@@ -2214,8 +2651,12 @@ fn main() -> io::Result<()> {
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
-    let mut app = App::new(cli_harness);
-    if let Some(ref dir) = cli_dir {
+    let mut app = App::new(cli_harness.clone());
+    if let Some(ref target) = cli_import {
+        app.import_from_raw_target(target, cli_harness.as_deref(), cli_dir.as_deref());
+    } else if cli_open_import_modal {
+        app.open_import_modal();
+    } else if let Some(ref dir) = cli_dir {
         app.attach_external_dir(dir);
     } else if !cli_prompt_parts.is_empty() {
         app.draft.insert_str(&cli_prompt_parts.join(" "));
@@ -2351,6 +2792,7 @@ fn main() -> io::Result<()> {
                         close_hovered: s.close_hovered,
                     }),
                     scrollback_lines: &app.scrollback_cache,
+                    import_candidates: &app.import_candidates,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,
@@ -2510,6 +2952,7 @@ mod tests {
                 last_active_at: 1,
                 pinned: false,
                 custom_path: None,
+                external_session_id: None,
             },
             path: PathBuf::from(format!("/tmp/{slug}")),
             runtime: None,
@@ -2579,6 +3022,35 @@ mod tests {
         assert_eq!(RenderScheduler::poll_timeout(false, true, false), Duration::from_millis(50));
         assert_eq!(RenderScheduler::poll_timeout(false, false, true), Duration::from_millis(100));
         assert_eq!(RenderScheduler::poll_timeout(false, false, false), Duration::from_millis(120));
+    }
+
+    #[test]
+    fn upsert_imported_session_dedups_and_protects_external_dir() {
+        let mut app = App::new(None);
+        app.sessions.clear();
+        let tmp_dir = std::env::temp_dir();
+        let conv = ImportableConversation {
+            harness: "claude".to_string(),
+            session_ref: "11111111-2222-3333-4444-555555555555".to_string(),
+            short_id: "11111111".to_string(),
+            cwd: tmp_dir.clone(),
+            title: "重构并发调度".to_string(),
+            updated_at: 1_700_000_000,
+        };
+        let (idx1, existed1) = app.upsert_imported_session(conv.clone());
+        assert!(!existed1);
+        assert_eq!(app.sessions.len(), 1);
+        assert!(app.sessions[idx1].meta.custom_path.is_some());
+        assert_eq!(
+            app.sessions[idx1].meta.external_session_id.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+
+        // Re-importing the same harness + external_session_id must deduplicate
+        let (idx2, existed2) = app.upsert_imported_session(conv);
+        assert!(existed2);
+        assert_eq!(idx1, idx2);
+        assert_eq!(app.sessions.len(), 1);
     }
 }
 

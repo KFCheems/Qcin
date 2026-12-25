@@ -3,7 +3,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,10 @@ pub struct SessionMeta {
     /// External directories are never deleted on session removal.
     #[serde(default)]
     pub custom_path: Option<String>,
+    /// Optional explicit harness session ID or `.jsonl` file path for imported conversations
+    /// (e.g. Pi `--session <path|id>`, Codex `resume <id>`, Claude `--resume <id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_session_id: Option<String>,
 }
 
 impl SessionMeta {
@@ -387,6 +391,7 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
                     last_active_at: mtime,
                     pinned: false,
                     custom_path: None,
+                    external_session_id: None,
                 });
 
             items.push(SessionItem {
@@ -408,7 +413,13 @@ pub fn load_sessions(workspace_dir: &Path, default_harness: &str) -> Vec<Session
         if !ext_path.is_dir() {
             continue;
         }
-        if items.iter().any(|it| it.meta.name == meta.name || it.path == ext_path) {
+        let duplicate = items.iter().any(|it| {
+            it.meta.name == meta.name
+                || (meta.external_session_id.is_none()
+                    && it.meta.external_session_id.is_none()
+                    && it.path == ext_path)
+        });
+        if duplicate {
             continue;
         }
         items.push(SessionItem {
@@ -440,6 +451,28 @@ pub fn save_sessions(items: &[SessionItem]) {
     }
 }
 
+pub fn build_resume_args(
+    harness: &HarnessConfig,
+    external_session_id: Option<&str>,
+) -> Vec<String> {
+    if let Some(sid) = external_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let src = harness.config_source.as_deref().unwrap_or("");
+        let cmd_lower = harness.cmd.to_ascii_lowercase();
+        if src == "codex" || cmd_lower.contains("codex") {
+            return vec!["resume".to_string(), sid.to_string()];
+        }
+        if src == "claude" || cmd_lower.contains("claude") {
+            return vec!["--resume".to_string(), sid.to_string()];
+        }
+        if cmd_lower.contains("opencode") {
+            return vec!["-s".to_string(), sid.to_string()];
+        }
+        // Default / Pi (`pi`, `pi-pure`, etc.)
+        return vec!["--session".to_string(), sid.to_string()];
+    }
+    harness.resume_args.clone()
+}
+
 pub fn spawn_harness_pty(
     dir: &Path,
     harness: &HarnessConfig,
@@ -447,11 +480,12 @@ pub fn spawn_harness_pty(
     rows: u16,
     initial_prompt: Option<&str>,
     is_resume: bool,
+    external_session_id: Option<&str>,
 ) -> Result<SessionRuntime, String> {
     let mut args: Vec<String> = Vec::new();
     args.extend(harness.extra_args.iter().cloned());
     if is_resume {
-        args.extend(harness.resume_args.iter().cloned());
+        args.extend(build_resume_args(harness, external_session_id));
     } else if let Some(prompt) = initial_prompt {
         if harness.prompt_mode == PromptMode::Arg && !prompt.trim().is_empty() {
             args.push(prompt.to_string());
@@ -699,6 +733,457 @@ fn is_working_indicator(text: &str) -> bool {
     lower.contains("working") || lower.contains("thinking")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportableConversation {
+    pub harness: String,
+    /// Value passed to harness CLI on resume (Pi: `.jsonl` path or UUID; Codex/Claude: session UUID).
+    pub session_ref: String,
+    /// Short display ID (e.g. first 8 chars of UUID).
+    pub short_id: String,
+    pub cwd: PathBuf,
+    pub title: String,
+    pub updated_at: u64,
+}
+
+fn file_mtime_secs(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(now_secs)
+}
+
+fn clean_preview_title(raw: &str, max_chars: usize) -> String {
+    let single: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = single.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn extract_json_text(val: &serde_json::Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                let t = text.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+            if let Some(text) = item.as_str() {
+                let t = text.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn short_id_from(id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.len() <= 8 {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(8).collect()
+    }
+}
+
+pub fn parse_pi_jsonl(path: &Path) -> Option<ImportableConversation> {
+    let file = fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    let mut session_id = String::new();
+    let mut cwd: Option<PathBuf> = None;
+    let mut title = String::new();
+
+    for (idx, line) in reader.lines().take(50).enumerate() {
+        let Ok(line) = line else {
+            break;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if idx == 0 && kind == "session" {
+            if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                session_id = id.to_string();
+            }
+            if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                if !c.trim().is_empty() {
+                    cwd = Some(PathBuf::from(c));
+                }
+            }
+        } else if kind == "session_info" {
+            if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
+                let cleaned = clean_preview_title(name, 48);
+                if !cleaned.is_empty() {
+                    title = cleaned;
+                }
+            }
+        } else if kind == "message" && title.is_empty() {
+            let role = v
+                .get("message")
+                .and_then(|m| m.get("role"))
+                .and_then(|r| r.as_str())
+                .unwrap_or("");
+            if role == "user" {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                    if let Some(txt) = extract_json_text(content) {
+                        title = clean_preview_title(&txt, 48);
+                    }
+                }
+            }
+        }
+    }
+
+    if session_id.is_empty() {
+        session_id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pi-session")
+            .to_string();
+    }
+    let cwd = cwd.unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")));
+    if title.is_empty() {
+        let dir_name = cwd
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("pi");
+        title = format!("Pi · {dir_name} ({})", short_id_from(&session_id));
+    }
+
+    Some(ImportableConversation {
+        harness: "pi".to_string(),
+        session_ref: path.to_string_lossy().to_string(),
+        short_id: short_id_from(&session_id),
+        cwd,
+        title,
+        updated_at: file_mtime_secs(path),
+    })
+}
+
+pub fn parse_claude_jsonl(path: &Path) -> Option<ImportableConversation> {
+    let file = fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    let mut session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let mut cwd: Option<PathBuf> = None;
+    let mut title = String::new();
+
+    for line in reader.lines().take(40) {
+        let Ok(line) = line else {
+            break;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(sid) = v.get("sessionId").and_then(|x| x.as_str()) {
+            if !sid.trim().is_empty() {
+                session_id = sid.to_string();
+            }
+        }
+        if cwd.is_none() {
+            if let Some(c) = v
+                .get("cwd")
+                .and_then(|x| x.as_str())
+                .or_else(|| {
+                    v.get("attachment")
+                        .and_then(|a| a.get("snapshot"))
+                        .and_then(|s| s.get("workingDirectory"))
+                        .and_then(|w| w.as_str())
+                })
+            {
+                if !c.trim().is_empty() {
+                    cwd = Some(PathBuf::from(c));
+                }
+            }
+        }
+        if title.is_empty() {
+            let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if kind == "queue-operation" {
+                if let Some(c) = v.get("content").and_then(|x| x.as_str()) {
+                    title = clean_preview_title(c, 48);
+                }
+            } else if kind == "user" {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                    if let Some(txt) = extract_json_text(content) {
+                        title = clean_preview_title(&txt, 48);
+                    }
+                }
+            }
+        }
+    }
+
+    if session_id.is_empty() {
+        return None;
+    }
+    let cwd = cwd.unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")));
+    if title.is_empty() {
+        let dir_name = cwd
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("claude");
+        title = format!("Claude · {dir_name} ({})", short_id_from(&session_id));
+    }
+
+    Some(ImportableConversation {
+        harness: "claude".to_string(),
+        session_ref: session_id.clone(),
+        short_id: short_id_from(&session_id),
+        cwd,
+        title,
+        updated_at: file_mtime_secs(path),
+    })
+}
+
+pub fn extract_codex_uuid_from_filename(name: &str) -> Option<String> {
+    let base = name
+        .strip_suffix(".jsonl.zst")
+        .or_else(|| name.strip_suffix(".jsonl"))
+        .unwrap_or(name);
+    let primary = base.split('_').next().unwrap_or(base);
+    // Pattern: rollout-YYYY-MM-DDTHH-MM-SS-<36-char-uuid>
+    if primary.len() >= 36 {
+        let tail = &primary[primary.len() - 36..];
+        let hyphen_ok = tail.as_bytes().get(8) == Some(&b'-')
+            && tail.as_bytes().get(13) == Some(&b'-')
+            && tail.as_bytes().get(18) == Some(&b'-')
+            && tail.as_bytes().get(23) == Some(&b'-');
+        if hyphen_ok {
+            return Some(tail.to_string());
+        }
+    }
+    None
+}
+
+pub fn parse_codex_session(path: &Path) -> Option<ImportableConversation> {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let mut session_id = extract_codex_uuid_from_filename(fname).unwrap_or_default();
+    let mut cwd: Option<PathBuf> = None;
+    let mut title = String::new();
+
+    if fname.ends_with(".jsonl") {
+        if let Ok(file) = fs::File::open(path) {
+            let reader = BufReader::new(file);
+            for line in reader.lines().take(35) {
+                let Ok(line) = line else {
+                    break;
+                };
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if kind == "session_meta" {
+                    if let Some(p) = v.get("payload") {
+                        if let Some(sid) = p
+                            .get("session_id")
+                            .or_else(|| p.get("id"))
+                            .and_then(|x| x.as_str())
+                        {
+                            session_id = sid.to_string();
+                        }
+                        if let Some(c) = p.get("cwd").and_then(|x| x.as_str()) {
+                            if !c.trim().is_empty() {
+                                cwd = Some(PathBuf::from(c));
+                            }
+                        }
+                    }
+                } else if kind == "response_item" && title.is_empty() {
+                    if let Some(p) = v.get("payload") {
+                        if p.get("role").and_then(|r| r.as_str()) == Some("user") {
+                            if let Some(content) = p.get("content") {
+                                if let Some(txt) = extract_json_text(content) {
+                                    title = clean_preview_title(&txt, 48);
+                                }
+                            }
+                        }
+                    }
+                } else if kind == "event_msg" && title.is_empty() {
+                    if let Some(p) = v.get("payload") {
+                        if p.get("type").and_then(|t| t.as_str()) == Some("user_message") {
+                            if let Some(msg) = p.get("message").and_then(|m| m.as_str()) {
+                                title = clean_preview_title(msg, 48);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if session_id.is_empty() {
+        return None;
+    }
+    let cwd = cwd.unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")));
+    if title.is_empty() {
+        title = format!("Codex 会话 ({})", short_id_from(&session_id));
+    }
+
+    Some(ImportableConversation {
+        harness: "codex".to_string(),
+        session_ref: session_id.clone(),
+        short_id: short_id_from(&session_id),
+        cwd,
+        title,
+        updated_at: file_mtime_secs(path),
+    })
+}
+
+/// Inspect a user-provided `.jsonl` file path and auto-detect Pi / Claude / Codex metadata.
+pub fn inspect_conversation_file(path: &Path) -> Option<ImportableConversation> {
+    let raw = path.to_string_lossy();
+    if raw.contains("/.claude/") || raw.contains("\\.claude\\") {
+        return parse_claude_jsonl(path);
+    }
+    if raw.contains("/.codex/") || raw.contains("\\.codex\\") {
+        return parse_codex_session(path);
+    }
+    if raw.contains("/.pi/") || raw.contains("\\.pi\\") {
+        return parse_pi_jsonl(path);
+    }
+    // Peek first line to detect schema
+    if let Ok(file) = fs::File::open(path) {
+        let mut reader = BufReader::new(file);
+        let mut first = String::new();
+        if reader.read_line(&mut first).is_ok() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&first) {
+                let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if kind == "session" {
+                    return parse_pi_jsonl(path);
+                }
+                if kind == "session_meta" {
+                    return parse_codex_session(path);
+                }
+                if v.get("sessionId").is_some() || kind == "queue-operation" {
+                    return parse_claude_jsonl(path);
+                }
+            }
+        }
+    }
+    parse_pi_jsonl(path)
+}
+
+fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64)>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_files_recursive(&p, depth - 1, out);
+        } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") {
+                out.push((p.clone(), file_mtime_secs(&p)));
+            }
+        }
+    }
+}
+
+/// Discover recent local conversations across Pi, Claude Code, and Codex, newest first.
+pub fn discover_importable_conversations() -> Vec<ImportableConversation> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut results: Vec<ImportableConversation> = Vec::new();
+
+    // 1. Pi sessions (~/.pi/agent/sessions/<encoded-cwd>/*.jsonl)
+    let pi_agent_dir = std::env::var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".pi").join("agent"));
+    let pi_root = pi_agent_dir.join("sessions");
+    if pi_root.is_dir() {
+        let mut files = Vec::new();
+        collect_files_recursive(&pi_root, 3, &mut files);
+        files.sort_by(|a, b| b.1.cmp(&a.1));
+        for (p, _) in files.into_iter().take(100) {
+            if let Some(conv) = parse_pi_jsonl(&p) {
+                results.push(conv);
+            }
+        }
+    }
+
+    // 2. Claude Code sessions (~/.claude/projects/<encoded-cwd>/*.jsonl)
+    let claude_root = home.join(".claude").join("projects");
+    if claude_root.is_dir() {
+        let mut files = Vec::new();
+        collect_files_recursive(&claude_root, 3, &mut files);
+        files.sort_by(|a, b| b.1.cmp(&a.1));
+        for (p, _) in files.into_iter().take(100) {
+            if let Some(conv) = parse_claude_jsonl(&p) {
+                results.push(conv);
+            }
+        }
+    }
+
+    // 3. Codex sessions (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst])
+    let codex_root = home.join(".codex").join("sessions");
+    if codex_root.is_dir() {
+        let mut files = Vec::new();
+        collect_files_recursive(&codex_root, 5, &mut files);
+        files.sort_by(|a, b| b.1.cmp(&a.1));
+        for (p, _) in files.into_iter().take(100) {
+            if let Some(conv) = parse_codex_session(&p) {
+                results.push(conv);
+            }
+        }
+    }
+
+    results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    results.truncate(250);
+    results
+}
+
+pub fn filter_importable_conversations<'a>(
+    items: &'a [ImportableConversation],
+    query: &str,
+    harness_filter: Option<&str>,
+) -> Vec<&'a ImportableConversation> {
+    let q = query.trim().to_ascii_lowercase();
+    items
+        .iter()
+        .filter(|c| {
+            if let Some(hf) = harness_filter {
+                if !hf.is_empty() && c.harness != hf {
+                    return false;
+                }
+            }
+            if q.is_empty() {
+                return true;
+            }
+            c.title.to_ascii_lowercase().contains(&q)
+                || c.harness.to_ascii_lowercase().contains(&q)
+                || c.session_ref.to_ascii_lowercase().contains(&q)
+                || c.short_id.to_ascii_lowercase().contains(&q)
+                || c.cwd.to_string_lossy().to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 pub fn format_relative_time(ts_secs: u64) -> String {
     let diff = now_secs().saturating_sub(ts_secs);
     if diff < 60 {
@@ -773,5 +1258,94 @@ mod tests {
         let cn = search_scrollback_lines(&lines, "渲染引擎");
         assert_eq!(cn.len(), 1);
         assert_eq!(cn[0].line_no, 2);
+    }
+
+    #[test]
+    fn build_resume_args_targets_exact_imported_session_per_harness() {
+        let pi = HarnessConfig {
+            cmd: "pi-pure".to_string(),
+            extra_args: vec![],
+            resume_args: vec!["-c".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("pi".to_string()),
+        };
+        assert_eq!(
+            build_resume_args(&pi, Some("/tmp/s1.jsonl")),
+            vec!["--session", "/tmp/s1.jsonl"]
+        );
+        assert_eq!(build_resume_args(&pi, None), vec!["-c"]);
+
+        let codex = HarnessConfig {
+            cmd: "codex".to_string(),
+            extra_args: vec![],
+            resume_args: vec!["resume".to_string(), "--last".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("codex".to_string()),
+        };
+        assert_eq!(
+            build_resume_args(&codex, Some("01a24c69-81ea-7523-b542-0057182a96ce")),
+            vec!["resume", "01a24c69-81ea-7523-b542-0057182a96ce"]
+        );
+
+        let claude = HarnessConfig {
+            cmd: "claude".to_string(),
+            extra_args: vec![],
+            resume_args: vec!["-c".to_string()],
+            prompt_mode: PromptMode::Arg,
+            config_source: Some("claude".to_string()),
+        };
+        assert_eq!(
+            build_resume_args(&claude, Some("dd4a8f3a-67ad-410c-b43c-815f57ed0de2")),
+            vec!["--resume", "dd4a8f3a-67ad-410c-b43c-815f57ed0de2"]
+        );
+    }
+
+    #[test]
+    fn parse_imported_pi_claude_jsonl_and_codex_filename() {
+        let tmp = std::env::temp_dir().join(format!("qcin-import-test-{}", now_millis()));
+        let _ = fs::create_dir_all(&tmp);
+
+        let pi_path = tmp.join("pi-sample.jsonl");
+        fs::write(
+            &pi_path,
+            concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"01a260d3-6b77-711d-a887-346c635a8d25\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"重构双栏终端\"}]}}\n"
+            ),
+        )
+        .unwrap();
+        let pi_conv = inspect_conversation_file(&pi_path).expect("pi parsed");
+        assert_eq!(pi_conv.harness, "pi");
+        assert_eq!(pi_conv.short_id, "01a260d3");
+        assert_eq!(pi_conv.title, "重构双栏终端");
+        assert_eq!(pi_conv.cwd, PathBuf::from("/tmp"));
+
+        let claude_path = tmp.join("dd4a8f3a-67ad-410c-b43c-815f57ed0de2.jsonl");
+        fs::write(
+            &claude_path,
+            concat!(
+                "{\"type\":\"queue-operation\",\"sessionId\":\"dd4a8f3a-67ad-410c-b43c-815f57ed0de2\",\"content\":\"排查网关超时\"}\n",
+                "{\"attachment\":{\"snapshot\":{\"workingDirectory\":\"/tmp\"}}}\n"
+            ),
+        )
+        .unwrap();
+        let claude_conv = inspect_conversation_file(&claude_path).expect("claude parsed");
+        assert_eq!(claude_conv.harness, "claude");
+        assert_eq!(claude_conv.session_ref, "dd4a8f3a-67ad-410c-b43c-815f57ed0de2");
+        assert_eq!(claude_conv.title, "排查网关超时");
+
+        let codex_uuid = extract_codex_uuid_from_filename(
+            "rollout-2026-12-07T01-31-52-01a24c69-81ea-7523-b542-0057182a96ce.jsonl.zst",
+        );
+        assert_eq!(
+            codex_uuid.as_deref(),
+            Some("01a24c69-81ea-7523-b542-0057182a96ce")
+        );
+
+        let all = vec![pi_conv, claude_conv];
+        assert_eq!(filter_importable_conversations(&all, "", Some("pi")).len(), 1);
+        assert_eq!(filter_importable_conversations(&all, "网关", None).len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -1,8 +1,8 @@
 use crate::config::{format_short_path, NamingMode, QcinConfig};
 use crate::input::DraftInput;
 use crate::session::{
-    format_relative_time, search_scrollback_lines, ScrollbackLine, SessionItem, SessionRuntime,
-    SessionStatus,
+    filter_importable_conversations, format_relative_time, search_scrollback_lines,
+    ImportableConversation, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -41,6 +41,7 @@ pub enum ActiveView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     NewDraft,
+    ImportConversation,
     ToggleSubshell,
     CycleHarness,
     CopyPath,
@@ -89,6 +90,70 @@ pub enum ModalState {
         scroll: usize,
         hover_copy: bool,
     },
+    ImportConversation {
+        query: String,
+        /// 0 = 全部, 1 = pi, 2 = codex, 3 = claude
+        harness_filter: usize,
+        selected: usize,
+        scroll: usize,
+        /// Some(0..=3) = filter pill hover, Some(10) = import btn, Some(11) = cancel btn
+        hover_target: Option<u8>,
+    },
+}
+
+pub const IMPORT_FILTER_LABELS: [&str; 4] = ["全部", "pi", "codex", "claude"];
+
+pub fn import_filter_harness(idx: usize) -> Option<&'static str> {
+    match idx {
+        1 => Some("pi"),
+        2 => Some("codex"),
+        3 => Some("claude"),
+        _ => None,
+    }
+}
+
+pub fn import_modal_rects(frame: Rect) -> (Rect, Rect, [Rect; 4], Rect, Rect, Rect) {
+    let w: u16 = 86.min(frame.width.saturating_sub(4)).max(46.min(frame.width));
+    let h: u16 = 22.min(frame.height.saturating_sub(2)).max(11.min(frame.height));
+    let x = frame.x + frame.width.saturating_sub(w) / 2;
+    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let modal = Rect::new(x, y, w, h);
+    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
+
+    let tab_y = modal.y + 2;
+    let mut tabs = [Rect::default(); 4];
+    let mut tx = modal.x + 2;
+    let tab_widths: [u16; 4] = [8, 6, 9, 10];
+    for i in 0..4 {
+        let tw = tab_widths[i];
+        if tx + tw <= modal.x + modal.width.saturating_sub(1) {
+            tabs[i] = Rect::new(tx, tab_y, tw, 1);
+            tx += tw + 1;
+        }
+    }
+
+    let list_rect = Rect::new(
+        modal.x + 1,
+        modal.y + 4,
+        modal.width.saturating_sub(2),
+        modal.height.saturating_sub(6),
+    );
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let cancel_w = 12u16.min(modal.width.saturating_sub(4));
+    let import_w = 16u16.min(modal.width.saturating_sub(cancel_w + 5));
+    let cancel_btn = Rect::new(
+        modal.x + modal.width.saturating_sub(cancel_w + 1),
+        btn_y,
+        cancel_w,
+        1,
+    );
+    let import_btn = Rect::new(
+        cancel_btn.x.saturating_sub(import_w + 1),
+        btn_y,
+        import_w,
+        1,
+    );
+    (modal, input_rect, tabs, list_rect, import_btn, cancel_btn)
 }
 
 pub fn scrollback_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect) {
@@ -171,6 +236,12 @@ pub fn filter_palette_entries(
             hint: "Alt+N".to_string(),
             category: "操作",
             action: PaletteAction::NewDraft,
+        },
+        PaletteEntry {
+            label: "导入已有对话 (Import Conversation)".to_string(),
+            hint: "Alt+I".to_string(),
+            category: "操作",
+            action: PaletteAction::ImportConversation,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -471,6 +542,7 @@ pub struct RenderState<'a> {
     pub header_shell_hovered: bool,
     pub subshell: Option<SubshellRender<'a>>,
     pub scrollback_lines: &'a [ScrollbackLine],
+    pub import_candidates: &'a [ImportableConversation],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -482,6 +554,7 @@ pub struct LayoutAreas {
     pub sidebar_border_x: u16,
     pub sidebar_new_btn: Rect,
     pub sidebar_list_area: Rect,
+    pub sidebar_import_btn: Rect,
     pub sidebar_settings_btn: Rect,
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
@@ -517,31 +590,49 @@ pub fn compute_layout(
         0
     };
 
-    let (sidebar_new_btn, sidebar_list_area, sidebar_settings_btn, sidebar_help_btn) =
-        if sidebar.width > 2 && sidebar.height > 6 {
-            let inner = Rect::new(
-                sidebar.x + 1,
-                sidebar.y + 1,
-                sidebar.width - 2,
-                sidebar.height - 2,
-            );
-            let new_btn = Rect::new(inner.x, inner.y, inner.width, 1);
-            let search_h: u16 = if search_active { 1 } else { 0 };
-            let footer_h: u16 = 2;
-            let list_y = inner.y + 1 + search_h;
-            let list_h = inner.height.saturating_sub(1 + search_h + footer_h);
-            let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
-            let settings_btn = Rect::new(inner.x, inner.y + inner.height - 1, 10.min(inner.width), 1);
-            let help_btn = Rect::new(
-                inner.x + 11.min(inner.width),
-                inner.y + inner.height - 1,
-                9.min(inner.width.saturating_sub(11)),
-                1,
-            );
-            (new_btn, list_area, settings_btn, help_btn)
-        } else {
-            (Rect::default(), Rect::default(), Rect::default(), Rect::default())
-        };
+    let (
+        sidebar_new_btn,
+        sidebar_list_area,
+        sidebar_import_btn,
+        sidebar_settings_btn,
+        sidebar_help_btn,
+    ) = if sidebar.width > 2 && sidebar.height > 6 {
+        let inner = Rect::new(
+            sidebar.x + 1,
+            sidebar.y + 1,
+            sidebar.width - 2,
+            sidebar.height - 2,
+        );
+        let new_btn = Rect::new(inner.x, inner.y, inner.width, 1);
+        let search_h: u16 = if search_active { 1 } else { 0 };
+        let footer_h: u16 = 2;
+        let list_y = inner.y + 1 + search_h;
+        let list_h = inner.height.saturating_sub(1 + search_h + footer_h);
+        let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
+        let fy = inner.y + inner.height - 1;
+        let import_btn = Rect::new(inner.x, fy, 9.min(inner.width), 1);
+        let settings_btn = Rect::new(
+            inner.x + 9.min(inner.width),
+            fy,
+            9.min(inner.width.saturating_sub(9)),
+            1,
+        );
+        let help_btn = Rect::new(
+            inner.x + 18.min(inner.width),
+            fy,
+            8.min(inner.width.saturating_sub(18)),
+            1,
+        );
+        (new_btn, list_area, import_btn, settings_btn, help_btn)
+    } else {
+        (
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+        )
+    };
 
     let header_toggle_btn = if main_pane.width >= 4 && main_pane.height >= 1 {
         Rect::new(main_pane.x, main_pane.y, 3, 1)
@@ -602,6 +693,7 @@ pub fn compute_layout(
         sidebar_border_x,
         sidebar_new_btn,
         sidebar_list_area,
+        sidebar_import_btn,
         sidebar_settings_btn,
         sidebar_help_btn,
         main_pane,
@@ -695,6 +787,23 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *selected,
                 *scroll,
                 *hover_copy,
+            );
+        }
+        ModalState::ImportConversation {
+            query,
+            harness_filter,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_import_modal(
+                frame,
+                state.import_candidates,
+                query,
+                *harness_filter,
+                *selected,
+                *scroll,
+                *hover_target,
             );
         }
     }
@@ -920,13 +1029,19 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         ]),
         Line::from(vec![
             Span::styled(
-                " [⚙ 设置] ",
+                " [↓ 导入]",
+                Style::default()
+                    .fg(STATUS_WORKING)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                " [⚙ 设置]",
                 Style::default()
                     .fg(ACCENT_VIOLET)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                " [? 帮助] ",
+                " [? 帮助]",
                 Style::default()
                     .fg(ACCENT_CYAN)
                     .add_modifier(Modifier::BOLD),
@@ -1626,6 +1741,7 @@ fn draw_help_modal(frame: &mut Frame) {
 
     let rows: &[(&str, &str)] = &[
         ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
+        ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
         ("Alt+F", "搜索当前会话终端回滚输出并一键跳转/复制"),
         ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 多行换行（Alt+↑/↓ 翻历史）"),
@@ -1931,6 +2047,215 @@ fn draw_scrollback_search(
     }
 }
 
+fn draw_import_modal(
+    frame: &mut Frame,
+    candidates: &[ImportableConversation],
+    query: &str,
+    harness_filter: usize,
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, input_rect, tabs, list_rect, import_btn, cancel_btn) =
+        import_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let hf = import_filter_harness(harness_filter);
+    let matches = filter_importable_conversations(candidates, query, hf);
+    let selected = selected.min(matches.len().saturating_sub(1));
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(STATUS_WORKING))
+        .style(Style::default().bg(Color::Rgb(16, 20, 32)))
+        .title(Span::styled(
+            format!(
+                " ↓ 导入指定对话 ({} 条可导入 · Tab 切来源 · Enter 导入 · Esc 关闭) ",
+                matches.len()
+            ),
+            Style::default()
+                .fg(STATUS_WORKING)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    // Search / direct path or session ID input
+    let input_line = Line::from(vec![
+        Span::styled(
+            " ❯ ",
+            Style::default()
+                .fg(ACCENT_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        if query.is_empty() {
+            Span::styled(
+                "搜索标题/目录/ID，或直接粘贴 .jsonl 路径 / 会话 UUID 回车导入...",
+                Style::default().fg(TEXT_MUTED),
+            )
+        } else {
+            Span::styled(
+                query,
+                Style::default().fg(TEXT_MAIN).add_modifier(Modifier::BOLD),
+            )
+        },
+    ]);
+    frame.render_widget(
+        Paragraph::new(input_line).style(Style::default().bg(Color::Rgb(22, 27, 44))),
+        input_rect,
+    );
+    if input_rect.width > 4 {
+        let q_w = unicode_width::UnicodeWidthStr::width(query) as u16;
+        let cx = (input_rect.x + 3 + q_w).min(input_rect.x + input_rect.width.saturating_sub(1));
+        frame.set_cursor_position((cx, input_rect.y));
+    }
+
+    // Harness filter pills
+    for (i, label) in IMPORT_FILTER_LABELS.iter().enumerate() {
+        if tabs[i].width == 0 {
+            continue;
+        }
+        let active = i == harness_filter;
+        let hovered = hover_target == Some(i as u8);
+        let (fg, bg) = if active {
+            (Color::Rgb(12, 14, 22), STATUS_WORKING)
+        } else if hovered {
+            (TEXT_MAIN, BG_SELECTED)
+        } else {
+            (TEXT_MUTED, Color::Rgb(24, 29, 44))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" [{label}] "),
+                Style::default()
+                    .fg(fg)
+                    .bg(bg)
+                    .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() }),
+            ))),
+            tabs[i],
+        );
+    }
+
+    // Divider
+    if modal.height > 5 {
+        let div = Rect::new(modal.x + 1, modal.y + 3, modal.width.saturating_sub(2), 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "─".repeat(div.width as usize),
+                Style::default().fg(BORDER_DIM),
+            )),
+            div,
+        );
+    }
+
+    // Candidate list
+    let list_h = list_rect.height as usize;
+    let inner_w = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for (rel_idx, conv) in matches.iter().skip(scroll).take(list_h).enumerate() {
+        let abs_idx = scroll + rel_idx;
+        let is_sel = abs_idx == selected;
+        let row_bg = if is_sel { BG_SELECTED } else { Color::Rgb(16, 20, 32) };
+        let prefix = if is_sel { " ▶ " } else { "   " };
+        let tag = short_harness_tag(&conv.harness);
+        let rel_t = format_relative_time(conv.updated_at);
+        let short_dir = format_short_path(&conv.cwd);
+        let right_meta = format!(" {} · {}", short_dir, rel_t);
+        let right_max = (inner_w / 3).max(14);
+        let (right_txt, right_w) = truncate_display_width(&right_meta, right_max);
+        let title_max = inner_w.saturating_sub(9 + right_w);
+        let (title_txt, title_w) = truncate_display_width(&conv.title, title_max);
+        let pad = inner_w.saturating_sub(9 + title_w + right_w);
+
+        lines.push(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(STATUS_WORKING).bg(row_bg)),
+            Span::styled(
+                format!("[{tag}] "),
+                Style::default()
+                    .fg(ACCENT_VIOLET)
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                title_txt,
+                Style::default()
+                    .fg(if is_sel {
+                        TEXT_MAIN
+                    } else {
+                        Color::Rgb(208, 215, 232)
+                    })
+                    .bg(row_bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)),
+            Span::styled(right_txt, Style::default().fg(TEXT_MUTED).bg(row_bg)),
+        ]));
+    }
+
+    if matches.is_empty() {
+        let msg = if query.trim().is_empty() {
+            "   (未扫描到本机 Pi/Codex/Claude 对话；可直接粘贴 .jsonl 路径或会话 ID 回车导入)"
+        } else {
+            "   (无匹配扫描项 — 按 Enter 将直接把输入内容作为路径/会话 ID 导入)"
+        };
+        lines.push(Line::from(Span::styled(msg, Style::default().fg(TEXT_MUTED))));
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    // Bottom hint + Import / Cancel buttons
+    if modal.height > 6 {
+        let foot_w = modal
+            .width
+            .saturating_sub(import_btn.width + cancel_btn.width + 4);
+        let foot = Rect::new(modal.x + 1, modal.y + modal.height - 2, foot_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "  ↑/↓/滚轮 选择 · 点击直接导入 · 删除外部导入仅移出侧栏不删原文件",
+                Style::default().fg(TEXT_MUTED),
+            )),
+            foot,
+        );
+
+        let can_import = !matches.is_empty() || !query.trim().is_empty();
+        let imp_hover = hover_target == Some(10);
+        let (imp_fg, imp_bg) = if !can_import {
+            (TEXT_MUTED, Color::Rgb(42, 46, 62))
+        } else if imp_hover {
+            (Color::Rgb(12, 14, 22), ACCENT_CYAN)
+        } else {
+            (Color::Rgb(12, 14, 22), STATUS_WORKING)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↵ 导入选中 ] ",
+                Style::default()
+                    .fg(imp_fg)
+                    .bg(imp_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            import_btn,
+        );
+
+        let can_hover = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ✕ 取消 ] ",
+                Style::default()
+                    .fg(if can_hover { TEXT_MAIN } else { TEXT_MUTED })
+                    .bg(if can_hover {
+                        Color::Rgb(60, 68, 92)
+                    } else {
+                        Color::Rgb(28, 33, 50)
+                    }),
+            ))),
+            cancel_btn,
+        );
+    }
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     let total_w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
@@ -2026,6 +2351,7 @@ mod tests {
                 last_active_at: 100,
                 pinned: false,
                 custom_path: None,
+                external_session_id: None,
             },
             path: PathBuf::from(format!("/tmp/{name}")),
             runtime: None,
