@@ -251,10 +251,11 @@ pub fn load_file_diff(repo_root: &Path, file: &GitChangedFile) -> Vec<String> {
 
     let mut lines: Vec<String> = raw
         .lines()
-        .take(MAX_DIFF_LINES)
-        .map(|s| s.to_string())
+        .take(MAX_DIFF_LINES + 1)
+        .map(std::string::ToString::to_string)
         .collect();
-    if raw.lines().count() > MAX_DIFF_LINES {
+    if lines.len() > MAX_DIFF_LINES {
+        lines.truncate(MAX_DIFF_LINES);
         lines.push(format!(
             "… (已截断，仅展示前 {MAX_DIFF_LINES} 行，按 Alt+T 可在终端查看完整 diff)"
         ));
@@ -284,10 +285,15 @@ fn preview_untracked_file(full_path: &Path, rel_path: &str) -> Vec<String> {
         format!("diff --git a/{rel_path} b/{rel_path}"),
         format!("+++ b/{rel_path} (未跟踪新文件预览)"),
     ];
-    for l in text.lines().take(MAX_UNTRACKED_LINES) {
+    let mut truncated_lines = false;
+    for (idx, l) in text.lines().enumerate() {
+        if idx >= MAX_UNTRACKED_LINES {
+            truncated_lines = true;
+            break;
+        }
         lines.push(format!("+{l}"));
     }
-    if text.lines().count() > MAX_UNTRACKED_LINES || n == MAX_UNTRACKED_BYTES {
+    if truncated_lines || n == MAX_UNTRACKED_BYTES {
         lines.push(format!(
             "… (预览已上限截断: 最多 {MAX_UNTRACKED_LINES} 行 / 64 KiB)"
         ));
@@ -499,6 +505,28 @@ mod tests {
         let snap4 = inspect_git_changes(&tmp);
         assert_eq!(snap4.files.len(), 2);
         assert!(snap4.files.iter().all(|f| f.staged));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preview_untracked_file_truncates_large_cjk_emoji_without_utf8_panic() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("qcin_gitdiff_cjk_trunc_{nonce}"));
+        let _ = fs::create_dir_all(&tmp);
+        let path = tmp.join("大文件_🚀.txt");
+        let mut content = String::with_capacity(80 * 1024);
+        for i in 0..1200 {
+            content.push_str(&format!("第{i}行：性能压测边界验证🔥🚀测试文本数据流\n"));
+        }
+        fs::write(&path, &content).unwrap();
+
+        let lines = preview_untracked_file(&path, "大文件_🚀.txt");
+        assert!(lines.len() <= MAX_UNTRACKED_LINES + 3);
+        assert!(lines.last().unwrap().contains("预览已上限截断"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

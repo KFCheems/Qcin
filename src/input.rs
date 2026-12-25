@@ -53,7 +53,7 @@ impl DraftHistory {
         if trimmed.is_empty() {
             return;
         }
-        if self.entries.last().map(|s| s.as_str()) != Some(trimmed) {
+        if self.entries.last().map(std::string::String::as_str) != Some(trimmed) {
             self.entries.push(trimmed.to_string());
             if self.entries.len() > MAX_DRAFT_HISTORY {
                 let excess = self.entries.len() - MAX_DRAFT_HISTORY;

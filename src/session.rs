@@ -144,7 +144,7 @@ impl SessionRuntime {
     pub fn dump_screen_text(&self) -> String {
         if let Ok(p) = self.parser.lock() {
             let contents = p.screen().contents();
-            let lines: Vec<&str> = contents.lines().map(|l| l.trim_end()).collect();
+            let lines: Vec<&str> = contents.lines().map(str::trim_end).collect();
             let trimmed = lines.join("\n").trim().to_string();
             return trimmed;
         }
@@ -250,7 +250,7 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
             },
             '\n' => {
                 let trimmed = pending.trim_end();
-                if !trimmed.is_empty() && log.back().map(|s| s.as_str()) != Some(trimmed) {
+                if !trimmed.is_empty() && log.back().map(std::string::String::as_str) != Some(trimmed) {
                     log.push_back(trimmed.to_string());
                     if log.len() > MAX_LOG_LINES {
                         log.pop_front();
@@ -1820,7 +1820,7 @@ pub fn list_dir_candidates(raw: &str) -> (PathBuf, Vec<DirCandidate>) {
         let parent = expanded
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_path_buf())
+            .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         let frag = expanded
             .file_name()
@@ -1933,7 +1933,7 @@ pub fn export_session_markdown(
     let scrollback = item
         .runtime
         .as_ref()
-        .map(|rt| rt.capture_scrollback_lines())
+        .map(SessionRuntime::capture_scrollback_lines)
         .unwrap_or_default();
     let turns = load_session_preview_messages(item, 60);
     let git_branch = read_git_branch(&item.path);
@@ -2052,14 +2052,15 @@ fn strip_tui_quote_prefix(s: &str) -> &str {
 /// from ANSI-stripped terminal scrollback lines, returned newest-first.
 pub fn extract_code_blocks_from_lines(lines: &[ScrollbackLine]) -> Vec<ExtractedCodeBlock> {
     let mut blocks: Vec<ExtractedCodeBlock> = Vec::new();
-    let mut in_fence: Option<(char, String, Vec<String>)> = None;
+    let mut in_fence: Option<(char, usize, String, Vec<String>)> = None;
 
     for line in lines {
         let cleaned = strip_tui_quote_prefix(&line.text);
         let trimmed = cleaned.trim();
-        if let Some((fence_ch, lang, mut buf)) = in_fence.take() {
-            let is_close = (fence_ch == '`' && trimmed.starts_with("```"))
-                || (fence_ch == '~' && trimmed.starts_with("~~~"));
+        if let Some((fence_ch, fence_len, lang, mut buf)) = in_fence.take() {
+            let run_len = trimmed.chars().take_while(|&c| c == fence_ch).count();
+            let rest_after_run = &trimmed[run_len..];
+            let is_close = run_len >= fence_len && rest_after_run.trim().is_empty();
             if is_close {
                 while buf.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
                     buf.pop();
@@ -2082,24 +2083,25 @@ pub fn extract_code_blocks_from_lines(lines: &[ScrollbackLine]) -> Vec<Extracted
                 }
             } else {
                 buf.push(cleaned.trim_end().to_string());
-                in_fence = Some((fence_ch, lang, buf));
+                in_fence = Some((fence_ch, fence_len, lang, buf));
             }
-        } else if let Some(rest) = trimmed.strip_prefix("```") {
-            let lang = rest
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '+')
-                .to_lowercase();
-            in_fence = Some(('`', lang, Vec::new()));
-        } else if let Some(rest) = trimmed.strip_prefix("~~~") {
-            let lang = rest
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '+')
-                .to_lowercase();
-            in_fence = Some(('~', lang, Vec::new()));
+        } else if let Some(ch) = trimmed.chars().next().filter(|&c| c == '`' || c == '~') {
+            let run_len = trimmed.chars().take_while(|&c| c == ch).count();
+            if run_len >= 3 {
+                let rest = &trimmed[run_len..];
+                if ch == '`' && rest.contains('`') {
+                    continue;
+                }
+                let lang = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| {
+                        !c.is_alphanumeric() && c != '_' && c != '-' && c != '+'
+                    })
+                    .to_lowercase();
+                in_fence = Some((ch, run_len, lang, Vec::new()));
+            }
         }
     }
 
@@ -2162,7 +2164,7 @@ mod tests {
             append_stripped_pty_lines(&mut log, &mut pending, format!("row-{i}\n").as_bytes());
         }
         assert_eq!(log.len(), 2000);
-        assert_eq!(log.back().map(|s| s.as_str()), Some("row-2099"));
+        assert_eq!(log.back().map(std::string::String::as_str), Some("row-2099"));
     }
 
     #[test]
@@ -2759,5 +2761,54 @@ mod tests {
         assert_eq!(sh_blocks[0].lang, "sh");
         assert_eq!(sh_blocks[0].body, "cargo clippy");
         assert_eq!(sh_blocks[1].body, "git status");
+    }
+
+    #[test]
+    fn extract_code_blocks_handles_nested_fences_inline_backticks_and_large_scrollback() {
+        let mk = |arr: &[&str]| -> Vec<ScrollbackLine> {
+            arr.iter()
+                .enumerate()
+                .map(|(i, s)| ScrollbackLine {
+                    line_no: i + 1,
+                    scrollback_offset: 0,
+                    text: (*s).to_string(),
+                })
+                .collect()
+        };
+        let nested = mk(&[
+            "```inline_span``` should not open a fence",
+            "````markdown",
+            "示例：中文🚀",
+            "```rust",
+            "fn inner() {}",
+            "```",
+            "````",
+            "~~~sh",
+            "echo ok",
+            "~~~",
+        ]);
+        let blocks = extract_code_blocks_from_lines(&nested);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].lang, "sh");
+        assert_eq!(blocks[0].body, "echo ok");
+        assert_eq!(blocks[1].lang, "markdown");
+        assert!(blocks[1].body.contains("fn inner() {}"));
+        assert!(blocks[1].body.contains("示例：中文🚀"));
+
+        let mut huge = Vec::with_capacity(5000);
+        for i in 0..5000 {
+            huge.push(ScrollbackLine {
+                line_no: i + 1,
+                scrollback_offset: 0,
+                text: match i % 50 {
+                    0 => "```rust".to_string(),
+                    1 => format!("let v_{i} = \"中文🚀\";"),
+                    2 => "```".to_string(),
+                    _ => format!("plain log line {i}"),
+                },
+            });
+        }
+        let extracted = extract_code_blocks_from_lines(&huge);
+        assert_eq!(extracted.len(), 60);
     }
 }

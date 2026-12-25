@@ -163,7 +163,7 @@ thread_local! {
 
 #[inline]
 fn pal() -> ThemePalette {
-    ACTIVE_THEME.with(|c| c.get())
+    ACTIVE_THEME.with(std::cell::Cell::get)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +321,7 @@ pub enum ModalState {
         selected: usize,
         file_scroll: usize,
         diff_scroll: usize,
-        /// Some(10) = refresh btn, Some(11) = copy path btn, Some(12) = close btn
+        /// Some(10) = refresh btn, Some(11) = copy path btn, Some(12) = close btn, Some(14) = stage/unstage btn
         hover_target: Option<u8>,
     },
     AttachFolder {
@@ -431,39 +431,43 @@ pub fn import_modal_rects(frame: Rect) -> (Rect, Rect, [Rect; 4], Rect, Rect, Re
 pub fn scrollback_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect) {
     let w: u16 = 80.min(frame.width.saturating_sub(4)).max(42.min(frame.width));
     let h: u16 = 20.min(frame.height.saturating_sub(2)).max(9.min(frame.height));
-    let x = frame.x + frame.width.saturating_sub(w) / 2;
-    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
+    let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 3);
     let modal = Rect::new(x, y, w, h);
-    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
-    let list_rect = Rect::new(
-        modal.x + 1,
-        modal.y + 3,
-        modal.width.saturating_sub(2),
-        modal.height.saturating_sub(5),
-    );
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom { 1 } else { 0 };
+    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+    let list_y = modal.y.saturating_add(3).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
     let copy_w = 17u16.min(modal.width.saturating_sub(4));
-    let copy_btn = Rect::new(
-        modal.x + modal.width.saturating_sub(copy_w + 1),
-        modal.y + modal.height.saturating_sub(2),
-        copy_w,
-        1,
-    );
+    let copy_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let copy_h = if copy_y < modal_bottom && copy_w > 0 { 1 } else { 0 };
+    let copy_x = modal_right.saturating_sub(copy_w.saturating_add(1)).max(modal.x).min(modal_right);
+    let copy_btn = Rect::new(copy_x, copy_y, copy_w.min(modal_right.saturating_sub(copy_x)), copy_h);
     (modal, input_rect, list_rect, copy_btn)
 }
 
 pub fn palette_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
     let w: u16 = 66.min(frame.width.saturating_sub(4)).max(36.min(frame.width));
     let h: u16 = 18.min(frame.height.saturating_sub(2)).max(8.min(frame.height));
-    let x = frame.x + frame.width.saturating_sub(w) / 2;
-    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
+    let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 3);
     let modal = Rect::new(x, y, w, h);
-    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
-    let list_rect = Rect::new(
-        modal.x + 1,
-        modal.y + 3,
-        modal.width.saturating_sub(2),
-        modal.height.saturating_sub(5),
-    );
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom { 1 } else { 0 };
+    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+    let list_y = modal.y.saturating_add(3).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
     (modal, input_rect, list_rect)
 }
 
@@ -743,7 +747,7 @@ pub fn filter_palette_entries(
 pub fn filter_project_files<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
     let q = query.trim();
     if q.is_empty() {
-        return files.iter().map(|s| s.as_str()).collect();
+        return files.iter().map(std::string::String::as_str).collect();
     }
     let mut scored: Vec<(u8, usize, &str)> = files
         .iter()
@@ -829,29 +833,34 @@ pub fn context_menu_rect(x: u16, y: u16, frame: Rect) -> Rect {
 pub fn rename_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
     let w: u16 = 54.min(frame.width);
     let h: u16 = 8.min(frame.height);
-    let x = frame.x + frame.width.saturating_sub(w) / 2;
-    let y = frame.y + frame.height.saturating_sub(h) / 2;
+    let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
+    let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 2);
     let modal = Rect::new(x, y, w, h);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let save_btn = Rect::new(modal.x + 4, btn_y, 17.min(modal.width.saturating_sub(6)), 1);
-    let cancel_btn = Rect::new(
-        save_btn.x + save_btn.width + 4,
-        btn_y,
-        15.min(modal.width.saturating_sub(save_btn.width + 8)),
-        1,
-    );
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let save_x = modal.x.saturating_add(4).min(modal_right);
+    let save_w = 17.min(modal.width.saturating_sub(6)).min(modal_right.saturating_sub(save_x));
+    let save_btn = Rect::new(save_x, btn_y, save_w, if save_w > 0 { btn_h } else { 0 });
+    let cancel_x = save_btn.x.saturating_add(save_btn.width).saturating_add(4).min(modal_right);
+    let cancel_w = 15
+        .min(modal.width.saturating_sub(save_btn.width.saturating_add(8)))
+        .min(modal_right.saturating_sub(cancel_x));
+    let cancel_btn = Rect::new(cancel_x, btn_y, cancel_w, if cancel_w > 0 { btn_h } else { 0 });
     (modal, save_btn, cancel_btn)
 }
 
 pub fn help_modal_rects(frame: Rect) -> (Rect, Rect) {
     let modal = centered_rect(76, 82, frame);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let close_btn = Rect::new(
-        modal.x + modal.width.saturating_sub(17) / 2,
-        btn_y,
-        17.min(modal.width.saturating_sub(4)),
-        1,
-    );
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let close_w = 17.min(modal.width.saturating_sub(4));
+    let close_x = modal.x.saturating_add(modal.width.saturating_sub(close_w) / 2).min(modal_right);
+    let close_w = close_w.min(modal_right.saturating_sub(close_x));
+    let close_h = if btn_y < modal_bottom && close_w > 0 { 1 } else { 0 };
+    let close_btn = Rect::new(close_x, btn_y, close_w, close_h);
     (modal, close_btn)
 }
 
@@ -2629,7 +2638,7 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     let slash_matches = state
         .slash_query
         .map(|q| filter_slash_commands(&state.harness_profile.commands, q));
-    let slash_count = slash_matches.as_ref().map(|m| m.len());
+    let slash_count = slash_matches.as_ref().map(std::vec::Vec::len);
 
     // Compute preliminary geometry to get exact soft-wrap width, then refine with visual line count
     let prelim = compute_draft_geometry(area, 2, state.draft_history_pos.is_some(), slash_count);
@@ -5904,7 +5913,10 @@ fn short_harness_tag(name: &str) -> &str {
         "codex" => "cdx",
         "claude" => "cld",
         "opencode" => "oc",
-        other => &other[..other.len().min(3)],
+        other => match other.char_indices().nth(3) {
+            Some((byte_idx, _)) => &other[..byte_idx],
+            None => other,
+        },
     }
 }
 
@@ -6236,5 +6248,39 @@ mod tests {
         assert_eq!(s_hits.len(), 200);
         let exact = filter_snippets(&snippets, "#199");
         assert_eq!(exact.len(), 1);
+    }
+
+    #[test]
+    fn short_harness_tag_handles_cjk_emoji_and_short_names() {
+        assert_eq!(short_harness_tag("pi"), "pi");
+        assert_eq!(short_harness_tag("codex"), "cdx");
+        assert_eq!(short_harness_tag("custom-agent"), "cus");
+        assert_eq!(short_harness_tag("🚀ai"), "🚀ai");
+        assert_eq!(short_harness_tag("a中"), "a中");
+        assert_eq!(short_harness_tag("自研引擎🚀"), "自研引");
+        assert_eq!(short_harness_tag(""), "");
+    }
+
+    #[test]
+    fn legacy_modal_rects_stay_within_zero_and_tiny_frames() {
+        for (w, h) in [(0u16, 0u16), (1, 1), (6, 3), (20, 6), (120, 40)] {
+            let f = Rect::new(0, 0, w, h);
+            let (sm, si, sl, sc) = scrollback_modal_rects(f);
+            for r in [sm, si, sl, sc] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "scrollback overflow at {w}x{h}: {r:?}");
+            }
+            let (pm, pi, pl) = palette_modal_rects(f);
+            for r in [pm, pi, pl] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "palette overflow at {w}x{h}: {r:?}");
+            }
+            let (rm, rs, rc) = rename_modal_rects(f);
+            for r in [rm, rs, rc] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "rename overflow at {w}x{h}: {r:?}");
+            }
+            let (hm, hc) = help_modal_rects(f);
+            for r in [hm, hc] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "help overflow at {w}x{h}: {r:?}");
+            }
+        }
     }
 }

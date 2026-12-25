@@ -170,7 +170,7 @@ fn fallback_slug(prompt: &str) -> String {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| w.len() >= 2)
         .take(3)
-        .map(|w| w.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .collect();
     if !words.is_empty() {
         let candidate = sanitize_slug(&words.join("-"));
@@ -188,7 +188,7 @@ fn fallback_slug(prompt: &str) -> String {
 fn fallback_title(prompt: &str) -> String {
     let first = prompt
         .lines()
-        .map(|l| l.trim())
+        .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("新会话");
     let chars: Vec<char> = first.chars().collect();

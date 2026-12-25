@@ -56,7 +56,7 @@ impl SlashCommand {
     ) -> Self {
         Self {
             name: name.to_string(),
-            arg_hint: arg_hint.map(|s| s.to_string()),
+            arg_hint: arg_hint.map(std::string::ToString::to_string),
             description: description.to_string(),
             source: SlashSource::Builtin,
             takes_required_arg,
@@ -1058,7 +1058,7 @@ mod tests {
             extra_args: vec![],
             resume_args: vec![],
             prompt_mode: PromptMode::Arg,
-            config_source: config_source.map(|s| s.to_string()),
+            config_source: config_source.map(std::string::ToString::to_string),
         }
     }
 

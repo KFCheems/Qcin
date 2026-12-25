@@ -529,7 +529,7 @@ impl App {
         // Otherwise import directly as an explicit external session ID
         let harness = harness_override
             .filter(|h| !h.is_empty())
-            .map(|h| h.to_string())
+            .map(std::string::ToString::to_string)
             .unwrap_or_else(|| self.draft_harness.clone());
         let cwd = dir_override
             .filter(|d| d.is_dir())
@@ -1348,7 +1348,7 @@ impl App {
         let base_dir = self
             .active_session_index()
             .and_then(|i| self.sessions.get(i))
-            .and_then(|s| s.path.parent().map(|p| p.to_path_buf()))
+            .and_then(|s| s.path.parent().map(std::path::Path::to_path_buf))
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| self.config.resolved_workspace_dir());
         let mut input = base_dir.to_string_lossy().into_owned();
@@ -2243,7 +2243,7 @@ impl App {
         // Slash autocomplete navigation & execution when typing `/...`
         if let Some(q) =
             active_slash_query(&self.draft.text, self.draft.cursor, self.slash_dismissed)
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
         {
             let matches: Vec<(String, bool)> = filter_slash_commands(&self.harness_profile.commands, &q)
                 .into_iter()
@@ -3990,7 +3990,7 @@ impl App {
                 file_picker_modal_rects(self.last_frame);
             let filtered: Vec<String> = filter_project_files(&self.project_files, &query)
                 .into_iter()
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .collect();
             let len = filtered.len();
             let list_h = (list_rect.height as usize).max(1);
@@ -4957,7 +4957,7 @@ impl App {
                                 self.draft.cursor,
                                 self.slash_dismissed,
                             )
-                            .map(|s| s.to_string())
+                            .map(std::string::ToString::to_string)
                             {
                                 let rel_y =
                                     (mouse.row - self.last_areas.draft_slash_list.y) as usize;
@@ -5667,7 +5667,7 @@ fn main() -> io::Result<()> {
         let active_pty_gen = active_idx
             .and_then(|idx| app.sessions.get(idx))
             .and_then(|item| item.runtime.as_ref())
-            .map(|rt| rt.dirty_generation())
+            .map(session::SessionRuntime::dirty_generation)
             .unwrap_or(0)
             .wrapping_add(
                 app.subshell
@@ -5683,7 +5683,7 @@ fn main() -> io::Result<()> {
                 .find(|p| &p.slug == slug)
                 .map(|p| p.started.elapsed().as_millis())
         });
-        let toast = app.current_toast().map(|s| s.to_string());
+        let toast = app.current_toast().map(std::string::ToString::to_string);
 
         if scheduler.should_draw(
             total,

@@ -396,7 +396,7 @@ fn resolve_from_pi() -> Option<ResolvedEndpoint> {
     let default_provider = settings
         .get("defaultProvider")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let providers = models.get("providers")?.as_object()?;
     let (provider_name, provider_obj) = if let Some(ref dp) = default_provider {
@@ -452,7 +452,7 @@ fn resolve_from_codex() -> Option<ResolvedEndpoint> {
     let api_key = provider_tbl
         .and_then(|p| p.get("experimental_bearer_token"))
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .or_else(|| std::env::var("OPENAI_API_KEY").ok())
         .unwrap_or_default();
 
