@@ -161,6 +161,53 @@ pub enum FocusPane {
     Main,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionFilter {
+    #[default]
+    All,
+    Active,
+    Pinned,
+}
+
+impl SessionFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Active,
+            Self::Active => Self::Pinned,
+            Self::Pinned => Self::All,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Active,
+            2 => Self::Pinned,
+            _ => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Active => "活跃",
+            Self::Pinned => "置顶",
+        }
+    }
+
+    pub fn matches(self, item: &SessionItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => {
+                matches!(
+                    item.cached_status,
+                    SessionStatus::Working | SessionStatus::Blocked | SessionStatus::Idle
+                ) || item.has_unread
+            }
+            Self::Pinned => item.meta.pinned,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveView {
     Draft,
@@ -174,6 +221,7 @@ pub enum PaletteAction {
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
+    CycleSessionFilter,
     ReloadConfig,
     CopyPath,
     CopyOutput,
@@ -391,6 +439,12 @@ pub fn filter_palette_entries(
             hint: "Theme".to_string(),
             category: "操作",
             action: PaletteAction::CycleTheme,
+        },
+        PaletteEntry {
+            label: "切换会话筛选分组 (全部/活跃/置顶)".to_string(),
+            hint: "Alt+G".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleSessionFilter,
         },
         PaletteEntry {
             label: "热重载配置文件 (Reload Config)".to_string(),
@@ -718,6 +772,8 @@ pub struct RenderState<'a> {
     pub config: &'a QcinConfig,
     pub sessions: &'a [SessionItem],
     pub visible_indices: &'a [usize],
+    pub session_filter: SessionFilter,
+    pub sidebar_filter_hover: Option<u8>,
     pub search_active: bool,
     pub search_query: &'a str,
     pub active_view: ActiveView,
@@ -745,6 +801,7 @@ pub struct LayoutAreas {
     pub sidebar: Rect,
     pub sidebar_border_x: u16,
     pub sidebar_new_btn: Rect,
+    pub sidebar_filter_btns: [Rect; 3],
     pub sidebar_list_area: Rect,
     pub sidebar_import_btn: Rect,
     pub sidebar_settings_btn: Rect,
@@ -784,11 +841,12 @@ pub fn compute_layout(
 
     let (
         sidebar_new_btn,
+        sidebar_filter_btns,
         sidebar_list_area,
         sidebar_import_btn,
         sidebar_settings_btn,
         sidebar_help_btn,
-    ) = if sidebar.width > 2 && sidebar.height > 6 {
+    ) = if sidebar.width > 2 && sidebar.height > 7 {
         let inner = Rect::new(
             sidebar.x + 1,
             sidebar.y + 1,
@@ -796,10 +854,25 @@ pub fn compute_layout(
             sidebar.height - 2,
         );
         let new_btn = Rect::new(inner.x, inner.y, inner.width, 1);
+        let filter_y = inner.y + 1;
+        let third = (inner.width / 3).max(1);
+        let f0 = Rect::new(inner.x, filter_y, third.min(inner.width), 1);
+        let f1 = Rect::new(
+            inner.x + f0.width,
+            filter_y,
+            third.min(inner.width.saturating_sub(f0.width)),
+            1,
+        );
+        let f2 = Rect::new(
+            inner.x + f0.width + f1.width,
+            filter_y,
+            inner.width.saturating_sub(f0.width + f1.width),
+            1,
+        );
         let search_h: u16 = if search_active { 1 } else { 0 };
         let footer_h: u16 = 2;
-        let list_y = inner.y + 1 + search_h;
-        let list_h = inner.height.saturating_sub(1 + search_h + footer_h);
+        let list_y = inner.y + 2 + search_h;
+        let list_h = inner.height.saturating_sub(2 + search_h + footer_h);
         let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
         let fy = inner.y + inner.height - 1;
         let import_btn = Rect::new(inner.x, fy, 9.min(inner.width), 1);
@@ -815,10 +888,11 @@ pub fn compute_layout(
             8.min(inner.width.saturating_sub(18)),
             1,
         );
-        (new_btn, list_area, import_btn, settings_btn, help_btn)
+        (new_btn, [f0, f1, f2], list_area, import_btn, settings_btn, help_btn)
     } else {
         (
             Rect::default(),
+            [Rect::default(); 3],
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -884,6 +958,7 @@ pub fn compute_layout(
         sidebar,
         sidebar_border_x,
         sidebar_new_btn,
+        sidebar_filter_btns,
         sidebar_list_area,
         sidebar_import_btn,
         sidebar_settings_btn,
@@ -1096,9 +1171,44 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         areas.sidebar_new_btn,
     );
 
+    // Filter pill bar: 全部 / 活跃 / 置顶 (keyboard Alt+G + mouse click/hover)
+    let active_cnt = state
+        .sessions
+        .iter()
+        .filter(|s| SessionFilter::Active.matches(s))
+        .count();
+    let pinned_cnt = state.sessions.iter().filter(|s| s.meta.pinned).count();
+    let filter_pills = [
+        (SessionFilter::All, format!(" 全部{}", state.sessions.len())),
+        (SessionFilter::Active, format!(" 活跃{active_cnt}")),
+        (SessionFilter::Pinned, format!(" 置顶{pinned_cnt}")),
+    ];
+    for (i, (flt, text)) in filter_pills.iter().enumerate() {
+        let r = areas.sidebar_filter_btns[i];
+        if r.width == 0 || r.height == 0 {
+            continue;
+        }
+        let is_active = state.session_filter == *flt;
+        let is_hover = state.sidebar_filter_hover == Some(i as u8);
+        let style = if is_active {
+            Style::default()
+                .fg(pal().accent_cyan)
+                .bg(pal().bg_selected)
+                .add_modifier(Modifier::BOLD)
+        } else if is_hover {
+            Style::default()
+                .fg(pal().accent_violet)
+                .bg(pal().bg_header)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().text_muted).bg(pal().bg_panel)
+        };
+        frame.render_widget(Paragraph::new(Line::from(Span::styled(text.as_str(), style))).style(style), r);
+    }
+
     // Optional live search bar
     if state.search_active {
-        let search_area = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+        let search_area = Rect::new(inner.x, inner.y + 2, inner.width, 1);
         let search_line = Line::from(vec![
             Span::styled(" / ", Style::default().fg(pal().accent_cyan).add_modifier(Modifier::BOLD)),
             Span::styled(state.search_query, Style::default().fg(pal().text_main)),
@@ -1205,6 +1315,8 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
     if state.visible_indices.is_empty() {
         let empty_msg = if state.search_active && !state.search_query.is_empty() {
             "  (无匹配会话)"
+        } else if state.session_filter != SessionFilter::All {
+            "  (当前分组无会话 Alt+G)"
         } else {
             "  (暂无会话)"
         };
@@ -2657,5 +2769,36 @@ mod tests {
         assert!(entries.iter().any(|e| e.action == PaletteAction::CycleTheme));
         let reload_entries = filter_palette_entries(&[], None, "reload");
         assert!(reload_entries.iter().any(|e| e.action == PaletteAction::ReloadConfig));
+    }
+
+    #[test]
+    fn session_filter_matches_and_sidebar_layout_allocates_pills() {
+        let mut s_work = mock_session("work", "工作中", "pi");
+        s_work.cached_status = SessionStatus::Working;
+        let mut s_pin = mock_session("pin", "已置顶", "codex");
+        s_pin.cached_status = SessionStatus::Dormant;
+        s_pin.meta.pinned = true;
+        let mut s_unread = mock_session("unread", "未读", "claude");
+        s_unread.cached_status = SessionStatus::Exited;
+        s_unread.has_unread = true;
+        let mut s_dormant = mock_session("idle0", "休眠", "pi");
+        s_dormant.cached_status = SessionStatus::Dormant;
+
+        assert!(SessionFilter::All.matches(&s_dormant));
+        assert!(SessionFilter::Active.matches(&s_work));
+        assert!(SessionFilter::Active.matches(&s_unread));
+        assert!(!SessionFilter::Active.matches(&s_dormant));
+        assert!(SessionFilter::Pinned.matches(&s_pin));
+        assert!(!SessionFilter::Pinned.matches(&s_work));
+        assert_eq!(SessionFilter::All.next().next().next(), SessionFilter::All);
+
+        let areas = compute_layout(Rect::new(0, 0, 120, 36), true, 28, false);
+        assert_eq!(areas.sidebar_filter_btns[0].y, areas.sidebar_new_btn.y + 1);
+        assert!(areas.sidebar_filter_btns[0].x + areas.sidebar_filter_btns[0].width <= areas.sidebar_filter_btns[1].x);
+        assert!(areas.sidebar_filter_btns[1].x + areas.sidebar_filter_btns[1].width <= areas.sidebar_filter_btns[2].x);
+        assert_eq!(areas.sidebar_list_area.y, areas.sidebar_filter_btns[0].y + 1);
+
+        let entries = filter_palette_entries(&[], None, "筛选");
+        assert!(entries.iter().any(|e| e.action == PaletteAction::CycleSessionFilter));
     }
 }

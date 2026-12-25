@@ -40,7 +40,7 @@ use ui::{
     help_modal_rects, import_filter_harness, import_modal_rects, palette_modal_rects,
     rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
     theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    PtySelection, RenderState, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
     IMPORT_FILTER_LABELS,
 };
 
@@ -179,6 +179,8 @@ struct App {
     config_stamp: Option<FileStamp>,
     last_config_poll: Instant,
     sessions: Vec<SessionItem>,
+    session_filter: SessionFilter,
+    sidebar_filter_hover: Option<u8>,
     search_active: bool,
     search_query: String,
     active_view: ActiveView,
@@ -220,6 +222,8 @@ impl App {
             config_stamp,
             last_config_poll: Instant::now(),
             sessions,
+            session_filter: SessionFilter::All,
+            sidebar_filter_hover: None,
             search_active: false,
             search_query: String::new(),
             active_view: ActiveView::Draft,
@@ -475,19 +479,29 @@ impl App {
 
     fn visible_session_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        if !self.search_active || q.is_empty() {
-            return (0..self.sessions.len()).collect();
-        }
+        let has_q = self.search_active && !q.is_empty();
         self.sessions
             .iter()
             .enumerate()
             .filter(|(_, s)| {
+                if !self.session_filter.matches(s) {
+                    return false;
+                }
+                if !has_q {
+                    return true;
+                }
                 s.meta.display_title().to_ascii_lowercase().contains(&q)
                     || s.meta.name.to_ascii_lowercase().contains(&q)
                     || s.meta.harness.to_ascii_lowercase().contains(&q)
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn set_session_filter(&mut self, filter: SessionFilter) {
+        self.session_filter = filter;
+        self.sidebar_scroll = 0;
+        self.set_toast(format!("会话筛选 -> {}", filter.label()));
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -1044,6 +1058,9 @@ impl App {
                     Err(e) => self.set_toast(format!("主题已切换({label})，保存失败: {e}")),
                 }
             }
+            PaletteAction::CycleSessionFilter => {
+                self.set_session_filter(self.session_filter.next());
+            }
             PaletteAction::ReloadConfig => {
                 self.reload_config_from_disk(true);
             }
@@ -1250,6 +1267,10 @@ impl App {
                 }
                 KeyCode::Char('f') | KeyCode::Char('F') => {
                     self.open_scrollback_search();
+                    return;
+                }
+                KeyCode::Char('g') | KeyCode::Char('G') => {
+                    self.set_session_filter(self.session_filter.next());
                     return;
                 }
                 KeyCode::Char('i') | KeyCode::Char('I') => {
@@ -2453,6 +2474,14 @@ impl App {
                     self.focus = FocusPane::Main;
                     return;
                 }
+                if self.sidebar_visible {
+                    for (i, r) in self.last_areas.sidebar_filter_btns.iter().enumerate() {
+                        if in_rect(*r, mouse.column, mouse.row) {
+                            self.set_session_filter(SessionFilter::from_index(i));
+                            return;
+                        }
+                    }
+                }
                 if let Some(idx) = self.sidebar_session_at(mouse.column, mouse.row) {
                     self.select_session(idx);
                     self.focus = FocusPane::Main;
@@ -2505,6 +2534,16 @@ impl App {
             MouseEventKind::Moved => {
                 self.header_shell_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
+                self.sidebar_filter_hover = if self.sidebar_visible {
+                    self.last_areas
+                        .sidebar_filter_btns
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| in_rect(**r, mouse.column, mouse.row))
+                        .map(|(i, _)| i as u8)
+                } else {
+                    None
+                };
                 if self.active_view == ActiveView::Draft {
                     self.draft_hover_btn =
                         if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
@@ -3037,6 +3076,8 @@ fn main() -> io::Result<()> {
                     config: &app.config,
                     sessions: &app.sessions,
                     visible_indices: &visible_indices,
+                    session_filter: app.session_filter,
+                    sidebar_filter_hover: app.sidebar_filter_hover,
                     search_active: app.search_active,
                     search_query: &app.search_query,
                     active_view: app.active_view,
