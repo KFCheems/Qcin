@@ -1499,60 +1499,71 @@ pub fn media_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn)
 }
 
-pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
+#[derive(Debug, Clone, Copy)]
+pub struct GitDiffModalRects {
+    pub modal: Rect,
+    pub list: Rect,
+    pub diff: Rect,
+    pub stage_btn: Rect,
+    pub inject_btn: Rect,
+    pub refresh_btn: Rect,
+    pub copy_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     let modal = centered_rect(88, 84, frame);
-    let inner_x = modal.x.saturating_add(1);
-    let inner_y = modal.y.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_y = modal.y.saturating_add(1).min(modal_bottom);
     let inner_w = modal.width.saturating_sub(2);
     let inner_h = modal.height.saturating_sub(3);
-    let (list_rect, diff_rect) = if inner_w >= 64 {
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let (list, diff) = if inner_w >= 64 {
         let left_w = ((inner_w as u32 * 32) / 100) as u16;
         let left_w = left_w.clamp(20.min(inner_w), 36.min(inner_w));
         let list_r = Rect::new(inner_x, inner_y, left_w, inner_h);
-        let right_x = inner_x.saturating_add(left_w + 1);
-        let right_w = inner_w.saturating_sub(left_w + 1);
+        let right_x = inner_x.saturating_add(left_w + 1).min(right_edge);
+        let right_w = right_edge.saturating_sub(right_x);
         let diff_r = Rect::new(right_x, inner_y, right_w, inner_h);
         (list_r, diff_r)
     } else {
         let top_h = (inner_h / 3).max(3.min(inner_h));
         let list_r = Rect::new(inner_x, inner_y, inner_w, top_h);
-        let bot_y = inner_y.saturating_add(top_h + 1);
-        let bot_h = inner_h.saturating_sub(top_h + 1);
+        let bot_y = inner_y.saturating_add(top_h + 1).min(modal_bottom);
+        let bot_h = modal_bottom.saturating_sub(bot_y.saturating_add(2));
         let diff_r = Rect::new(inner_x, bot_y, inner_w, bot_h);
         (list_r, diff_r)
     };
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 18.min(inner_w), 1);
-    let refresh_x = inject_btn.x.saturating_add(inject_btn.width + 2);
-    let refresh_btn = Rect::new(
-        refresh_x,
-        btn_y,
-        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
-        1,
-    );
-    let copy_x = refresh_btn.x.saturating_add(refresh_btn.width + 2);
-    let copy_btn = Rect::new(
-        copy_x,
-        btn_y,
-        16.min((inner_x + inner_w).saturating_sub(copy_x)),
-        1,
-    );
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let stage_x = inner_x.saturating_add(1).min(right_edge);
+    let stage_w = 18.min(right_edge.saturating_sub(stage_x));
+    let stage_btn = Rect::new(stage_x, btn_y, stage_w, if stage_w > 0 { btn_h } else { 0 });
+    let inject_x = stage_x.saturating_add(stage_w + 1).min(right_edge);
+    let inject_w = 18.min(right_edge.saturating_sub(inject_x));
+    let inject_btn = Rect::new(inject_x, btn_y, inject_w, if inject_w > 0 { btn_h } else { 0 });
+    let refresh_x = inject_x.saturating_add(inject_w + 1).min(right_edge);
+    let refresh_w = 12.min(right_edge.saturating_sub(refresh_x));
+    let refresh_btn = Rect::new(refresh_x, btn_y, refresh_w, if refresh_w > 0 { btn_h } else { 0 });
+    let copy_x = refresh_x.saturating_add(refresh_w + 1).min(right_edge);
+    let copy_w = 16.min(right_edge.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
     let close_w = 12.min(inner_w);
-    let close_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(close_w + 1),
-        btn_y,
-        close_w,
-        1,
-    );
-    (
+    let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    GitDiffModalRects {
         modal,
-        list_rect,
-        diff_rect,
+        list,
+        diff,
+        stage_btn,
         inject_btn,
         refresh_btn,
         copy_btn,
         close_btn,
-    )
+    }
 }
 
 pub fn attach_folder_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
@@ -4656,15 +4667,24 @@ fn draw_git_diff_modal(
     diff_scroll: usize,
     hover_target: Option<u8>,
 ) {
-    let (modal, list_rect, diff_rect, inject_btn, refresh_btn, copy_btn, close_btn) =
-        git_diff_modal_rects(frame.area());
+    let r = git_diff_modal_rects(frame.area());
+    let (modal, list_rect, diff_rect, stage_btn, inject_btn, refresh_btn, copy_btn, close_btn) = (
+        r.modal,
+        r.list,
+        r.diff,
+        r.stage_btn,
+        r.inject_btn,
+        r.refresh_btn,
+        r.copy_btn,
+        r.close_btn,
+    );
     frame.render_widget(Clear, modal);
 
     let title_str = if let Some(err) = &snap.error {
         format!(" ± Git 变更审查 · {err} (Esc 关闭) ")
     } else {
         format!(
-            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · ↑/↓ 切文件 · Enter 引用到对话 · r 刷新 ",
+            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · s 暂存/撤销 · S 全暂存 · Enter 引用 ",
             snap.branch,
             snap.files.len(),
             snap.total_added,
@@ -4792,6 +4812,37 @@ fn draw_git_diff_modal(
     frame.render_widget(
         Paragraph::new(rendered_diff).style(Style::default().bg(pal().bg_surface)),
         diff_rect,
+    );
+
+    let sel_file = snap.files.get(selected);
+    let is_staged = sel_file.map(|f| f.staged && !f.untracked).unwrap_or(false);
+    let stage_label = if is_staged {
+        " [ - 取消暂存(s) ] "
+    } else {
+        " [ + 暂存 (s) ] "
+    };
+    let st_hover = hover_target == Some(14);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            stage_label,
+            Style::default()
+                .fg(if sel_file.is_some() {
+                    pal().bg_panel
+                } else {
+                    pal().text_muted
+                })
+                .bg(if sel_file.is_none() {
+                    pal().bg_panel
+                } else if st_hover {
+                    pal().accent_cyan
+                } else if is_staged {
+                    pal().status_blocked
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        stage_btn,
     );
 
     let inj_hover = hover_target == Some(13);
@@ -6076,8 +6127,8 @@ mod tests {
                         <= areas.header_urgent_btn.x
                 );
             }
-            let (gd, _, _, _, _, _, _) = git_diff_modal_rects(frame);
-            assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
+            let gd = git_diff_modal_rects(frame);
+            assert!(gd.modal.x + gd.modal.width <= w && gd.modal.y + gd.modal.height <= h);
             let (af, _, _, _, _) = attach_folder_modal_rects(frame);
             assert!(af.x + af.width <= w && af.y + af.height <= h);
             let (fp, _, _, _, _, _) = file_picker_modal_rects(frame);
@@ -6147,8 +6198,9 @@ mod tests {
             assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
             let (sp, _, _, _, _, _, _) = snippet_modal_rects(f);
             assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
-            let (gd, _, _, _, _, _, _) = git_diff_modal_rects(f);
-            assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
+            let gd = git_diff_modal_rects(f);
+            assert!(gd.modal.x + gd.modal.width <= w && gd.modal.y + gd.modal.height <= h);
+            assert!(gd.stage_btn.x + gd.stage_btn.width <= w && gd.close_btn.x + gd.close_btn.width <= w);
             let br = broadcast_modal_rects(f);
             assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
             assert!(br.input.x + br.input.width <= w && br.input.y + br.input.height <= h);

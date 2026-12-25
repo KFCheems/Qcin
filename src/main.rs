@@ -13,7 +13,9 @@ use config::{
     file_stamp, format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, FileStamp,
     NamingMode, PromptSnippet, QcinConfig,
 };
-use gitdiff::{inspect_git_changes, load_file_diff, GitDiffSnapshot};
+use gitdiff::{
+    inspect_git_changes, load_file_diff, stage_all_changes, toggle_stage_file, GitDiffSnapshot,
+};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -1371,6 +1373,67 @@ impl App {
         }
     }
 
+    fn toggle_stage_git_diff_file(&mut self, selected: usize) {
+        let Some(file) = self.git_diff.files.get(selected).cloned() else {
+            return;
+        };
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        match toggle_stage_file(&root, &file) {
+            Ok(verb) => {
+                let target_path = file.path.clone();
+                let _ = self.refresh_git_diff(selected);
+                let next_sel = self
+                    .git_diff
+                    .files
+                    .iter()
+                    .position(|f| f.path == target_path)
+                    .unwrap_or_else(|| selected.min(self.git_diff.files.len().saturating_sub(1)));
+                self.load_selected_git_diff_lines(next_sel);
+                if let ModalState::GitDiff {
+                    selected: s,
+                    file_scroll,
+                    diff_scroll,
+                    ..
+                } = &mut self.modal
+                {
+                    *s = next_sel;
+                    *file_scroll = (*file_scroll).min(next_sel);
+                    *diff_scroll = 0;
+                }
+                self.set_toast(format!("{verb}: {target_path}"));
+            }
+            Err(e) => self.set_toast(format!("暂存操作失败: {e}")),
+        }
+    }
+
+    fn stage_all_git_diff_files(&mut self, selected: usize) {
+        if self.git_diff.repo_root.is_empty() {
+            return;
+        }
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        match stage_all_changes(&root) {
+            Ok(()) => {
+                let next_sel = self.refresh_git_diff(selected);
+                if let ModalState::GitDiff {
+                    selected: s,
+                    file_scroll,
+                    diff_scroll,
+                    ..
+                } = &mut self.modal
+                {
+                    *s = next_sel;
+                    *file_scroll = (*file_scroll).min(next_sel);
+                    *diff_scroll = 0;
+                }
+                self.set_toast(format!(
+                    "已暂存全部变更 ({} 文件)",
+                    self.git_diff.files.len()
+                ));
+            }
+            Err(e) => self.set_toast(format!("全部暂存失败: {e}")),
+        }
+    }
+
     fn inject_text_to_active(&mut self, text: &str, label: &str) {
         if let ActiveView::Session(idx) = self.active_view {
             if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
@@ -2328,6 +2391,8 @@ impl App {
         let mut do_load_git_diff_idx: Option<usize> = None;
         let mut do_copy_git_diff_idx: Option<usize> = None;
         let mut do_inject_git_diff_idx: Option<usize> = None;
+        let mut do_stage_git_diff_idx: Option<usize> = None;
+        let mut do_stage_all_git_diff = false;
         let mut do_refresh_dir_input: Option<String> = None;
         let mut do_attach_dir: Option<PathBuf> = None;
         let mut do_inject_rel_file: Option<String> = None;
@@ -2345,9 +2410,9 @@ impl App {
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
         let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
         let media_list_h = media_modal_rects(self.last_frame).1.height.max(1) as usize;
-        let (_, gd_list_r, gd_diff_r, _, _, _, _) = git_diff_modal_rects(self.last_frame);
-        let gd_list_h = gd_list_r.height.max(1) as usize;
-        let gd_diff_h = gd_diff_r.height.max(1) as usize;
+        let gd_rects = git_diff_modal_rects(self.last_frame);
+        let gd_list_h = gd_rects.list.height.max(1) as usize;
+        let gd_diff_h = gd_rects.diff.height.max(1) as usize;
         let af_list_h = attach_folder_modal_rects(self.last_frame)
             .2
             .height
@@ -2860,6 +2925,12 @@ impl App {
                     KeyCode::Char('r') | KeyCode::Char('R') => {
                         do_refresh_git_diff = true;
                     }
+                    KeyCode::Char('s') if len > 0 => {
+                        do_stage_git_diff_idx = Some(*selected);
+                    }
+                    KeyCode::Char('S') if len > 0 => {
+                        do_stage_all_git_diff = true;
+                    }
                     KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
                         do_copy_git_diff_idx = Some(*selected);
                     }
@@ -3333,6 +3404,16 @@ impl App {
         }
         if let Some(idx) = do_inject_git_diff_idx {
             self.inject_git_diff_file_ref(idx);
+        }
+        if let Some(idx) = do_stage_git_diff_idx {
+            self.toggle_stage_git_diff_file(idx);
+        }
+        if do_stage_all_git_diff {
+            let cur_sel = match self.modal {
+                ModalState::GitDiff { selected, .. } => selected,
+                _ => 0,
+            };
+            self.stage_all_git_diff_files(cur_sel);
         }
         if let Some(inp) = do_refresh_dir_input {
             self.refresh_dir_candidates(&inp);
@@ -4084,15 +4165,26 @@ impl App {
             hover_target,
         } = self.modal
         {
-            let (modal, list_rect, diff_rect, inject_btn, refresh_btn, copy_btn, close_btn) =
-                git_diff_modal_rects(self.last_frame);
+            let gd = git_diff_modal_rects(self.last_frame);
+            let (modal, list_rect, diff_rect, stage_btn, inject_btn, refresh_btn, copy_btn, close_btn) = (
+                gd.modal,
+                gd.list,
+                gd.diff,
+                gd.stage_btn,
+                gd.inject_btn,
+                gd.refresh_btn,
+                gd.copy_btn,
+                gd.close_btn,
+            );
             let len = self.git_diff.files.len();
             let list_h = (list_rect.height as usize).max(1);
             let diff_h = (diff_rect.height as usize).max(1);
             let max_diff_scroll = self.git_diff_lines.len().saturating_sub(diff_h);
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    let next_hover = if in_rect(inject_btn, mouse.column, mouse.row) {
+                    let next_hover = if in_rect(stage_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
                         Some(13)
                     } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                         Some(10)
@@ -4117,6 +4209,8 @@ impl App {
                         || !in_rect(modal, mouse.column, mouse.row)
                     {
                         self.modal = ModalState::None;
+                    } else if in_rect(stage_btn, mouse.column, mouse.row) {
+                        self.toggle_stage_git_diff_file(selected);
                     } else if in_rect(inject_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
                         self.inject_git_diff_file_ref(selected);

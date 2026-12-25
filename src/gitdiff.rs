@@ -295,6 +295,61 @@ fn preview_untracked_file(full_path: &Path, rel_path: &str) -> Vec<String> {
     lines
 }
 
+/// Non-destructively stage or unstage a single file in `repo_root`.
+/// Never modifies working-tree contents.
+pub fn toggle_stage_file(repo_root: &Path, file: &GitChangedFile) -> Result<&'static str, String> {
+    if file.staged && !file.untracked {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo_root)
+            .args(["reset", "-q", "HEAD", "--", &file.path])
+            .output()
+            .map_err(|e| format!("git reset 失败: {e}"))?;
+        if out.status.success() {
+            return Ok("已取消暂存");
+        }
+        // Fallback for unborn HEAD (initial repo with no commits yet): unstage index only
+        let out2 = Command::new("git")
+            .arg("-C")
+            .arg(repo_root)
+            .args(["rm", "--cached", "-q", "--", &file.path])
+            .output()
+            .map_err(|e| format!("git rm --cached 失败: {e}"))?;
+        if out2.status.success() {
+            Ok("已取消暂存")
+        } else {
+            Err(String::from_utf8_lossy(&out2.stderr).trim().to_string())
+        }
+    } else {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo_root)
+            .args(["add", "--", &file.path])
+            .output()
+            .map_err(|e| format!("git add 失败: {e}"))?;
+        if out.status.success() {
+            Ok("已暂存")
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+}
+
+/// Non-destructively stage all working-tree changes (`git add -A`).
+pub fn stage_all_changes(repo_root: &Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["add", "-A"])
+        .output()
+        .map_err(|e| format!("git add -A 失败: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +453,52 @@ mod tests {
         // Header (2) + MAX_UNTRACKED_LINES (400) + truncation notice (1)
         assert!(lines.len() <= MAX_UNTRACKED_LINES + 3);
         assert!(lines.last().map(|l| l.contains("截断")).unwrap_or(false));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn toggle_stage_file_and_stage_all_work_on_real_temp_repo() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("qcin_gitdiff_stage_{ts}"));
+        fs::create_dir_all(&tmp).unwrap();
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(&tmp)
+            .args(["init", "-q"])
+            .status();
+        if !init.map(|s| s.success()).unwrap_or(false) {
+            let _ = fs::remove_dir_all(&tmp);
+            return;
+        }
+        fs::write(tmp.join("a.txt"), "hello\n").unwrap();
+        fs::write(tmp.join("b.txt"), "world\n").unwrap();
+
+        let snap1 = inspect_git_changes(&tmp);
+        let fa = snap1.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(fa.untracked && !fa.staged);
+
+        // Stage untracked file
+        assert_eq!(toggle_stage_file(&tmp, fa).unwrap(), "已暂存");
+        let snap2 = inspect_git_changes(&tmp);
+        let fa2 = snap2.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(fa2.staged && !fa2.untracked);
+
+        // Unstage on unborn HEAD (falls back to rm --cached without touching disk file)
+        assert_eq!(toggle_stage_file(&tmp, fa2).unwrap(), "已取消暂存");
+        assert_eq!(fs::read_to_string(tmp.join("a.txt")).unwrap(), "hello\n");
+        let snap3 = inspect_git_changes(&tmp);
+        let fa3 = snap3.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(fa3.untracked && !fa3.staged);
+
+        // Stage all changes
+        stage_all_changes(&tmp).unwrap();
+        let snap4 = inspect_git_changes(&tmp);
+        assert_eq!(snap4.files.len(), 2);
+        assert!(snap4.files.iter().all(|f| f.staged));
 
         let _ = fs::remove_dir_all(&tmp);
     }
