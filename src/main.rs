@@ -30,9 +30,10 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
     discover_importable_conversations, extract_screen_selection, filter_importable_conversations,
-    inspect_conversation_file, load_sessions, now_secs, save_sessions, search_scrollback_lines,
-    sort_sessions, spawn_harness_pty, spawn_shell_pty, ImportableConversation, ScrollbackLine,
-    SessionItem, SessionMeta, SessionRuntime, SessionStatus,
+    inspect_conversation_file, load_session_preview_messages, load_sessions, now_secs,
+    save_sessions, search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty,
+    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
+    SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -211,6 +212,7 @@ struct App {
     import_candidates: Vec<ImportableConversation>,
     swarm_entries: Vec<SwarmEntry>,
     media_candidates: Vec<MediaCandidate>,
+    dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
@@ -258,6 +260,7 @@ impl App {
             import_candidates: Vec::new(),
             swarm_entries: Vec::new(),
             media_candidates: Vec::new(),
+            dormant_preview: Vec::new(),
             active_kitty_image: None,
             draft_harness,
             pending_renames: Vec::new(),
@@ -728,7 +731,10 @@ impl App {
         };
         self.ensure_visible_in_sidebar(idx);
         if is_running {
+            self.dormant_preview.clear();
             self.resize_active_pty();
+        } else if let Some(item) = self.sessions.get(idx) {
+            self.dormant_preview = load_session_preview_messages(item, 8);
         }
     }
 
@@ -747,8 +753,12 @@ impl App {
         item.runtime = None;
         item.cached_status = SessionStatus::Dormant;
         item.has_unread = false;
-        if self.active_view == ActiveView::Session(idx) {
+        let refresh_preview = self.active_view == ActiveView::Session(idx);
+        if refresh_preview {
             self.pty_selection = None;
+            if let Some(item_ref) = self.sessions.get(idx) {
+                self.dormant_preview = load_session_preview_messages(item_ref, 8);
+            }
         }
         self.set_toast(format!("已休眠 {title}，内存已释放（按 Enter 恢复）"));
         true
@@ -3636,6 +3646,7 @@ fn main() -> io::Result<()> {
                     import_candidates: &app.import_candidates,
                     swarm_entries: &app.swarm_entries,
                     media_candidates: &app.media_candidates,
+                    dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
                     modal: &app.modal,

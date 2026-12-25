@@ -1,9 +1,9 @@
 {
-  "round_count": 4,
-  "version": "0.5.4",
-  "binary_bytes": 3579408,
-  "test_count": 34,
-  "last_mode": "pruning_redteam",
-  "last_summary": "Red-team stress & pruning round: 18 clippy lints zeroed, fixed max_w=0 truncation overflow, added narrow-screen/CJK/Emoji & 50k-line streaming throughput stress tests (avg_check_ms=1ms)",
-  "last_updated": "2026-12-25T16:20:00+09:00"
+  "round_count": 5,
+  "version": "0.5.5",
+  "binary_bytes": 3712208,
+  "test_count": 39,
+  "last_mode": "feature_evolution",
+  "last_summary": "Added 64 KiB bounded-tail JSONL read-only conversation preview (Pi/Claude/Codex) in dormant session card, synced Help modal/README/Pages, and tagged v0.5.5 release",
+  "last_updated": "2026-12-25T17:42:00+09:00"
 }

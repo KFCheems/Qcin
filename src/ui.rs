@@ -3,7 +3,8 @@ use crate::input::DraftInput;
 use crate::media::{format_bytes_short, MediaCandidate};
 use crate::session::{
     filter_importable_conversations, format_relative_time, search_scrollback_lines,
-    ImportableConversation, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
+    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime,
+    SessionStatus,
 };
 use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -662,7 +663,7 @@ pub fn rename_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
 }
 
 pub fn help_modal_rects(frame: Rect) -> (Rect, Rect) {
-    let modal = centered_rect(74, 72, frame);
+    let modal = centered_rect(76, 82, frame);
     let btn_y = modal.y + modal.height.saturating_sub(2);
     let close_btn = Rect::new(
         modal.x + modal.width.saturating_sub(17) / 2,
@@ -842,6 +843,7 @@ pub struct RenderState<'a> {
     pub import_candidates: &'a [ImportableConversation],
     pub swarm_entries: &'a [SwarmEntry],
     pub media_candidates: &'a [MediaCandidate],
+    pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
     pub modal: &'a ModalState,
@@ -1037,17 +1039,27 @@ pub fn compute_layout(
     }
 }
 
-pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
+pub fn dormant_card_rect(pty_area: Rect) -> Rect {
     if pty_area.width < 20 || pty_area.height < 6 {
         return Rect::default();
     }
-    let card_w = 64.min(pty_area.width.saturating_sub(4)).max(24);
-    let card_h = 10.min(pty_area.height.saturating_sub(2)).max(6);
+    let card_w = (pty_area.width * 88 / 100)
+        .clamp(24.min(pty_area.width), 88.min(pty_area.width.saturating_sub(2)).max(24.min(pty_area.width)));
+    let card_h = (pty_area.height * 82 / 100)
+        .clamp(8.min(pty_area.height), 22.min(pty_area.height.saturating_sub(2)).max(8.min(pty_area.height)));
     let cx = pty_area.x + pty_area.width.saturating_sub(card_w) / 2;
     let cy = pty_area.y + pty_area.height.saturating_sub(card_h) / 2;
-    let btn_w = 24.min(card_w.saturating_sub(4));
-    let btn_x = cx + card_w.saturating_sub(btn_w) / 2;
-    let btn_y = cy + card_h.saturating_sub(3);
+    Rect::new(cx, cy, card_w, card_h)
+}
+
+pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
+    let card = dormant_card_rect(pty_area);
+    if card.width < 12 || card.height < 6 {
+        return Rect::default();
+    }
+    let btn_w = 24.min(card.width.saturating_sub(4));
+    let btn_x = card.x + card.width.saturating_sub(btn_w) / 2;
+    let btn_y = card.y + card.height.saturating_sub(3);
     Rect::new(btn_x, btn_y, btn_w, 1)
 }
 
@@ -1939,18 +1951,14 @@ fn draw_session(
 
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
-        if pty_area.width >= 20 && pty_area.height >= 6 {
-            let card_w = 64.min(pty_area.width.saturating_sub(4)).max(24);
-            let card_h = 10.min(pty_area.height.saturating_sub(2)).max(6);
-            let cx = pty_area.x + pty_area.width.saturating_sub(card_w) / 2;
-            let cy = pty_area.y + pty_area.height.saturating_sub(card_h) / 2;
-            let card = Rect::new(cx, cy, card_w, card_h);
+        let card = dormant_card_rect(pty_area);
+        if card.width >= 20 && card.height >= 6 {
             let card_block = Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(pal().border_dim))
                 .style(Style::default().bg(pal().bg_panel))
                 .title(Span::styled(
-                    " · 会话已休眠（零内存占用 · 仅预览） ",
+                    " · 会话已休眠（零内存占用 · 只读预览） ",
                     Style::default()
                         .fg(pal().status_idle)
                         .add_modifier(Modifier::BOLD),
@@ -1960,11 +1968,15 @@ fn draw_session(
 
             let dir_short = format_short_path(&item.path);
             let rel = format_relative_time(item.meta.last_active_at);
+            let max_text_w = (inner.width as usize).saturating_sub(10).max(8);
+            let (title_disp, _) = truncate_display_width(item.meta.display_title(), max_text_w);
+            let (dir_disp, _) = truncate_display_width(&dir_short, max_text_w);
+
             let mut info_lines = vec![
                 Line::from(vec![
                     Span::styled("  标题: ", Style::default().fg(pal().text_muted)),
                     Span::styled(
-                        item.meta.display_title(),
+                        title_disp,
                         Style::default()
                             .fg(pal().text_main)
                             .add_modifier(Modifier::BOLD),
@@ -1972,7 +1984,7 @@ fn draw_session(
                 ]),
                 Line::from(vec![
                     Span::styled("  目录: ", Style::default().fg(pal().text_muted)),
-                    Span::styled(dir_short, Style::default().fg(pal().text_main)),
+                    Span::styled(dir_disp, Style::default().fg(pal().text_main)),
                 ]),
                 Line::from(vec![
                     Span::styled("  引擎: ", Style::default().fg(pal().text_muted)),
@@ -1987,12 +1999,43 @@ fn draw_session(
                 ]),
             ];
             if let Some(ref sid) = item.meta.external_session_id {
-                let short_sid: String = sid.chars().take(28).collect();
+                let short_sid: String = sid.chars().take(32).collect();
                 info_lines.push(Line::from(vec![
                     Span::styled("  上下文: ", Style::default().fg(pal().text_muted)),
                     Span::styled(short_sid, Style::default().fg(pal().accent_violet)),
                 ]));
             }
+
+            let content_h = inner.height.saturating_sub(3) as usize;
+            if content_h > info_lines.len() + 1 {
+                info_lines.push(Line::from(Span::styled(
+                    if state.dormant_preview.is_empty() {
+                        "  ── 暂无本地历史摘要（按 Enter 启动新对话） ──"
+                    } else {
+                        "  ── 最近对话预览（未启动子进程） ──"
+                    },
+                    Style::default().fg(pal().border_dim),
+                )));
+                let avail_turns = content_h.saturating_sub(info_lines.len());
+                let turn_max_w = (inner.width as usize).saturating_sub(8).max(8);
+                let skip_n = state.dormant_preview.len().saturating_sub(avail_turns);
+                for turn in state.dormant_preview.iter().skip(skip_n) {
+                    let role_color = if turn.role == "你" {
+                        pal().accent_cyan
+                    } else {
+                        pal().accent_violet
+                    };
+                    let (snippet, _) = truncate_display_width(&turn.text, turn_max_w);
+                    info_lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  {}: ", turn.role),
+                            Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(snippet, Style::default().fg(pal().text_main)),
+                    ]));
+                }
+            }
+
             if inner.height >= 2 {
                 let text_rect = Rect::new(
                     inner.x,
@@ -2475,21 +2518,23 @@ fn draw_help_modal(frame: &mut Frame) {
 
     let rows: &[(&str, &str)] = &[
         ("Alt+P", "打开全局命令面板（模糊搜全部操作与会话）"),
+        ("Alt+W", "打开多 Agent Swarm 并发控制面（一键接管/休眠）"),
+        ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
+        ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
         ("Alt+F", "搜索当前会话终端回滚输出并一键跳转/复制"),
-        ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 多行换行（Alt+↑/↓ 翻历史）"),
+        ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 休眠态唤醒 / 多行换行"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
         ("Alt+Tab / Alt+`", "在最近两个活跃会话之间极速闪切 (MRU)"),
-        ("Alt+J / Alt+K", "上下切换会话"),
+        ("Alt+J / Alt+K", "上下切换会话（休眠会话仅预览不启动进程）"),
+        ("Alt+G / Alt+/", "切换会话筛选（全部/活跃/置顶）/ 实时搜索"),
         ("Alt+M", "草稿态切换 Harness (pi/codex/claude/opencode)"),
-        ("Alt+/", "实时搜索过滤会话（标题 / 目录 / Harness）"),
         ("Alt+C", "OSC 52 一键复制当前会话目录路径（支持 SSH）"),
         ("Alt+B / 拖拽边框", "折叠侧栏 / 鼠标拖拽侧栏右边框实时调宽"),
-        ("Alt+, / [⚙ 设置]", "打开可视化设置浮层"),
-        ("Alt+? / F1", "打开或关闭本快捷键帮助页"),
-        ("右键会话", "置顶 / 重命名 / 复制路径 / 复制输出 / 打开 / 重启 / 删除"),
+        ("Alt+, / Alt+?", "打开可视化设置浮层 / 打开本快捷键帮助页"),
+        ("右键会话", "置顶 / 重命名 / 复制 / 打开 / 重启 / 休眠 / 删除"),
         ("Alt+Q", "退出 Qcin（所有 Ctrl+* / Esc / Tab 均原生透传给 CLI）"),
     ];
 
@@ -3538,6 +3583,10 @@ mod tests {
             assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
             let (md, _, _, _, _, _) = media_modal_rects(frame);
             assert!(md.x + md.width <= w && md.y + md.height <= h);
+            let dc = dormant_card_rect(areas.pty_area);
+            assert!(dc.x + dc.width <= w && dc.y + dc.height <= h);
+            let wb = dormant_wake_btn_rect(areas.pty_area);
+            assert!(wb.x + wb.width <= w && wb.y + wb.height <= h);
         }
 
         let swarm_p = filter_palette_entries(&[], None, "swarm");

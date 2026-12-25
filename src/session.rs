@@ -1417,6 +1417,226 @@ pub fn filter_importable_conversations<'a>(
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewTurn {
+    pub role: &'static str,
+    pub text: String,
+}
+
+/// Read up to the last 64 KiB of a Pi / Claude / Codex `.jsonl` session file
+/// and extract the most recent `max_turns` user/assistant turns without spawning any process.
+pub fn extract_preview_turns_from_jsonl(path: &Path, max_turns: usize) -> Vec<PreviewTurn> {
+    use std::io::{Read, Seek, SeekFrom};
+    if max_turns == 0 {
+        return Vec::new();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return Vec::new();
+    }
+    const TAIL_BYTES: u64 = 65_536;
+    let start = len.saturating_sub(TAIL_BYTES);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut raw = Vec::with_capacity((len - start) as usize);
+    if file.read_to_end(&mut raw).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines_iter = text.lines();
+    if start > 0 {
+        // Drop potentially truncated leading line
+        lines_iter.next();
+    }
+
+    let mut turns: Vec<PreviewTurn> = Vec::new();
+    for line in lines_iter {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        let parsed: Option<(&'static str, String)> = match kind {
+            // Pi format: { "type": "message", "message": { "role": "user"|"assistant", "content": ... } }
+            "message" => {
+                let msg = v.get("message");
+                let role = msg
+                    .and_then(|m| m.get("role"))
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("");
+                let label = match role {
+                    "user" => Some("你"),
+                    "assistant" => Some("AI"),
+                    _ => None,
+                };
+                label.and_then(|r| {
+                    msg.and_then(|m| m.get("content"))
+                        .and_then(extract_json_text)
+                        .map(|t| (r, t))
+                })
+            }
+            // Claude Code format: { "type": "user"|"assistant", "message": { "content": ... } }
+            "user" | "assistant" => {
+                let label = if kind == "user" { "你" } else { "AI" };
+                v.get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(extract_json_text)
+                    .map(|t| (label, t))
+            }
+            // Codex rollout response_item
+            "response_item" => {
+                let p = v.get("payload");
+                let role = p
+                    .and_then(|x| x.get("role"))
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("");
+                let label = match role {
+                    "user" => Some("你"),
+                    "assistant" => Some("AI"),
+                    _ => None,
+                };
+                label.and_then(|r| {
+                    p.and_then(|x| x.get("content"))
+                        .and_then(extract_json_text)
+                        .map(|t| (r, t))
+                })
+            }
+            // Codex event_msg
+            "event_msg" => {
+                let p = v.get("payload");
+                let et = p
+                    .and_then(|x| x.get("type"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("");
+                let label = match et {
+                    "user_message" => Some("你"),
+                    "agent_message" => Some("AI"),
+                    _ => None,
+                };
+                label.and_then(|r| {
+                    p.and_then(|x| x.get("message"))
+                        .and_then(|m| m.as_str())
+                        .map(|t| (r, t.to_string()))
+                })
+            }
+            _ => None,
+        };
+
+        if let Some((role, body)) = parsed {
+            let cleaned = clean_preview_title(&body, 140);
+            if cleaned.is_empty() {
+                continue;
+            }
+            if let Some(last) = turns.last() {
+                if last.role == role && last.text == cleaned {
+                    continue;
+                }
+            }
+            turns.push(PreviewTurn {
+                role,
+                text: cleaned,
+            });
+        }
+    }
+
+    if turns.len() > max_turns {
+        turns.drain(0..turns.len() - max_turns);
+    }
+    turns
+}
+
+fn newest_jsonl_in_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut best: Option<(u64, PathBuf)> = None;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("jsonl"))
+                    .unwrap_or(false)
+            {
+                let mtime = file_mtime_secs(&p);
+                if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                    best = Some((mtime, p));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn resolve_session_jsonl_path(item: &SessionItem) -> Option<PathBuf> {
+    if let Some(ref sid) = item.meta.external_session_id {
+        let p = PathBuf::from(sid);
+        if p.is_file() && sid.ends_with(".jsonl") {
+            return Some(p);
+        }
+    }
+    let home = dirs::home_dir()?;
+    let harness = item.meta.harness.to_ascii_lowercase();
+    if harness == "pi" || harness == "pi-pure" {
+        let agent_dir = std::env::var("PI_CODING_AGENT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join(".pi").join("agent"));
+        let canonical = fs::canonicalize(&item.path).unwrap_or_else(|_| item.path.clone());
+        let encoded = canonical
+            .to_string_lossy()
+            .trim_start_matches(['/', '\\'])
+            .replace(['/', '\\', ':'], "-");
+        let dir = agent_dir.join("sessions").join(format!("--{encoded}--"));
+        return newest_jsonl_in_dir(&dir);
+    }
+    if harness == "claude" {
+        let canonical = fs::canonicalize(&item.path).unwrap_or_else(|_| item.path.clone());
+        let encoded = canonical.to_string_lossy().replace(['/', '\\', ':'], "-");
+        let dir = home.join(".claude").join("projects").join(encoded);
+        if let Some(ref sid) = item.meta.external_session_id {
+            let exact = dir.join(format!("{sid}.jsonl"));
+            if exact.is_file() {
+                return Some(exact);
+            }
+        }
+        return newest_jsonl_in_dir(&dir);
+    }
+    if harness == "codex" {
+        if let Some(ref sid) = item.meta.external_session_id {
+            let codex_root = home.join(".codex").join("sessions");
+            if codex_root.is_dir() {
+                let mut files = Vec::new();
+                collect_files_recursive(&codex_root, 5, &mut files);
+                files.sort_by_key(|a| std::cmp::Reverse(a.1));
+                for (p, _) in files {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        if name.ends_with(".jsonl") && name.contains(sid.as_str()) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Load a read-only tail preview of the last `max_turns` conversation messages for a dormant session.
+pub fn load_session_preview_messages(item: &SessionItem, max_turns: usize) -> Vec<PreviewTurn> {
+    let Some(path) = resolve_session_jsonl_path(item) else {
+        return Vec::new();
+    };
+    extract_preview_turns_from_jsonl(&path, max_turns)
+}
+
 pub fn format_relative_time(ts_secs: u64) -> String {
     let diff = now_secs().saturating_sub(ts_secs);
     if diff < 60 {
@@ -1696,5 +1916,40 @@ mod tests {
             elapsed.as_secs_f64() < 5.0,
             "50k-line streaming stress test too slow: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn extract_preview_turns_reads_pi_claude_and_codex_jsonl_tail() {
+        let dir = std::env::temp_dir().join(format!(
+            "qcin-preview-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("mixed.jsonl");
+        let data = concat!(
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"帮我优化 Qcin 启动速度\"}}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"已完成渲染调度优化，空载 CPU 降至 0%。\"}]}}\n",
+            "{\"type\":\"user\",\"message\":{\"content\":\"继续加上休眠预览\"}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":\"已支持 Alt+Z 一键休眠与零进程预览。\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"验证 Codex 格式\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"Codex 预览解析通过\"}}\n"
+        );
+        fs::write(&p, data).unwrap();
+
+        let all = extract_preview_turns_from_jsonl(&p, 10);
+        assert_eq!(all.len(), 6);
+        assert_eq!(all[0].role, "你");
+        assert!(all[0].text.contains("优化 Qcin"));
+        assert_eq!(all[1].role, "AI");
+        assert!(all[1].text.contains("空载 CPU"));
+        assert_eq!(all[5].role, "AI");
+        assert!(all[5].text.contains("Codex 预览解析通过"));
+
+        let capped = extract_preview_turns_from_jsonl(&p, 2);
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0].role, "你");
+        assert!(capped[0].text.contains("验证 Codex 格式"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
