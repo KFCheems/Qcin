@@ -2028,6 +2028,107 @@ pub fn collect_project_files(root: &Path) -> Vec<String> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedCodeBlock {
+    pub lang: String,
+    pub body: String,
+    pub line_count: usize,
+}
+
+fn strip_tui_quote_prefix(s: &str) -> &str {
+    let mut cur = s.trim_start();
+    while let Some(rest) = cur
+        .strip_prefix('│')
+        .or_else(|| cur.strip_prefix('┃'))
+        .or_else(|| cur.strip_prefix('▎'))
+        .or_else(|| cur.strip_prefix('▌'))
+    {
+        cur = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    cur
+}
+
+/// Extract Markdown fenced code blocks (or `$ ` / `❯ ` shell command fallback)
+/// from ANSI-stripped terminal scrollback lines, returned newest-first.
+pub fn extract_code_blocks_from_lines(lines: &[ScrollbackLine]) -> Vec<ExtractedCodeBlock> {
+    let mut blocks: Vec<ExtractedCodeBlock> = Vec::new();
+    let mut in_fence: Option<(char, String, Vec<String>)> = None;
+
+    for line in lines {
+        let cleaned = strip_tui_quote_prefix(&line.text);
+        let trimmed = cleaned.trim();
+        if let Some((fence_ch, lang, mut buf)) = in_fence.take() {
+            let is_close = (fence_ch == '`' && trimmed.starts_with("```"))
+                || (fence_ch == '~' && trimmed.starts_with("~~~"));
+            if is_close {
+                while buf.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+                    buf.pop();
+                }
+                if !buf.is_empty() {
+                    let body = buf.join("\n");
+                    let line_count = buf.len();
+                    let lang_norm = if lang.is_empty() {
+                        "text".to_string()
+                    } else {
+                        lang
+                    };
+                    if blocks.last().map(|b| b.body.as_str()) != Some(body.as_str()) {
+                        blocks.push(ExtractedCodeBlock {
+                            lang: lang_norm,
+                            body,
+                            line_count,
+                        });
+                    }
+                }
+            } else {
+                buf.push(cleaned.trim_end().to_string());
+                in_fence = Some((fence_ch, lang, buf));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '+')
+                .to_lowercase();
+            in_fence = Some(('`', lang, Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("~~~") {
+            let lang = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '+')
+                .to_lowercase();
+            in_fence = Some(('~', lang, Vec::new()));
+        }
+    }
+
+    if blocks.is_empty() {
+        // Fallback: extract `$ cmd` / `❯ cmd` shell command lines
+        for line in lines {
+            let trimmed = strip_tui_quote_prefix(&line.text).trim();
+            let cmd = trimmed
+                .strip_prefix("$ ")
+                .or_else(|| trimmed.strip_prefix("❯ "))
+                .map(str::trim)
+                .filter(|c| !c.is_empty() && c.len() <= 512);
+            if let Some(c) = cmd {
+                if blocks.last().map(|b| b.body.as_str()) != Some(c) {
+                    blocks.push(ExtractedCodeBlock {
+                        lang: "sh".to_string(),
+                        body: c.to_string(),
+                        line_count: 1,
+                    });
+                }
+            }
+        }
+    }
+
+    blocks.reverse();
+    blocks.truncate(60);
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2620,5 +2721,43 @@ mod tests {
         assert!(!files.iter().any(|f| f.ends_with("too_deep.rs")));
         assert!(!files.iter().any(|f| f.contains("loop_back")));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_code_blocks_parses_fenced_and_shell_fallback_newest_first() {
+        let mk = |arr: &[&str]| -> Vec<ScrollbackLine> {
+            arr.iter()
+                .enumerate()
+                .map(|(i, s)| ScrollbackLine {
+                    line_no: i + 1,
+                    scrollback_offset: 0,
+                    text: (*s).to_string(),
+                })
+                .collect()
+        };
+        let fenced = mk(&[
+            "Here is a command:",
+            "```bash",
+            "cargo test --release",
+            "```",
+            "│ ```rust",
+            "│ fn 中文() { println!(\"ok\"); }",
+            "│ ```",
+            "```python",
+            "unclosed_block_ignored()",
+        ]);
+        let blocks = extract_code_blocks_from_lines(&fenced);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].lang, "rust");
+        assert!(blocks[0].body.contains("fn 中文()"));
+        assert_eq!(blocks[1].lang, "bash");
+        assert_eq!(blocks[1].body, "cargo test --release");
+
+        let shell_only = mk(&["$ git status", "output...", "❯ cargo clippy"]);
+        let sh_blocks = extract_code_blocks_from_lines(&shell_only);
+        assert_eq!(sh_blocks.len(), 2);
+        assert_eq!(sh_blocks[0].lang, "sh");
+        assert_eq!(sh_blocks[0].body, "cargo clippy");
+        assert_eq!(sh_blocks[1].body, "git status");
     }
 }

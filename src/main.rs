@@ -34,11 +34,12 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
     collect_project_files, discover_importable_conversations, expand_tilde_path,
-    export_session_markdown, extract_screen_selection, filter_importable_conversations,
-    inspect_conversation_file, list_dir_candidates, load_session_preview_messages, load_sessions,
-    now_secs, read_git_branch, save_sessions, search_scrollback_lines, sort_sessions,
-    spawn_harness_pty, spawn_shell_pty, DirCandidate, ImportableConversation, PreviewTurn,
-    ScrollbackLine, SessionItem, SessionMeta, SessionRuntime, SessionStatus,
+    export_session_markdown, extract_code_blocks_from_lines, extract_screen_selection,
+    filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
+    load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
+    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty, DirCandidate,
+    ExtractedCodeBlock, ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem,
+    SessionMeta, SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -52,15 +53,15 @@ use swarm::{
     SwarmTarget,
 };
 use ui::{
-    attach_folder_modal_rects, broadcast_modal_rects, compute_layout, confirm_delete_rects,
-    context_menu_rect, count_urgent_sessions, draw, file_picker_modal_rects,
-    filter_palette_entries, filter_project_files, filter_snippets, fork_modal_rects,
-    git_diff_modal_rects, help_modal_rects, import_filter_harness, import_modal_rects,
-    media_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
-    settings_modal_rects, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
-    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
-    IMPORT_FILTER_LABELS,
+    attach_folder_modal_rects, broadcast_modal_rects, code_blocks_modal_rects, compute_layout,
+    confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
+    file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
+    fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
+    import_modal_rects, media_modal_rects, palette_modal_rects, rename_modal_rects,
+    scrollback_modal_rects, settings_modal_rects, snippet_modal_rects, subshell_modal_rects,
+    swarm_modal_rects, theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState,
+    PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
+    CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -236,6 +237,7 @@ struct App {
     project_files: Vec<String>,
     project_files_root: PathBuf,
     snippets: Vec<PromptSnippet>,
+    code_blocks: Vec<ExtractedCodeBlock>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
@@ -305,6 +307,7 @@ impl App {
             project_files: Vec::new(),
             project_files_root: PathBuf::new(),
             snippets: Vec::new(),
+            code_blocks: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
             draft_harness,
@@ -1457,6 +1460,39 @@ impl App {
         }
     }
 
+    fn open_code_blocks_modal(&mut self) {
+        let Some(idx) = self.active_session_index() else {
+            self.set_toast("请先切换到一个运行中的会话再提取代码块");
+            return;
+        };
+        let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) else {
+            self.set_toast("会话未运行，暂无终端输出可提取");
+            return;
+        };
+        let lines = rt.capture_scrollback_lines();
+        self.code_blocks = extract_code_blocks_from_lines(&lines);
+        self.modal = ModalState::CodeBlocks {
+            selected: 0,
+            scroll: 0,
+            preview_scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn send_code_to_subshell(&mut self, code: &str) {
+        if self.subshell.is_none() {
+            self.toggle_subshell();
+        }
+        if let Some(ref sub) = self.subshell {
+            let mut payload = Vec::with_capacity(code.len() + 16);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(code.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            sub.runtime.write_bytes(&payload);
+            self.set_toast("已发送代码块到临时终端（按 Enter 执行）");
+        }
+    }
+
     fn toggle_broadcast_target(&mut self, idx: usize) {
         let Some(id) = self.sessions.get(idx).map(|s| s.meta.name.clone()) else {
             return;
@@ -1615,6 +1651,9 @@ impl App {
                 } else {
                     self.set_toast("请先选中一个会话再分叉");
                 }
+            }
+            PaletteAction::OpenCodeBlocks => {
+                self.open_code_blocks_modal();
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1904,6 +1943,10 @@ impl App {
                     } else {
                         self.set_toast("请先选中一个会话再分叉");
                     }
+                    return;
+                }
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    self.open_code_blocks_modal();
                     return;
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -2294,6 +2337,8 @@ impl App {
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
         let mut do_fork_session: Option<(usize, String)> = None;
+        let mut do_copy_code_block: Option<(String, String)> = None;
+        let mut do_shell_code_block: Option<String> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -2310,6 +2355,7 @@ impl App {
         let fp_list_h = file_picker_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sp_list_h = snippet_modal_rects(self.last_frame).2.height.max(1) as usize;
         let bc_list_h = broadcast_modal_rects(self.last_frame).list.height.max(1) as usize;
+        let cb_list_h = code_blocks_modal_rects(self.last_frame).list.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -3161,6 +3207,61 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::CodeBlocks {
+                selected,
+                scroll,
+                preview_scroll,
+                ..
+            } => {
+                let len = self.code_blocks.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('r') | KeyCode::Char('R') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if len > 0 => {
+                        *selected = (*selected + len - 1) % len;
+                        *preview_scroll = 0;
+                        if *selected < *scroll {
+                            *scroll = *selected;
+                        } else if *selected >= *scroll + cb_list_h {
+                            *scroll = *selected + 1 - cb_list_h;
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if len > 0 => {
+                        *selected = (*selected + 1) % len;
+                        *preview_scroll = 0;
+                        if *selected < *scroll {
+                            *scroll = *selected;
+                        } else if *selected >= *scroll + cb_list_h {
+                            *scroll = *selected + 1 - cb_list_h;
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *preview_scroll = preview_scroll.saturating_sub(8);
+                    }
+                    KeyCode::PageDown => {
+                        *preview_scroll = preview_scroll.saturating_add(8);
+                    }
+                    KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => {
+                        if let Some(b) = self.code_blocks.get(*selected) {
+                            do_copy_code_block = Some((b.lang.clone(), b.body.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Char('t') | KeyCode::Char('T') => {
+                        if let Some(b) = self.code_blocks.get(*selected) {
+                            do_shell_code_block = Some(b.body.clone());
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -3262,6 +3363,13 @@ impl App {
         }
         if let Some((src_idx, harness)) = do_fork_session {
             self.execute_fork_session(src_idx, &harness);
+        }
+        if let Some((lang, body)) = do_copy_code_block {
+            copy_to_clipboard_osc52(&body);
+            self.set_toast(format!("已复制 [{lang}] 代码块 ({} 字节)", body.len()));
+        }
+        if let Some(body) = do_shell_code_block {
+            self.send_code_to_subshell(&body);
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -3381,6 +3489,120 @@ impl App {
                         scroll: ns,
                         hover_target,
                     };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -11. CodeBlocks modal mouse hover, click select/copy, send to subshell, wheel scroll
+        if let ModalState::CodeBlocks {
+            selected,
+            scroll,
+            preview_scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = code_blocks_modal_rects(self.last_frame);
+            let len = self.code_blocks.len();
+            let list_h = (r.list.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.shell_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::CodeBlocks {
+                            selected,
+                            scroll,
+                            preview_scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(r.close_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                        if let Some(b) = self.code_blocks.get(selected) {
+                            let lang = b.lang.clone();
+                            let body = b.body.clone();
+                            self.modal = ModalState::None;
+                            copy_to_clipboard_osc52(&body);
+                            self.set_toast(format!("已复制 [{lang}] 代码块 ({} 字节)", body.len()));
+                        }
+                    } else if in_rect(r.shell_btn, mouse.column, mouse.row) {
+                        if let Some(b) = self.code_blocks.get(selected) {
+                            let body = b.body.clone();
+                            self.modal = ModalState::None;
+                            self.send_code_to_subshell(&body);
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
+                        if idx < len {
+                            if idx == selected {
+                                let lang = self.code_blocks[idx].lang.clone();
+                                let body = self.code_blocks[idx].body.clone();
+                                self.modal = ModalState::None;
+                                copy_to_clipboard_osc52(&body);
+                                self.set_toast(format!(
+                                    "已复制 [{lang}] 代码块 ({} 字节)",
+                                    body.len()
+                                ));
+                            } else {
+                                self.modal = ModalState::CodeBlocks {
+                                    selected: idx,
+                                    scroll,
+                                    preview_scroll: 0,
+                                    hover_target,
+                                };
+                            }
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if in_rect(r.preview, mouse.column, mouse.row) {
+                        self.modal = ModalState::CodeBlocks {
+                            selected,
+                            scroll,
+                            preview_scroll: preview_scroll.saturating_sub(3),
+                            hover_target,
+                        };
+                    } else if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::CodeBlocks {
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            preview_scroll: 0,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if in_rect(r.preview, mouse.column, mouse.row) {
+                        self.modal = ModalState::CodeBlocks {
+                            selected,
+                            scroll,
+                            preview_scroll: preview_scroll.saturating_add(3),
+                            hover_target,
+                        };
+                    } else if scroll + list_h < len {
+                        let ns = scroll + 1;
+                        self.modal = ModalState::CodeBlocks {
+                            selected: selected.max(ns),
+                            scroll: ns,
+                            preview_scroll: 0,
+                            hover_target,
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -5431,6 +5653,7 @@ fn main() -> io::Result<()> {
                     dir_candidates: &app.dir_candidates,
                     project_files: &app.project_files,
                     snippets: &app.snippets,
+                    code_blocks: &app.code_blocks,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),

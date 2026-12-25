@@ -5,8 +5,8 @@ use crate::input::DraftInput;
 use crate::media::{format_bytes_short, MediaCandidate};
 use crate::session::{
     expand_tilde_path, filter_importable_conversations, format_relative_time,
-    search_scrollback_lines, DirCandidate, ImportableConversation, PreviewTurn, ScrollbackLine,
-    SessionItem, SessionRuntime, SessionStatus,
+    search_scrollback_lines, DirCandidate, ExtractedCodeBlock, ImportableConversation,
+    PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
 };
 use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -238,6 +238,7 @@ pub enum PaletteAction {
     OpenSnippets,
     OpenBroadcast,
     ForkActive,
+    OpenCodeBlocks,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -361,6 +362,13 @@ pub enum ModalState {
         harnesses: Vec<String>,
         selected: usize,
         /// Some(10) = fork btn, Some(11) = cancel btn
+        hover_target: Option<u8>,
+    },
+    CodeBlocks {
+        selected: usize,
+        scroll: usize,
+        preview_scroll: usize,
+        /// Some(10) = copy btn, Some(11) = send to subshell btn, Some(12) = close btn
         hover_target: Option<u8>,
     },
 }
@@ -560,6 +568,12 @@ pub fn filter_palette_entries(
             hint: "Alt+Y".to_string(),
             category: "操作",
             action: PaletteAction::ForkActive,
+        },
+        PaletteEntry {
+            label: "提取终端代码块 / 命令 (Code Blocks)".to_string(),
+            hint: "Alt+R".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenCodeBlocks,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -1023,6 +1037,7 @@ pub struct RenderState<'a> {
     pub dir_candidates: &'a [DirCandidate],
     pub project_files: &'a [String],
     pub snippets: &'a [PromptSnippet],
+    pub code_blocks: &'a [ExtractedCodeBlock],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
@@ -1753,6 +1768,63 @@ pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CodeBlocksModalRects {
+    pub modal: Rect,
+    pub list: Rect,
+    pub preview: Rect,
+    pub copy_btn: Rect,
+    pub shell_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn code_blocks_modal_rects(frame: Rect) -> CodeBlocksModalRects {
+    let modal = centered_rect(84, 78, frame);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let body_y = modal.y.saturating_add(1).min(modal_bottom);
+    let body_h = modal_bottom.saturating_sub(body_y.saturating_add(3));
+    let (list, preview) = if inner_w >= 64 {
+        let left_w = ((inner_w as u32 * 38) / 100) as u16;
+        let left_w = left_w.clamp(22.min(inner_w), 40.min(inner_w));
+        let lr = Rect::new(inner_x, body_y, left_w, body_h);
+        let rx = inner_x.saturating_add(left_w + 1).min(right_edge);
+        let rw = right_edge.saturating_sub(rx);
+        let pr = Rect::new(rx, body_y, rw, body_h);
+        (lr, pr)
+    } else {
+        let top_h = (body_h / 2).max(2.min(body_h));
+        let lr = Rect::new(inner_x, body_y, inner_w, top_h);
+        let py = body_y.saturating_add(top_h + 1).min(modal_bottom);
+        let ph = modal_bottom.saturating_sub(py.saturating_add(3));
+        let pr = Rect::new(inner_x, py, inner_w, ph);
+        (lr, pr)
+    };
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let copy_x = inner_x.saturating_add(1).min(right_edge);
+    let copy_w = 18.min(right_edge.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
+    let shell_x = copy_x.saturating_add(copy_w + 2).min(right_edge);
+    let shell_w = 21.min(right_edge.saturating_sub(shell_x));
+    let shell_btn = Rect::new(shell_x, btn_y, shell_w, if shell_w > 0 { btn_h } else { 0 });
+    let close_w = 12.min(inner_w);
+    let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    CodeBlocksModalRects {
+        modal,
+        list,
+        preview,
+        copy_btn,
+        shell_btn,
+        close_btn,
+    }
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -2071,6 +2143,21 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.sessions.get(*src_idx),
                 harnesses,
                 *selected,
+                *hover_target,
+            );
+        }
+        ModalState::CodeBlocks {
+            selected,
+            scroll,
+            preview_scroll,
+            hover_target,
+        } => {
+            draw_code_blocks_modal(
+                frame,
+                state.code_blocks,
+                *selected,
+                *scroll,
+                *preview_scroll,
                 *hover_target,
             );
         }
@@ -3748,6 +3835,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
         ("Alt+X", "多 Agent 并行群发指令（批量派发/注入到多个并发会话）"),
         ("Alt+Y", "同目录分叉新 Agent 会话（切换 Harness 并行协作，绝不删原目录）"),
+        ("Alt+R", "提取当前终端输出中的代码块/命令（一键复制或发送到临时终端）"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
@@ -5562,6 +5650,150 @@ fn draw_fork_modal(
     );
 }
 
+fn draw_code_blocks_modal(
+    frame: &mut Frame,
+    blocks: &[ExtractedCodeBlock],
+    selected: usize,
+    scroll: usize,
+    preview_scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let r = code_blocks_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(
+                " </> 终端代码块提取 ({}) · Enter/双击 复制 · T 发到临时终端 · Esc 关闭 ",
+                blocks.len()
+            ),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, r.modal);
+
+    let list_h = r.list.height as usize;
+    let lw = r.list.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if blocks.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (未检测到 Markdown 代码块或 $ 命令；按 Alt+F 可全文搜索回滚)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (idx, b) in blocks.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+            let first_line = b.body.lines().next().unwrap_or("").trim();
+            let header = format!("#{} [{}·{}行] ", idx + 1, b.lang, b.line_count);
+            let avail = lw.saturating_sub(header.len() + 4);
+            let (snippet, _) = truncate_display_width(first_line, avail);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(
+                    header,
+                    Style::default()
+                        .fg(pal().accent_violet)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    snippet,
+                    Style::default()
+                        .fg(if is_sel { pal().text_main } else { pal().text_muted })
+                        .bg(bg),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), r.list);
+
+    let preview_lines: Vec<Line> = if let Some(b) = blocks.get(selected) {
+        let mut out = vec![Line::from(Span::styled(
+            format!(" [{}] · {} 行 · PgUp/PgDn 滚动预览 ", b.lang, b.line_count),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        for l in b.body.lines() {
+            out.push(Line::from(Span::styled(
+                format!(" {l}"),
+                Style::default().fg(pal().text_main),
+            )));
+        }
+        out
+    } else {
+        vec![Line::from(Span::styled(
+            "  选中左侧代码块后在此预览完整内容。",
+            Style::default().fg(pal().text_muted),
+        ))]
+    };
+    frame.render_widget(
+        Paragraph::new(preview_lines)
+            .scroll((preview_scroll.min(u16::MAX as usize) as u16, 0))
+            .style(Style::default().bg(pal().bg_surface)),
+        r.preview,
+    );
+
+    let has_sel = blocks.get(selected).is_some();
+    let copy_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ⎘ 复制代码块 ] ",
+            Style::default()
+                .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                .bg(if !has_sel {
+                    pal().bg_panel
+                } else if copy_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        r.copy_btn,
+    );
+
+    let shell_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ >_ 发到临时终端 ] ",
+            Style::default()
+                .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                .bg(if !has_sel {
+                    pal().bg_panel
+                } else if shell_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().accent_violet
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        r.shell_btn,
+    );
+
+    let close_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if close_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        r.close_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -5924,9 +6156,15 @@ mod tests {
             let fk = fork_modal_rects(f);
             assert!(fk.modal.x + fk.modal.width <= w && fk.modal.y + fk.modal.height <= h);
             assert!(fk.list.x + fk.list.width <= w && fk.list.y + fk.list.height <= h);
+            let cb = code_blocks_modal_rects(f);
+            assert!(cb.modal.x + cb.modal.width <= w && cb.modal.y + cb.modal.height <= h);
+            assert!(cb.list.x + cb.list.width <= w && cb.list.y + cb.list.height <= h);
+            assert!(cb.preview.x + cb.preview.width <= w && cb.preview.y + cb.preview.height <= h);
         }
         let fork_p = filter_palette_entries(&[], None, "fork");
         assert!(fork_p.iter().any(|e| e.action == PaletteAction::ForkActive));
+        let cb_p = filter_palette_entries(&[], None, "code");
+        assert!(cb_p.iter().any(|e| e.action == PaletteAction::OpenCodeBlocks));
 
         let files: Vec<String> = (0..1500)
             .map(|i| format!("src/模块_{i}/文件_🚀_{i}.rs"))
