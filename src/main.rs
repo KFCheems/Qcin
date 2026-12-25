@@ -54,12 +54,13 @@ use swarm::{
 use ui::{
     attach_folder_modal_rects, broadcast_modal_rects, compute_layout, confirm_delete_rects,
     context_menu_rect, count_urgent_sessions, draw, file_picker_modal_rects,
-    filter_palette_entries, filter_project_files, filter_snippets, git_diff_modal_rects,
-    help_modal_rects, import_filter_harness, import_modal_rects, media_modal_rects,
-    palette_modal_rects, rename_modal_rects, scrollback_modal_rects, settings_modal_rects,
-    snippet_modal_rects, subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView,
-    FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
-    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
+    filter_palette_entries, filter_project_files, filter_snippets, fork_modal_rects,
+    git_diff_modal_rects, help_modal_rects, import_filter_harness, import_modal_rects,
+    media_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
+    settings_modal_rects, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
+    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
+    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -1163,7 +1164,10 @@ impl App {
             7 => {
                 self.export_session_to_md(idx);
             }
-            8 if idx < self.sessions.len() => {
+            8 => {
+                self.open_fork_modal(idx);
+            }
+            9 if idx < self.sessions.len() => {
                 self.modal = ModalState::ConfirmDelete(idx);
             }
             _ => {}
@@ -1412,6 +1416,47 @@ impl App {
         };
     }
 
+    fn open_fork_modal(&mut self, src_idx: usize) {
+        let Some(src) = self.sessions.get(src_idx) else {
+            self.set_toast("请先选中一个会话再分叉");
+            return;
+        };
+        let mut harnesses = self.config.harness_names();
+        if harnesses.is_empty() {
+            harnesses.push(src.meta.harness.clone());
+        }
+        let default_sel = harnesses
+            .iter()
+            .position(|h| h != &src.meta.harness)
+            .unwrap_or(0);
+        self.modal = ModalState::ForkSession {
+            src_idx,
+            harnesses,
+            selected: default_sel,
+            hover_target: None,
+        };
+    }
+
+    fn execute_fork_session(&mut self, src_idx: usize, harness: &str) {
+        let Some(src) = self.sessions.get(src_idx) else {
+            self.set_toast("源会话不存在");
+            return;
+        };
+        let item = build_forked_session_item(src, harness, &self.sessions, now_secs());
+        let new_name = item.meta.name.clone();
+        let new_title = item.meta.title.clone();
+        self.sessions.push(item);
+        sort_sessions(&mut self.sessions);
+        save_sessions(&self.sessions);
+        if let Some(new_idx) = self.sessions.iter().position(|s| s.meta.name == new_name) {
+            self.active_view = ActiveView::Session(new_idx);
+            self.ensure_session_running(new_idx, false);
+            self.resize_active_pty();
+            self.focus = FocusPane::Main;
+            self.set_toast(format!("⑂ 已在同目录分叉启动 [{harness}]: {new_title}"));
+        }
+    }
+
     fn toggle_broadcast_target(&mut self, idx: usize) {
         let Some(id) = self.sessions.get(idx).map(|s| s.meta.name.clone()) else {
             return;
@@ -1563,6 +1608,13 @@ impl App {
             }
             PaletteAction::OpenBroadcast => {
                 self.open_broadcast_modal();
+            }
+            PaletteAction::ForkActive => {
+                if let Some(idx) = self.active_session_index() {
+                    self.open_fork_modal(idx);
+                } else {
+                    self.set_toast("请先选中一个会话再分叉");
+                }
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1844,6 +1896,14 @@ impl App {
                 }
                 KeyCode::Char('x') | KeyCode::Char('X') => {
                     self.open_broadcast_modal();
+                    return;
+                }
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    if let Some(idx) = self.active_session_index() {
+                        self.open_fork_modal(idx);
+                    } else {
+                        self.set_toast("请先选中一个会话再分叉");
+                    }
                     return;
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -2233,6 +2293,7 @@ impl App {
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
+        let mut do_fork_session: Option<(usize, String)> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -2268,6 +2329,7 @@ impl App {
                 KeyCode::Char('o') | KeyCode::Char('O') => exec_ctx = Some((*idx, 4)),
                 KeyCode::Char('z') | KeyCode::Char('Z') => exec_ctx = Some((*idx, 6)),
                 KeyCode::Char('e') | KeyCode::Char('E') => exec_ctx = Some((*idx, 7)),
+                KeyCode::Char('f') | KeyCode::Char('F') => exec_ctx = Some((*idx, 8)),
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     exec_ctx = Some((*idx, CONTEXT_MENU_COUNT - 1))
                 }
@@ -3061,6 +3123,44 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::ForkSession {
+                src_idx,
+                harnesses,
+                selected,
+                ..
+            } => {
+                let len = harnesses.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('y') | KeyCode::Char('Y') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if len > 0 => {
+                        *selected = (*selected + len - 1) % len;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if len > 0 => {
+                        *selected = (*selected + 1) % len;
+                    }
+                    KeyCode::Char(d @ '1'..='9') => {
+                        let i = (d as u8 - b'1') as usize;
+                        if let Some(h) = harnesses.get(i) {
+                            do_fork_session = Some((*src_idx, h.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(h) = harnesses.get(*selected) {
+                            do_fork_session = Some((*src_idx, h.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -3159,6 +3259,9 @@ impl App {
         }
         if let Some((prompt, targets, auto_submit)) = do_broadcast_send {
             self.execute_broadcast(&prompt, &targets, auto_submit);
+        }
+        if let Some((src_idx, harness)) = do_fork_session {
+            self.execute_fork_session(src_idx, &harness);
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -3278,6 +3381,66 @@ impl App {
                         scroll: ns,
                         hover_target,
                     };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -10. ForkSession modal mouse hover, click select/fork, cancel
+        if let ModalState::ForkSession {
+            src_idx,
+            harnesses,
+            selected,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = fork_modal_rects(self.last_frame);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.fork_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.cancel_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::ForkSession {
+                            src_idx,
+                            harnesses,
+                            selected,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(r.cancel_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.fork_btn, mouse.column, mouse.row) {
+                        if let Some(h) = harnesses.get(selected) {
+                            self.modal = ModalState::None;
+                            self.execute_fork_session(src_idx, h);
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = (mouse.row - r.list.y) as usize;
+                        if idx < harnesses.len() {
+                            if idx == selected {
+                                let h = harnesses[idx].clone();
+                                self.modal = ModalState::None;
+                                self.execute_fork_session(src_idx, &h);
+                            } else {
+                                self.modal = ModalState::ForkSession {
+                                    src_idx,
+                                    harnesses,
+                                    selected: idx,
+                                    hover_target,
+                                };
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -5533,6 +5696,47 @@ fn select_broadcast_targets(sessions: &[SessionItem], mode: u8) -> Vec<String> {
     }
 }
 
+fn build_forked_session_item(
+    src: &SessionItem,
+    harness: &str,
+    existing: &[SessionItem],
+    now: u64,
+) -> SessionItem {
+    let base_title_raw = src.meta.display_title();
+    let base_title = base_title_raw
+        .rsplit_once(" · ")
+        .map(|(head, _)| head)
+        .unwrap_or(base_title_raw);
+    let title = format!("{base_title} · {harness}");
+    let mut slug = naming::sanitize_slug(&format!("{}-{harness}", src.meta.name));
+    if slug.is_empty() {
+        slug = format!("fork-{harness}-{}", now % 100_000);
+    }
+    let mut unique_slug = slug.clone();
+    let mut n = 2usize;
+    while existing.iter().any(|s| s.meta.name == unique_slug) {
+        unique_slug = format!("{slug}-{n}");
+        n += 1;
+    }
+    SessionItem {
+        meta: SessionMeta {
+            name: unique_slug,
+            title,
+            harness: harness.to_string(),
+            created_at: now,
+            last_active_at: now,
+            pinned: false,
+            // Always store custom_path so removing a forked session NEVER deletes the shared directory
+            custom_path: Some(src.path.to_string_lossy().to_string()),
+            external_session_id: None,
+        },
+        path: src.path.clone(),
+        runtime: None,
+        cached_status: SessionStatus::Dormant,
+        has_unread: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5726,6 +5930,41 @@ mod tests {
             vec!["s_work", "s_idle", "s_dormant", "s_exit"]
         );
         assert!(select_broadcast_targets(&sessions, 2).is_empty());
+    }
+
+    #[test]
+    fn build_forked_session_item_sets_custom_path_and_avoids_collisions() {
+        let src = SessionItem {
+            meta: SessionMeta {
+                name: "qcin".to_string(),
+                title: "Qcin · pi".to_string(),
+                harness: "pi".to_string(),
+                created_at: 10,
+                last_active_at: 10,
+                pinned: true,
+                custom_path: None,
+                external_session_id: Some("ext-123".to_string()),
+            },
+            path: PathBuf::from("/home/kfcheems/workspace/qcin"),
+            runtime: None,
+            cached_status: SessionStatus::Idle,
+            has_unread: false,
+        };
+        let mut existing = vec![src];
+        let f1 = build_forked_session_item(&existing[0], "codex", &existing, 20);
+        assert_eq!(f1.meta.title, "Qcin · codex");
+        assert_eq!(f1.meta.harness, "codex");
+        assert_eq!(
+            f1.meta.custom_path.as_deref(),
+            Some("/home/kfcheems/workspace/qcin")
+        );
+        assert!(f1.meta.external_session_id.is_none());
+        assert_eq!(f1.meta.name, "qcin-codex");
+
+        existing.push(f1);
+        let f2 = build_forked_session_item(&existing[0], "codex", &existing, 30);
+        assert_eq!(f2.meta.name, "qcin-codex-2");
+        assert!(f2.meta.custom_path.is_some());
     }
 }
 

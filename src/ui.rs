@@ -237,6 +237,7 @@ pub enum PaletteAction {
     OpenFilePicker,
     OpenSnippets,
     OpenBroadcast,
+    ForkActive,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -353,6 +354,13 @@ pub enum ModalState {
         scroll: usize,
         /// Some(0..=2) = quick target pills, Some(3) = auto_submit toggle,
         /// Some(10) = send btn, Some(11) = close btn
+        hover_target: Option<u8>,
+    },
+    ForkSession {
+        src_idx: usize,
+        harnesses: Vec<String>,
+        selected: usize,
+        /// Some(10) = fork btn, Some(11) = cancel btn
         hover_target: Option<u8>,
     },
 }
@@ -546,6 +554,12 @@ pub fn filter_palette_entries(
             hint: "Alt+X".to_string(),
             category: "操作",
             action: PaletteAction::OpenBroadcast,
+        },
+        PaletteEntry {
+            label: "同目录分叉新 Agent (Fork Harness)".to_string(),
+            hint: "Alt+Y".to_string(),
+            category: "操作",
+            action: PaletteAction::ForkActive,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -765,7 +779,7 @@ pub fn filter_snippets<'a>(snippets: &'a [PromptSnippet], query: &str) -> Vec<&'
     scored.into_iter().map(|(_, _, s)| s).collect()
 }
 
-pub const CONTEXT_MENU_COUNT: usize = 9;
+pub const CONTEXT_MENU_COUNT: usize = 10;
 
 pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
     [
@@ -781,6 +795,7 @@ pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CO
         "重启会话 (Restart)",
         "休眠释放内存 (Sleep · Z)",
         "导出为 Markdown (Export · E)",
+        "同目录分叉新 Agent (Fork · F)",
         if is_external {
             "从列表移除 (Unlink)"
         } else {
@@ -1699,6 +1714,45 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ForkModalRects {
+    pub modal: Rect,
+    pub list: Rect,
+    pub fork_btn: Rect,
+    pub cancel_btn: Rect,
+}
+
+pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
+    let w = 62u16.min(frame.width);
+    let h = 14u16.min(frame.height);
+    let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
+    let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 2);
+    let modal = Rect::new(x, y, w, h);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let list_y = modal.y.saturating_add(4).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let fork_x = inner_x.saturating_add(1).min(right_edge);
+    let fork_w = 18.min(right_edge.saturating_sub(fork_x));
+    let fork_btn = Rect::new(fork_x, btn_y, fork_w, if fork_w > 0 { btn_h } else { 0 });
+    let cancel_w = 12.min(inner_w);
+    let cancel_x = right_edge.saturating_sub(cancel_w + 1).max(inner_x).min(right_edge);
+    let cancel_w = cancel_w.min(right_edge.saturating_sub(cancel_x));
+    let cancel_btn = Rect::new(cancel_x, btn_y, cancel_w, if cancel_w > 0 { btn_h } else { 0 });
+    ForkModalRects {
+        modal,
+        list,
+        fork_btn,
+        cancel_btn,
+    }
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -2003,6 +2057,20 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.sessions,
                 *selected,
                 *scroll,
+                *hover_target,
+            );
+        }
+        ModalState::ForkSession {
+            src_idx,
+            harnesses,
+            selected,
+            hover_target,
+        } => {
+            draw_fork_modal(
+                frame,
+                state.sessions.get(*src_idx),
+                harnesses,
+                *selected,
                 *hover_target,
             );
         }
@@ -3679,6 +3747,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
         ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
         ("Alt+X", "多 Agent 并行群发指令（批量派发/注入到多个并发会话）"),
+        ("Alt+Y", "同目录分叉新 Agent 会话（切换 Harness 并行协作，绝不删原目录）"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
@@ -5378,6 +5447,121 @@ fn draw_broadcast_modal(
     );
 }
 
+fn draw_fork_modal(
+    frame: &mut Frame,
+    src: Option<&SessionItem>,
+    harnesses: &[String],
+    selected: usize,
+    hover_target: Option<u8>,
+) {
+    let r = fork_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_violet))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            " ⑂ 同目录分叉新 Agent · 选择 Harness · Enter 启动 ",
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, r.modal);
+
+    let inner_x = r.modal.x.saturating_add(1);
+    let inner_w = r.modal.width.saturating_sub(2);
+    if r.modal.height > 4 && inner_w > 2 {
+        let dir_text = src
+            .map(|s| format!(" 目录: {} (来自 {})", format_short_path(&s.path), s.meta.display_title()))
+            .unwrap_or_else(|| " 目录: (无源会话)".to_string());
+        let (clipped, _) = truncate_display_width(&dir_text, inner_w as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clipped,
+                Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD),
+            ))),
+            Rect::new(inner_x, r.modal.y + 1, inner_w, 1),
+        );
+        let (note, _) = truncate_display_width(
+            " 共享同目录并行开发 · 删除分叉会话仅移除侧栏，绝不删除目录文件",
+            inner_w as usize,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                note,
+                Style::default().fg(pal().text_muted),
+            ))),
+            Rect::new(inner_x, r.modal.y + 2, inner_w, 1),
+        );
+    }
+
+    let cur_harness = src.map(|s| s.meta.harness.as_str()).unwrap_or("");
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, h) in harnesses.iter().enumerate().take(r.list.height as usize) {
+        let is_sel = i == selected;
+        let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+        let tag = short_harness_tag(h);
+        let same_note = if h == cur_harness { "  (当前同源)" } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(
+                if is_sel { " ▶ " } else { "   " },
+                Style::default().fg(pal().accent_cyan).bg(bg),
+            ),
+            Span::styled(
+                format!("{}. ", i + 1),
+                Style::default().fg(pal().text_muted).bg(bg),
+            ),
+            Span::styled(
+                format!("[{tag}] "),
+                Style::default()
+                    .fg(pal().accent_violet)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                h.as_str(),
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(bg)
+                    .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+            Span::styled(same_note, Style::default().fg(pal().text_muted).bg(bg)),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), r.list);
+
+    let fork_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↵ 分叉启动 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if fork_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        r.fork_btn,
+    );
+
+    let cancel_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 取消 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cancel_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        r.cancel_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -5737,7 +5921,12 @@ mod tests {
             assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
             assert!(br.input.x + br.input.width <= w && br.input.y + br.input.height <= h);
             assert!(br.list.x + br.list.width <= w && br.list.y + br.list.height <= h);
+            let fk = fork_modal_rects(f);
+            assert!(fk.modal.x + fk.modal.width <= w && fk.modal.y + fk.modal.height <= h);
+            assert!(fk.list.x + fk.list.width <= w && fk.list.y + fk.list.height <= h);
         }
+        let fork_p = filter_palette_entries(&[], None, "fork");
+        assert!(fork_p.iter().any(|e| e.action == PaletteAction::ForkActive));
 
         let files: Vec<String> = (0..1500)
             .map(|i| format!("src/模块_{i}/文件_🚀_{i}.rs"))
