@@ -178,7 +178,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             extra_args: vec![],
             resume_args: vec![],
             prompt_mode: PromptMode::Paste,
-            config_source: Some("pi".to_string()),
+            config_source: Some("opencode".to_string()),
         },
     );
     map
@@ -310,6 +310,9 @@ impl QcinConfig {
 
         match source {
             "codex" => resolve_from_codex().or_else(resolve_from_pi),
+            "opencode" => resolve_from_opencode()
+                .or_else(resolve_from_pi)
+                .or_else(resolve_from_codex),
             _ => resolve_from_pi().or_else(resolve_from_codex),
         }
     }
@@ -413,6 +416,44 @@ fn resolve_from_codex() -> Option<ResolvedEndpoint> {
     })
 }
 
+fn resolve_from_opencode() -> Option<ResolvedEndpoint> {
+    let path = dirs::home_dir()
+        .map(|h| h.join(".config").join("opencode").join("opencode.json"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            dirs::config_dir()
+                .map(|c| c.join("opencode").join("opencode.json"))
+                .filter(|p| p.is_file())
+        })?;
+    let raw = fs::read_to_string(path).ok()?;
+    parse_opencode_endpoint(&raw)
+}
+
+pub fn parse_opencode_endpoint(raw: &str) -> Option<ResolvedEndpoint> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let model_str = val.get("model")?.as_str()?.trim();
+    let (provider_name, model_id) = model_str.split_once('/')?;
+    if provider_name.is_empty() || model_id.is_empty() {
+        return None;
+    }
+    let options = val.get("provider")?.get(provider_name)?.get("options")?;
+    let base_url = options.get("baseURL")?.as_str()?.trim().to_string();
+    if base_url.is_empty() {
+        return None;
+    }
+    let api_key = options
+        .get("apiKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(ResolvedEndpoint {
+        base_url,
+        model: model_id.to_string(),
+        api_key,
+        source_label: format!("inherit:opencode ({provider_name}/{model_id})"),
+    })
+}
+
 pub fn format_short_path(path: &Path) -> String {
     if let Some(home) = dirs::home_dir() {
         if let Ok(rel) = path.strip_prefix(&home) {
@@ -471,5 +512,29 @@ theme = "Tokyo-Night"
         assert!(QcinConfig::try_load_from_path(&tmp).is_err());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_opencode_endpoint_reads_provider_and_model() {
+        let json = r#"{
+            "model": "magpie/iqoots/group/deepseek-v4.x",
+            "provider": {
+                "magpie": {
+                    "options": {
+                        "baseURL": "http://127.0.0.1:3425/v1",
+                        "apiKey": "magpie"
+                    }
+                }
+            }
+        }"#;
+        let ep = parse_opencode_endpoint(json).expect("opencode endpoint");
+        assert_eq!(ep.base_url, "http://127.0.0.1:3425/v1");
+        assert_eq!(ep.model, "iqoots/group/deepseek-v4.x");
+        assert_eq!(ep.api_key, "magpie");
+        assert_eq!(
+            ep.source_label,
+            "inherit:opencode (magpie/iqoots/group/deepseek-v4.x)"
+        );
+        assert!(parse_opencode_endpoint(r#"{"model":"no-slash"}"#).is_none());
     }
 }

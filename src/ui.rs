@@ -1,4 +1,5 @@
 use crate::config::{format_short_path, normalize_theme_id, NamingMode, QcinConfig};
+use crate::harness::{filter_slash_commands, HarnessProfile};
 use crate::input::DraftInput;
 use crate::media::{format_bytes_short, MediaCandidate};
 use crate::session::{
@@ -10,13 +11,14 @@ use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use std::cell::Cell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
     pub bg_panel: Color,
+    pub bg_surface: Color,
     pub bg_header: Color,
     pub bg_selected: Color,
     pub border_dim: Color,
@@ -36,6 +38,7 @@ impl ThemePalette {
     pub const fn vivid() -> Self {
         Self {
             bg_panel: Color::Rgb(16, 18, 26),
+            bg_surface: Color::Rgb(24, 28, 42),
             bg_header: Color::Rgb(22, 26, 40),
             bg_selected: Color::Rgb(34, 42, 66),
             border_dim: Color::Rgb(60, 68, 92),
@@ -55,6 +58,7 @@ impl ThemePalette {
     pub const fn tokyo() -> Self {
         Self {
             bg_panel: Color::Rgb(26, 27, 38),
+            bg_surface: Color::Rgb(31, 35, 53),
             bg_header: Color::Rgb(36, 40, 59),
             bg_selected: Color::Rgb(47, 53, 73),
             border_dim: Color::Rgb(65, 72, 104),
@@ -74,6 +78,7 @@ impl ThemePalette {
     pub const fn catppuccin() -> Self {
         Self {
             bg_panel: Color::Rgb(30, 30, 46),
+            bg_surface: Color::Rgb(36, 39, 58),
             bg_header: Color::Rgb(24, 24, 37),
             bg_selected: Color::Rgb(49, 50, 68),
             border_dim: Color::Rgb(88, 91, 112),
@@ -93,6 +98,7 @@ impl ThemePalette {
     pub const fn gruvbox() -> Self {
         Self {
             bg_panel: Color::Rgb(40, 40, 40),
+            bg_surface: Color::Rgb(50, 48, 47),
             bg_header: Color::Rgb(29, 32, 33),
             bg_selected: Color::Rgb(60, 56, 54),
             border_dim: Color::Rgb(102, 92, 84),
@@ -112,6 +118,7 @@ impl ThemePalette {
     pub const fn solarized() -> Self {
         Self {
             bg_panel: Color::Rgb(253, 246, 227),
+            bg_surface: Color::Rgb(238, 232, 213),
             bg_header: Color::Rgb(238, 232, 213),
             bg_selected: Color::Rgb(217, 210, 190),
             border_dim: Color::Rgb(147, 161, 161),
@@ -830,6 +837,7 @@ pub struct RenderState<'a> {
     pub visible_indices: &'a [usize],
     pub session_filter: SessionFilter,
     pub sidebar_filter_hover: Option<u8>,
+    pub sidebar_footer_hover: Option<u8>,
     pub search_active: bool,
     pub search_query: &'a str,
     pub active_view: ActiveView,
@@ -839,7 +847,10 @@ pub struct RenderState<'a> {
     pub sidebar_scroll: usize,
     pub draft: &'a DraftInput,
     pub draft_harness: &'a str,
-    pub draft_history_len: usize,
+    pub harness_profile: &'a HarnessProfile,
+    pub slash_query: Option<&'a str>,
+    pub slash_selected: usize,
+    pub slash_scroll: usize,
     pub draft_history_pos: Option<(usize, usize)>,
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
@@ -860,6 +871,176 @@ pub struct RenderState<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct DraftGeometry {
+    pub top_bar: Rect,
+    pub bottom_bar: Rect,
+    pub title_row: Option<Rect>,
+    pub card: Rect,
+    pub text_area: Rect,
+    pub footer_area: Rect,
+    pub harness_btn: Rect,
+    pub hist_prev_btn: Rect,
+    pub hist_next_btn: Rect,
+    pub submit_btn: Rect,
+    pub hint_row: Rect,
+    pub slash_popup: Option<Rect>,
+    pub slash_list_area: Option<Rect>,
+}
+
+pub fn compute_draft_geometry(
+    main_pane: Rect,
+    visual_text_lines: usize,
+    history_browsing: bool,
+    slash_item_count: Option<usize>,
+) -> DraftGeometry {
+    let top_bar = Rect::new(
+        main_pane.x,
+        main_pane.y,
+        main_pane.width,
+        1u16.min(main_pane.height),
+    );
+    let bottom_bar = if main_pane.height >= 3 {
+        Rect::new(
+            main_pane.x,
+            main_pane.y + main_pane.height - 1,
+            main_pane.width,
+            1,
+        )
+    } else {
+        Rect::default()
+    };
+
+    let body_y = main_pane.y + top_bar.height;
+    let body_h = main_pane.height.saturating_sub(top_bar.height + bottom_bar.height);
+    let body = Rect::new(main_pane.x, body_y, main_pane.width, body_h);
+    if body.width == 0 || body.height == 0 {
+        return DraftGeometry {
+            top_bar,
+            bottom_bar,
+            ..DraftGeometry::default()
+        };
+    }
+
+    let card_w = ((body.width as u32 * 84) / 100) as u16;
+    let card_w = card_w
+        .min(84)
+        .max(36u16.min(body.width.saturating_sub(2)))
+        .min(body.width)
+        .max(1);
+    let card_x = body.x + body.width.saturating_sub(card_w) / 2;
+
+    let (top_pad, gap, bottom_pad) = if body.height >= 12 {
+        (1u16, 1u16, 1u16)
+    } else if body.height >= 8 {
+        (1, 0, 0)
+    } else {
+        (0, 0, 0)
+    };
+    let footer_h = 1u16;
+    let chrome = top_pad + gap + footer_h + bottom_pad;
+    let max_text_rows = body.height.saturating_sub(chrome + 3).clamp(1, 7);
+    let text_rows = (visual_text_lines as u16).clamp(2u16.min(max_text_rows), max_text_rows);
+    let card_h = (text_rows + chrome).min(body.height.saturating_sub(1).max(1));
+
+    let avail_y = body.height.saturating_sub(card_h + 1);
+    let card_y = body.y + (avail_y * 36 / 100);
+    let card = Rect::new(card_x, card_y, card_w, card_h);
+
+    let title_row = if card_y >= body.y + 2 && card_w >= 4 {
+        Some(Rect::new(card_x, card_y - 2, card_w, 1))
+    } else {
+        None
+    };
+
+    let pad_l = 2u16.min(card_w.saturating_sub(1));
+    let pad_r = 1u16.min(card_w.saturating_sub(pad_l));
+    let inner_x = card_x + pad_l;
+    let inner_w = card_w.saturating_sub(pad_l + pad_r);
+
+    let text_y = (card_y + top_pad).min(card_y + card_h.saturating_sub(1));
+    let avail_text_h = (card_y + card_h)
+        .saturating_sub(text_y + footer_h + bottom_pad)
+        .max(1);
+    let text_area = if inner_w > 0 && card_h > 0 {
+        Rect::new(inner_x, text_y, inner_w, text_rows.min(avail_text_h))
+    } else {
+        Rect::default()
+    };
+
+    let footer_y = card_y + card_h.saturating_sub(1 + bottom_pad);
+    let footer_area = if inner_w > 0 && footer_y >= card_y && footer_y < card_y + card_h {
+        Rect::new(inner_x, footer_y, inner_w, 1)
+    } else {
+        Rect::default()
+    };
+
+    let harness_w = 16u16.min(footer_area.width);
+    let harness_btn = Rect::new(footer_area.x, footer_area.y, harness_w, footer_area.height);
+    let submit_w = 8u16.min(footer_area.width);
+    let submit_btn = Rect::new(
+        footer_area.x + footer_area.width.saturating_sub(submit_w),
+        footer_area.y,
+        submit_w,
+        footer_area.height,
+    );
+    let (hist_prev_btn, hist_next_btn) =
+        if history_browsing && footer_area.width >= harness_w + submit_w + 14 {
+            let right_end = submit_btn.x.saturating_sub(1);
+            let next_btn = Rect::new(right_end.saturating_sub(3), footer_area.y, 3, 1);
+            let prev_btn = Rect::new(next_btn.x.saturating_sub(11), footer_area.y, 3, 1);
+            (prev_btn, next_btn)
+        } else {
+            (Rect::default(), Rect::default())
+        };
+
+    let hint_row = if card_y + card_h < body.y + body.height {
+        Rect::new(card_x, card_y + card_h, card_w, 1)
+    } else {
+        Rect::default()
+    };
+
+    let (slash_popup, slash_list_area) = if let Some(n) = slash_item_count {
+        let desired_h: u16 = if n == 0 {
+            3
+        } else {
+            (n.min(8) as u16) + 2
+        };
+        let below_y = card_y + card_h;
+        let avail_below = (body.y + body.height).saturating_sub(below_y);
+        let avail_above = card_y.saturating_sub(body.y);
+        let pop = if avail_below >= 4 {
+            let h = desired_h.min(avail_below);
+            Some(Rect::new(card_x, below_y, card_w, h))
+        } else if avail_above >= 4 {
+            let h = desired_h.min(avail_above);
+            Some(Rect::new(card_x, card_y - h, card_w, h))
+        } else {
+            None
+        };
+        let list = pop.map(|p| Rect::new(p.x, p.y + 1, p.width, p.height.saturating_sub(2)));
+        (pop, list)
+    } else {
+        (None, None)
+    };
+
+    DraftGeometry {
+        top_bar,
+        bottom_bar,
+        title_row,
+        card,
+        text_area,
+        footer_area,
+        harness_btn,
+        hist_prev_btn,
+        hist_next_btn,
+        submit_btn,
+        hint_row,
+        slash_popup,
+        slash_list_area,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LayoutAreas {
     pub sidebar: Rect,
     pub sidebar_border_x: u16,
@@ -874,10 +1055,13 @@ pub struct LayoutAreas {
     pub header_urgent_btn: Rect,
     pub header_sleep_btn: Rect,
     pub header_shell_btn: Rect,
+    pub draft_card: Rect,
     pub draft_harness_btn: Rect,
     pub draft_hist_prev_btn: Rect,
     pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
+    pub draft_slash_popup: Rect,
+    pub draft_slash_list: Rect,
     pub pty_area: Rect,
     /// Clickable wake button inside the dormant session preview card.
     pub dormant_wake_btn: Rect,
@@ -920,7 +1104,7 @@ pub fn compute_layout(
         sidebar_import_btn,
         sidebar_settings_btn,
         sidebar_help_btn,
-    ) = if sidebar.width > 2 && sidebar.height > 7 {
+    ) = if sidebar.width > 2 && sidebar.height > 6 {
         let inner = Rect::new(
             sidebar.x + 1,
             sidebar.y + 1,
@@ -944,24 +1128,17 @@ pub fn compute_layout(
             1,
         );
         let search_h: u16 = if search_active { 1 } else { 0 };
-        let footer_h: u16 = 2;
+        let footer_h: u16 = 1;
         let list_y = inner.y + 2 + search_h;
         let list_h = inner.height.saturating_sub(2 + search_h + footer_h);
         let list_area = Rect::new(inner.x, list_y, inner.width, list_h);
         let fy = inner.y + inner.height - 1;
-        let import_btn = Rect::new(inner.x, fy, 9.min(inner.width), 1);
-        let settings_btn = Rect::new(
-            inner.x + 9.min(inner.width),
-            fy,
-            9.min(inner.width.saturating_sub(9)),
-            1,
-        );
-        let help_btn = Rect::new(
-            inner.x + 18.min(inner.width),
-            fy,
-            8.min(inner.width.saturating_sub(18)),
-            1,
-        );
+        let fw0 = third.min(inner.width);
+        let fw1 = third.min(inner.width.saturating_sub(fw0));
+        let fw2 = inner.width.saturating_sub(fw0 + fw1);
+        let import_btn = Rect::new(inner.x, fy, fw0, 1);
+        let settings_btn = Rect::new(inner.x + fw0, fy, fw1, 1);
+        let help_btn = Rect::new(inner.x + fw0 + fw1, fy, fw2, 1);
         (new_btn, [f0, f1, f2], list_area, import_btn, settings_btn, help_btn)
     } else {
         (
@@ -981,19 +1158,19 @@ pub fn compute_layout(
     };
 
     let header_shell_btn = if main_pane.width >= 32 && main_pane.height >= 1 {
-        Rect::new(main_pane.x + main_pane.width - 12, main_pane.y, 12, 1)
+        Rect::new(main_pane.x + main_pane.width - 10, main_pane.y, 10, 1)
     } else {
         Rect::default()
     };
 
     let header_sleep_btn = if main_pane.width >= 48 && main_pane.height >= 1 {
-        Rect::new(header_shell_btn.x.saturating_sub(11), main_pane.y, 11, 1)
+        Rect::new(header_shell_btn.x.saturating_sub(9), main_pane.y, 9, 1)
     } else {
         Rect::default()
     };
 
     let header_urgent_btn = if main_pane.width >= 64 && main_pane.height >= 1 {
-        Rect::new(header_sleep_btn.x.saturating_sub(15), main_pane.y, 15, 1)
+        Rect::new(header_sleep_btn.x.saturating_sub(12), main_pane.y, 12, 1)
     } else {
         Rect::default()
     };
@@ -1009,36 +1186,7 @@ pub fn compute_layout(
         main_pane
     };
 
-    // Draft action buttons positioned below the centered input card
-    let draft_mid = if main_pane.height > 3 {
-        Rect::new(main_pane.x, main_pane.y + 1, main_pane.width, main_pane.height - 3)
-    } else {
-        main_pane
-    };
-    let card = centered_rect(86, 62, draft_mid);
-    let btn_y = (card.y + card.height).min(main_pane.y + main_pane.height.saturating_sub(3));
-    let draft_harness_btn = Rect::new(card.x, btn_y, 20.min(card.width), 1);
-    let (draft_hist_prev_btn, draft_hist_next_btn) = if card.width >= 54 {
-        let hx = card.x + 21;
-        let prev_w = 14u16;
-        let next_w = 5u16;
-        if hx + prev_w + 1 + next_w + 17 <= card.x + card.width {
-            (
-                Rect::new(hx, btn_y, prev_w, 1),
-                Rect::new(hx + prev_w + 1, btn_y, next_w, 1),
-            )
-        } else {
-            (Rect::default(), Rect::default())
-        }
-    } else {
-        (Rect::default(), Rect::default())
-    };
-    let draft_submit_btn = Rect::new(
-        card.x + card.width.saturating_sub(16),
-        btn_y,
-        16.min(card.width),
-        1,
-    );
+    let dg = compute_draft_geometry(main_pane, 2, false, None);
 
     LayoutAreas {
         sidebar,
@@ -1054,10 +1202,13 @@ pub fn compute_layout(
         header_urgent_btn,
         header_sleep_btn,
         header_shell_btn,
-        draft_harness_btn,
-        draft_hist_prev_btn,
-        draft_hist_next_btn,
-        draft_submit_btn,
+        draft_card: dg.card,
+        draft_harness_btn: dg.harness_btn,
+        draft_hist_prev_btn: dg.hist_prev_btn,
+        draft_hist_next_btn: dg.hist_next_btn,
+        draft_submit_btn: dg.submit_btn,
+        draft_slash_popup: dg.slash_popup.unwrap_or_default(),
+        draft_slash_list: dg.slash_list_area.unwrap_or_default(),
         pty_area,
         ime_anchor: None,
         kitty_preview_rect: None,
@@ -1069,10 +1220,18 @@ pub fn dormant_card_rect(pty_area: Rect) -> Rect {
     if pty_area.width < 20 || pty_area.height < 6 {
         return Rect::default();
     }
-    let card_w = (pty_area.width * 88 / 100)
-        .clamp(24.min(pty_area.width), 88.min(pty_area.width.saturating_sub(2)).max(24.min(pty_area.width)));
-    let card_h = (pty_area.height * 82 / 100)
-        .clamp(8.min(pty_area.height), 22.min(pty_area.height.saturating_sub(2)).max(8.min(pty_area.height)));
+    let card_w = (pty_area.width * 84 / 100)
+        .clamp(
+            24.min(pty_area.width),
+            80.min(pty_area.width.saturating_sub(2))
+                .max(24.min(pty_area.width)),
+        );
+    let card_h = (pty_area.height * 76 / 100)
+        .clamp(
+            6.min(pty_area.height),
+            18.min(pty_area.height.saturating_sub(2))
+                .max(6.min(pty_area.height)),
+        );
     let cx = pty_area.x + pty_area.width.saturating_sub(card_w) / 2;
     let cy = pty_area.y + pty_area.height.saturating_sub(card_h) / 2;
     Rect::new(cx, cy, card_w, card_h)
@@ -1080,12 +1239,12 @@ pub fn dormant_card_rect(pty_area: Rect) -> Rect {
 
 pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
     let card = dormant_card_rect(pty_area);
-    if card.width < 12 || card.height < 6 {
+    if card.width < 12 || card.height < 5 {
         return Rect::default();
     }
-    let btn_w = 24.min(card.width.saturating_sub(4));
-    let btn_x = card.x + card.width.saturating_sub(btn_w) / 2;
-    let btn_y = card.y + card.height.saturating_sub(3);
+    let btn_w = 22.min(card.width.saturating_sub(4));
+    let btn_x = card.x + 2.min(card.width.saturating_sub(btn_w));
+    let btn_y = card.y + card.height.saturating_sub(2);
     Rect::new(btn_x, btn_y, btn_w, 1)
 }
 
@@ -1252,7 +1411,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     }
 
     match state.active_view {
-        ActiveView::Draft => draw_draft(frame, areas, state),
+        ActiveView::Draft => draw_draft(frame, &mut areas, state),
         ActiveView::Session(idx) => {
             if state
                 .sessions
@@ -1456,7 +1615,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         return;
     }
 
-    // Pinned [+ New Session] row
+    // Pinned [+ New] row (left label, right shortcut hint)
     let is_draft = state.active_view == ActiveView::Draft;
     let new_style = if is_draft {
         Style::default()
@@ -1468,12 +1627,30 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             .fg(pal().accent_violet)
             .add_modifier(Modifier::BOLD)
     };
-    let new_line = Line::from(vec![
-        Span::styled(" + New Session", new_style),
-        Span::styled("   Alt+N", Style::default().fg(pal().text_muted)),
-    ]);
+    let new_bg = if is_draft {
+        pal().bg_selected
+    } else {
+        pal().bg_panel
+    };
+    let new_w = areas.sidebar_new_btn.width as usize;
+    let left_lbl = " + New";
+    let right_lbl = "Alt+N ";
+    let left_w = unicode_width::UnicodeWidthStr::width(left_lbl);
+    let right_w = unicode_width::UnicodeWidthStr::width(right_lbl);
+    let new_line = if new_w > left_w + right_w {
+        Line::from(vec![
+            Span::styled(left_lbl, new_style),
+            Span::styled(
+                " ".repeat(new_w - left_w - right_w),
+                Style::default().bg(new_bg),
+            ),
+            Span::styled(right_lbl, Style::default().fg(pal().text_muted).bg(new_bg)),
+        ])
+    } else {
+        Line::from(Span::styled(left_lbl, new_style))
+    };
     frame.render_widget(
-        Paragraph::new(new_line).style(new_style),
+        Paragraph::new(new_line).style(Style::default().bg(new_bg)),
         areas.sidebar_new_btn,
     );
 
@@ -1484,10 +1661,32 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         .filter(|s| SessionFilter::Active.matches(s))
         .count();
     let pinned_cnt = state.sessions.iter().filter(|s| s.meta.pinned).count();
+    let total_cnt = state.sessions.len();
     let filter_pills = [
-        (SessionFilter::All, format!(" 全部{}", state.sessions.len())),
-        (SessionFilter::Active, format!(" 活跃{active_cnt}")),
-        (SessionFilter::Pinned, format!(" 置顶{pinned_cnt}")),
+        (
+            SessionFilter::All,
+            if total_cnt > 0 {
+                format!(" 全部 {total_cnt}")
+            } else {
+                " 全部".to_string()
+            },
+        ),
+        (
+            SessionFilter::Active,
+            if active_cnt > 0 {
+                format!(" 活跃 {active_cnt}")
+            } else {
+                " 活跃".to_string()
+            },
+        ),
+        (
+            SessionFilter::Pinned,
+            if pinned_cnt > 0 {
+                format!(" 置顶 {pinned_cnt}")
+            } else {
+                " 置顶".to_string()
+            },
+        ),
     ];
     for (i, (flt, text)) in filter_pills.iter().enumerate() {
         let r = areas.sidebar_filter_btns[i];
@@ -1639,37 +1838,31 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
 
     frame.render_widget(Paragraph::new(lines), list_area);
 
-    // Footer keybinds + clickable Settings button
-    let footer_area = Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 2);
-    let footer = vec![
-        Line::from(vec![
-            Span::styled("右键", Style::default().fg(pal().accent_cyan)),
-            Span::styled(" 菜单  ", Style::default().fg(pal().text_muted)),
-            Span::styled("Alt+/", Style::default().fg(pal().accent_cyan)),
-            Span::styled(" 搜索", Style::default().fg(pal().text_muted)),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                " [↓ 导入]",
-                Style::default()
-                    .fg(pal().status_working)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                " [⚙ 设置]",
-                Style::default()
-                    .fg(pal().accent_violet)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                " [? 帮助]",
-                Style::default()
-                    .fg(pal().accent_cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
+    // Compact 1-row footer split cleanly in thirds (no ambiguous-width emojis or brackets)
+    let footer_btns = [
+        (areas.sidebar_import_btn, " 导入 ", pal().status_working),
+        (areas.sidebar_settings_btn, " 设置 ", pal().accent_violet),
+        (areas.sidebar_help_btn, " 帮助 ", pal().accent_cyan),
     ];
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    for (i, (rect, label, accent)) in footer_btns.iter().enumerate() {
+        if rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+        let hovered = state.sidebar_footer_hover == Some(i as u8);
+        let style = if hovered {
+            Style::default()
+                .fg(*accent)
+                .bg(pal().bg_selected)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().text_muted).bg(pal().bg_panel)
+        };
+        let (lbl_fit, lbl_w) = truncate_display_width(label, rect.width as usize);
+        let pad_l = (rect.width as usize).saturating_sub(lbl_w) / 2;
+        let pad_r = (rect.width as usize).saturating_sub(lbl_w + pad_l);
+        let text = format!("{}{lbl_fit}{}", " ".repeat(pad_l), " ".repeat(pad_r));
+        frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), *rect);
+    }
 }
 
 pub fn count_urgent_sessions(sessions: &[SessionItem], active_view: ActiveView) -> usize {
@@ -1687,7 +1880,7 @@ pub fn count_urgent_sessions(sessions: &[SessionItem], active_view: ActiveView) 
 }
 
 fn draw_header_urgent_btn(frame: &mut Frame, area: Rect, count: usize, hovered: bool) {
-    if count == 0 || area.width < 13 || area.height == 0 {
+    if count == 0 || area.width < 11 || area.height == 0 {
         return;
     }
     let bg = if hovered {
@@ -1695,12 +1888,13 @@ fn draw_header_urgent_btn(frame: &mut Frame, area: Rect, count: usize, hovered: 
     } else {
         pal().status_blocked
     };
-    let label = format!(" [ 🔔 {count} 待处理 ]");
+    let label = format!(" {count} 待处理 ");
+    let (fit, _) = truncate_display_width(&label, area.width as usize);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            label,
+            fit,
             Style::default()
-                .fg(Color::Rgb(12, 14, 22))
+                .fg(pal().bg_panel)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ))),
@@ -1708,219 +1902,590 @@ fn draw_header_urgent_btn(frame: &mut Frame, area: Rect, count: usize, hovered: 
     );
 }
 
-fn draw_draft(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
+struct WrappedLine {
+    text: String,
+    start_char: usize,
+}
+
+fn wrap_draft_lines(
+    text: &str,
+    cursor_char_idx: usize,
+    max_w: usize,
+) -> (Vec<WrappedLine>, usize, usize) {
+    use unicode_width::UnicodeWidthChar;
+    let width = max_w.max(1);
+    let mut lines: Vec<WrappedLine> = Vec::new();
+    let mut cur_line = String::new();
+    let mut cur_start = 0usize;
+    let mut cur_w = 0usize;
+    let mut vis_cur_row = 0usize;
+    let mut vis_cur_col = 0usize;
+    let mut cursor_placed = false;
+
+    for (ci, ch) in text.chars().enumerate() {
+        if ci == cursor_char_idx {
+            vis_cur_row = lines.len();
+            vis_cur_col = cur_w.min(width.saturating_sub(1));
+            cursor_placed = true;
+        }
+        if ch == '\n' {
+            lines.push(WrappedLine {
+                text: std::mem::take(&mut cur_line),
+                start_char: cur_start,
+            });
+            cur_start = ci + 1;
+            cur_w = 0;
+            continue;
+        }
+        let cw = ch.width().unwrap_or(0);
+        if cur_w > 0 && cur_w + cw > width {
+            lines.push(WrappedLine {
+                text: std::mem::take(&mut cur_line),
+                start_char: cur_start,
+            });
+            cur_start = ci;
+            cur_w = 0;
+            if ci == cursor_char_idx {
+                vis_cur_row = lines.len();
+                vis_cur_col = 0;
+            }
+        }
+        cur_line.push(ch);
+        cur_w += cw;
+    }
+
+    if !cursor_placed {
+        if cur_w >= width && width > 0 {
+            vis_cur_row = lines.len();
+            vis_cur_col = width.saturating_sub(1);
+        } else {
+            vis_cur_row = lines.len();
+            vis_cur_col = cur_w;
+        }
+    }
+
+    lines.push(WrappedLine {
+        text: cur_line,
+        start_char: cur_start,
+    });
+    (lines, vis_cur_row, vis_cur_col)
+}
+
+fn fill_rect_bg(frame: &mut Frame, rect: Rect, bg: Color) {
+    let buf = frame.buffer_mut();
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        for x in rect.x..rect.x.saturating_add(rect.width) {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(" ");
+                cell.set_style(Style::default().bg(bg));
+            }
+        }
+    }
+}
+
+fn paint_left_stripe(frame: &mut Frame, rect: Rect, fg: Color, bg: Color, ch: &str) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    let buf = frame.buffer_mut();
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        if let Some(cell) = buf.cell_mut((rect.x, y)) {
+            cell.set_symbol(ch);
+            cell.set_style(Style::default().fg(fg).bg(bg));
+        }
+    }
+}
+
+fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     let area = areas.main_pane;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(8),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let slash_matches = state
+        .slash_query
+        .map(|q| filter_slash_commands(&state.harness_profile.commands, q));
+    let slash_count = slash_matches.as_ref().map(|m| m.len());
 
-    let ws_short = format_short_path(&state.config.resolved_workspace_dir());
-    let naming_info = state
-        .config
-        .resolve_naming_endpoint(state.draft_harness)
-        .map(|e| e.source_label)
-        .unwrap_or_else(|| "local-fallback".to_string());
-
-    let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
-    let top = Line::from(vec![
-        Span::styled(toggle_icon, Style::default().fg(pal().accent_cyan).bg(pal().bg_header)),
-        Span::styled(
-            " NEW ",
-            Style::default()
-                .fg(Color::Rgb(12, 14, 22))
-                .bg(pal().status_working)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {ws_short}/<auto>  "),
-            Style::default().fg(pal().text_main),
-        ),
-        Span::styled(
-            format!("[{}]", state.draft_harness),
-            Style::default()
-                .fg(pal().accent_cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  Alt+M 切换", Style::default().fg(pal().text_muted)),
-    ]);
-    frame.render_widget(Paragraph::new(top).style(Style::default().bg(pal().bg_header)), chunks[0]);
-    let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
-    draw_header_urgent_btn(
-        frame,
-        areas.header_urgent_btn,
-        urgent_cnt,
-        state.header_urgent_hovered,
+    // Compute preliminary geometry to get exact soft-wrap width, then refine with visual line count
+    let prelim = compute_draft_geometry(area, 2, state.draft_history_pos.is_some(), slash_count);
+    let wrap_w = prelim.text_area.width.max(1) as usize;
+    let (wrapped, vis_cur_row, vis_cur_col) =
+        wrap_draft_lines(&state.draft.text, state.draft.cursor, wrap_w);
+    let visual_lines = if state.draft.text.is_empty() {
+        2
+    } else {
+        wrapped.len().max(2)
+    };
+    let geom = compute_draft_geometry(
+        area,
+        visual_lines,
+        state.draft_history_pos.is_some(),
+        slash_count,
     );
 
-    // Center input card
-    let center = centered_rect(86, 62, chunks[1]);
-    let border_color = if state.focus == FocusPane::Main {
+    areas.draft_card = geom.card;
+    areas.draft_slash_popup = geom.slash_popup.unwrap_or_default();
+    areas.draft_slash_list = geom.slash_list_area.unwrap_or_default();
+
+    // Minimal top bar: only the sidebar toggle glyph (plus urgent badge if a background session waits)
+    if geom.top_bar.height > 0 && geom.top_bar.width > 0 {
+        let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                toggle_icon,
+                Style::default().fg(pal().text_muted),
+            ))),
+            geom.top_bar,
+        );
+        let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
+        draw_header_urgent_btn(
+            frame,
+            areas.header_urgent_btn,
+            urgent_cnt,
+            state.header_urgent_hovered,
+        );
+    }
+
+    // Quiet 1-line brand mark (no giant ASCII logo)
+    if let Some(title_row) = geom.title_row {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "qcin",
+                Style::default()
+                    .fg(pal().text_muted)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            title_row,
+        );
+    }
+
+    // OpenCode-style elevated composer card with left accent bar
+    let accent_color = if state.focus == FocusPane::Main {
         pal().border_active
     } else {
         pal().border_dim
     };
+    fill_rect_bg(frame, geom.card, pal().bg_surface);
+    paint_left_stripe(frame, geom.card, accent_color, pal().bg_surface, "▌");
 
-    let title = format!(" Qcin — 输入任务并回车 0ms 秒启 ({}) ", state.draft_harness);
+    // Composer text / placeholder
+    let text_h = geom.text_area.height as usize;
+    let mut scroll_y = 0usize;
+    if geom.text_area.width > 0 && text_h > 0 {
+        if state.draft.text.is_empty() {
+            let placeholder = format!("输入任务，或输入 / 使用 {} 斜杠命令…", state.draft_harness);
+            let (fit, _) = truncate_display_width(&placeholder, geom.text_area.width as usize);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    fit,
+                    Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                ))),
+                geom.text_area,
+            );
+        } else {
+            if vis_cur_row >= text_h {
+                scroll_y = vis_cur_row + 1 - text_h;
+            }
+            let slash_token_end_char = if state.draft.text.starts_with('/') {
+                state
+                    .draft
+                    .text
+                    .chars()
+                    .take_while(|c| !c.is_whitespace())
+                    .count()
+            } else {
+                0
+            };
 
-    let input_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(pal().bg_panel))
-        .title(Span::styled(
-            title,
-            Style::default().fg(pal().accent_cyan).add_modifier(Modifier::BOLD),
-        ));
+            let render_lines: Vec<Line> = wrapped
+                .iter()
+                .skip(scroll_y)
+                .take(text_h)
+                .map(|wl| {
+                    if slash_token_end_char == 0 || wl.start_char >= slash_token_end_char {
+                        return Line::from(Span::styled(
+                            wl.text.as_str(),
+                            Style::default().fg(pal().text_main).bg(pal().bg_surface),
+                        ));
+                    }
+                    let cmd_chars = slash_token_end_char.saturating_sub(wl.start_char);
+                    let split_byte = wl
+                        .text
+                        .char_indices()
+                        .nth(cmd_chars)
+                        .map(|(b, _)| b)
+                        .unwrap_or(wl.text.len());
+                    let (head, tail) = wl.text.split_at(split_byte);
+                    let mut spans = vec![Span::styled(
+                        head,
+                        Style::default()
+                            .fg(pal().accent_cyan)
+                            .bg(pal().bg_surface)
+                            .add_modifier(Modifier::BOLD),
+                    )];
+                    if !tail.is_empty() {
+                        spans.push(Span::styled(
+                            tail,
+                            Style::default().fg(pal().text_main).bg(pal().bg_surface),
+                        ));
+                    }
+                    Line::from(spans)
+                })
+                .collect();
 
-    let inner = input_block.inner(center);
-    frame.render_widget(input_block, center);
-
-    if state.draft.text.is_empty() {
-        let placeholder = vec![
-            Line::from(Span::styled(
-                "直接输入你的任务指令，回车 0ms 秒启 CLI，后台自动 AI 命名...",
-                Style::default().fg(pal().text_muted),
-            )),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Enter", Style::default().fg(pal().accent_cyan)),
-                Span::styled(" 发送启动   ", Style::default().fg(pal().text_muted)),
-                Span::styled("Shift/Alt+Enter", Style::default().fg(pal().accent_cyan)),
-                Span::styled(" 换行   ", Style::default().fg(pal().text_muted)),
-                Span::styled("Alt+M", Style::default().fg(pal().accent_violet)),
-                Span::styled(" 切换 Harness   ", Style::default().fg(pal().text_muted)),
-                Span::styled("Alt+↑/↓", Style::default().fg(pal().accent_cyan)),
-                Span::styled(" 翻阅历史", Style::default().fg(pal().text_muted)),
-            ]),
-        ];
-        frame.render_widget(
-            Paragraph::new(placeholder).wrap(Wrap { trim: false }),
-            inner,
-        );
-    } else {
-        let para = Paragraph::new(state.draft.text.as_str())
-            .style(Style::default().fg(pal().text_main))
-            .wrap(Wrap { trim: false });
-        frame.render_widget(para, inner);
+            frame.render_widget(Paragraph::new(render_lines), geom.text_area);
+        }
     }
 
-    // Clickable Harness pill, Draft History buttons & Submit button right below card
-    if areas.draft_harness_btn.width > 4 {
+    // Integrated single-line composer footer: `<harness> ▾  model · detail      [‹ cur/tot ›]  ↵ 发送`
+    areas.draft_harness_btn = Rect::default();
+    areas.draft_hist_prev_btn = Rect::default();
+    areas.draft_hist_next_btn = Rect::default();
+    areas.draft_submit_btn = Rect::default();
+
+    if geom.footer_area.width > 0 && geom.footer_area.height > 0 {
+        let fa = geom.footer_area;
+        let fw = fa.width as usize;
+
+        // 1. Left: harness selector pill
+        let h_label = format!("{} ▾", state.draft_harness);
+        let h_w = unicode_width::UnicodeWidthStr::width(h_label.as_str()).min(fw);
         let h_bg = if state.draft_hover_btn == Some(0) {
-            Color::Rgb(42, 54, 84)
-        } else {
             pal().bg_selected
+        } else {
+            pal().bg_surface
         };
+        let (h_fit, h_used) = truncate_display_width(&h_label, h_w);
+        let h_rect = Rect::new(fa.x, fa.y, h_used as u16, 1);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                format!(" Harness: {} ▾ ", state.draft_harness),
+                h_fit,
                 Style::default()
                     .fg(pal().accent_cyan)
                     .bg(h_bg)
                     .add_modifier(Modifier::BOLD),
             ))),
-            areas.draft_harness_btn,
+            h_rect,
         );
-    }
-    if state.draft_history_len > 0 && areas.draft_hist_prev_btn.width > 4 {
-        let prev_label = match state.draft_history_pos {
-            Some((cur, tot)) => format!(" ◀ 历史 {cur}/{tot} "),
-            None => format!(" ◀ 历史 ({}) ", state.draft_history_len),
-        };
-        let prev_bg = if state.draft_hover_btn == Some(1) {
-            Color::Rgb(42, 54, 84)
+        areas.draft_harness_btn = h_rect;
+
+        // 2. Right: submit cue
+        let is_slash_prompt = state.draft.text.trim_start().starts_with('/');
+        let submit_label = if state.draft.is_empty() {
+            " ↵ "
+        } else if is_slash_prompt {
+            " ↵ 执行 "
         } else {
-            pal().bg_selected
+            " ↵ 发送 "
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                prev_label,
-                Style::default()
-                    .fg(pal().accent_violet)
-                    .bg(prev_bg)
-                    .add_modifier(Modifier::BOLD),
-            ))),
-            areas.draft_hist_prev_btn,
-        );
-        if areas.draft_hist_next_btn.width >= 3 {
-            let next_active = state.draft_history_pos.is_some();
-            let next_bg = if state.draft_hover_btn == Some(2) && next_active {
-                Color::Rgb(42, 54, 84)
-            } else {
-                pal().bg_selected
-            };
-            let next_fg = if next_active {
-                pal().accent_violet
-            } else {
-                pal().text_muted
-            };
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    "  ▶  ",
-                    Style::default()
-                        .fg(next_fg)
-                        .bg(next_bg)
-                        .add_modifier(Modifier::BOLD),
-                ))),
-                areas.draft_hist_next_btn,
+        let sub_w = unicode_width::UnicodeWidthStr::width(submit_label).min(fw.saturating_sub(h_used));
+        if sub_w > 0 {
+            let sub_rect = Rect::new(
+                fa.x + fa.width.saturating_sub(sub_w as u16),
+                fa.y,
+                sub_w as u16,
+                1,
             );
+            let sub_style = if state.draft.is_empty() {
+                Style::default().fg(pal().text_muted).bg(pal().bg_surface)
+            } else if state.draft_hover_btn == Some(3) {
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(pal().status_working)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(pal().status_working)
+                    .bg(pal().bg_surface)
+                    .add_modifier(Modifier::BOLD)
+            };
+            let (s_fit, _) = truncate_display_width(submit_label, sub_w);
+            frame.render_widget(Paragraph::new(Line::from(Span::styled(s_fit, sub_style))), sub_rect);
+            areas.draft_submit_btn = sub_rect;
+        }
+
+        // 3. Optional compact history stepper (ONLY visible while browsing history)
+        let mut right_limit_x = if areas.draft_submit_btn.width > 0 {
+            areas.draft_submit_btn.x
+        } else {
+            fa.x + fa.width
+        };
+        if let Some((cur, tot)) = state.draft_history_pos {
+            let mid_lbl = format!(" {cur}/{tot} ");
+            let mid_w = unicode_width::UnicodeWidthStr::width(mid_lbl.as_str());
+            let ctrl_total = 3 + mid_w + 3;
+            let free_cols = right_limit_x.saturating_sub(h_rect.x + h_rect.width) as usize;
+            if free_cols >= ctrl_total + 2 {
+                let next_x = right_limit_x.saturating_sub(4);
+                let next_rect = Rect::new(next_x, fa.y, 3, 1);
+                let mid_x = next_x.saturating_sub(mid_w as u16);
+                let mid_rect = Rect::new(mid_x, fa.y, mid_w as u16, 1);
+                let prev_x = mid_x.saturating_sub(3);
+                let prev_rect = Rect::new(prev_x, fa.y, 3, 1);
+
+                let prev_bg = if state.draft_hover_btn == Some(1) {
+                    pal().bg_selected
+                } else {
+                    pal().bg_surface
+                };
+                let next_bg = if state.draft_hover_btn == Some(2) {
+                    pal().bg_selected
+                } else {
+                    pal().bg_surface
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " ‹ ",
+                        Style::default().fg(pal().accent_violet).bg(prev_bg),
+                    ))),
+                    prev_rect,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        mid_lbl,
+                        Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                    ))),
+                    mid_rect,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " › ",
+                        Style::default().fg(pal().accent_violet).bg(next_bg),
+                    ))),
+                    next_rect,
+                );
+                areas.draft_hist_prev_btn = prev_rect;
+                areas.draft_hist_next_btn = next_rect;
+                right_limit_x = prev_x;
+            }
+        }
+
+        // 4. Middle: live harness model/effort summary (strictly truncated, never wraps)
+        let sum_start_x = h_rect.x + h_rect.width + 2;
+        if right_limit_x > sum_start_x + 2 {
+            let max_sum_w = (right_limit_x - sum_start_x - 1) as usize;
+            let summary = state.harness_profile.display_summary();
+            if !summary.is_empty() {
+                let (fit, _) = truncate_display_width(&summary, max_sum_w);
+                let sum_rect = Rect::new(sum_start_x, fa.y, max_sum_w as u16, 1);
+                let styled_line = if let Some((model_part, detail_part)) = fit.split_once(" · ") {
+                    Line::from(vec![
+                        Span::styled(
+                            model_part,
+                            Style::default().fg(pal().text_main).bg(pal().bg_surface),
+                        ),
+                        Span::styled(
+                            format!(" · {detail_part}"),
+                            Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                        ),
+                    ])
+                } else {
+                    Line::from(Span::styled(
+                        fit,
+                        Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                    ))
+                };
+                frame.render_widget(Paragraph::new(styled_line), sum_rect);
+            }
         }
     }
-    if areas.draft_submit_btn.width > 4 {
-        let submit_bg = if state.draft.is_empty() {
-            Color::Rgb(48, 54, 72)
-        } else if state.draft_hover_btn == Some(3) {
-            Color::Rgb(110, 255, 190)
+
+    // Slash command autocomplete popup OR quiet 1-line OpenCode-style hint row
+    if let (Some(q), Some(matches), Some(pop), Some(list_area)) = (
+        state.slash_query,
+        slash_matches.as_ref(),
+        geom.slash_popup,
+        geom.slash_list_area,
+    ) {
+        frame.render_widget(Clear, pop);
+        fill_rect_bg(frame, pop, pal().bg_header);
+        paint_left_stripe(frame, pop, pal().accent_cyan, pal().bg_header, "│");
+
+        if pop.width > 1 {
+            let div_rect = Rect::new(pop.x + 1, pop.y, pop.width - 1, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "─".repeat(div_rect.width as usize),
+                    Style::default().fg(pal().border_dim).bg(pal().bg_header),
+                )),
+                div_rect,
+            );
+        }
+
+        let list_h = list_area.height as usize;
+        if matches.is_empty() {
+            if list_h > 0 && list_area.width > 2 {
+                let msg = format!(" 未匹配内置命令 · Enter 直接发送 /{q} 给 {}", state.draft_harness);
+                let (fit, _) = truncate_display_width(&msg, list_area.width.saturating_sub(2) as usize);
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        fit,
+                        Style::default().fg(pal().text_muted).bg(pal().bg_header),
+                    ))),
+                    Rect::new(list_area.x + 2, list_area.y, list_area.width - 2, 1),
+                );
+            }
+        } else if list_h > 0 && list_area.width > 4 {
+            let selected = state.slash_selected.min(matches.len().saturating_sub(1));
+            let row_inner_x = list_area.x + 1;
+            let row_inner_w = list_area.width.saturating_sub(1) as usize;
+            let cmd_col_w = 22usize.min(row_inner_w / 2).max(10);
+
+            let mut rows: Vec<Line> = Vec::with_capacity(list_h);
+            for (rel, cmd) in matches.iter().skip(state.slash_scroll).take(list_h).enumerate() {
+                let abs = state.slash_scroll + rel;
+                let is_sel = abs == selected;
+                let row_bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+
+                let cmd_name = format!(" /{}", cmd.name);
+                let (cmd_fit, cmd_used) = truncate_display_width(&cmd_name, cmd_col_w);
+                let badge = cmd.source.badge();
+                let badge_txt = badge.map(|b| format!(" {b} ")).unwrap_or_default();
+                let badge_w = unicode_width::UnicodeWidthStr::width(badge_txt.as_str());
+
+                let arg_txt = cmd
+                    .arg_hint
+                    .as_deref()
+                    .map(|a| format!(" {a}"))
+                    .unwrap_or_default();
+                let arg_budget = cmd_col_w.saturating_sub(cmd_used);
+                let (arg_fit, arg_used) = if !arg_txt.is_empty() && arg_budget >= 4 {
+                    truncate_display_width(&arg_txt, arg_budget)
+                } else {
+                    (String::new(), 0)
+                };
+                let left_pad = cmd_col_w.saturating_sub(cmd_used + arg_used);
+
+                let desc_budget = row_inner_w.saturating_sub(cmd_col_w + 1 + badge_w + 1);
+                let (desc_fit, desc_used) = truncate_display_width(&cmd.description, desc_budget);
+                let mid_pad = row_inner_w.saturating_sub(cmd_col_w + 1 + desc_used + badge_w);
+
+                let mut spans = vec![
+                    Span::styled(
+                        cmd_fit,
+                        Style::default()
+                            .fg(pal().accent_cyan)
+                            .bg(row_bg)
+                            .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
+                    ),
+                    Span::styled(
+                        arg_fit,
+                        Style::default().fg(pal().text_muted).bg(row_bg),
+                    ),
+                    Span::styled(" ".repeat(left_pad + 1), Style::default().bg(row_bg)),
+                    Span::styled(
+                        desc_fit,
+                        Style::default()
+                            .fg(if is_sel { pal().text_main } else { pal().text_muted })
+                            .bg(row_bg),
+                    ),
+                    Span::styled(" ".repeat(mid_pad), Style::default().bg(row_bg)),
+                ];
+                if let Some(b) = badge {
+                    let b_fg = match b {
+                        "skill" => pal().accent_violet,
+                        "ext" => pal().accent_cyan,
+                        _ => pal().status_working,
+                    };
+                    spans.push(Span::styled(
+                        badge_txt,
+                        Style::default().fg(b_fg).bg(row_bg),
+                    ));
+                }
+                rows.push(Line::from(spans));
+            }
+            frame.render_widget(
+                Paragraph::new(rows),
+                Rect::new(row_inner_x, list_area.y, list_area.width - 1, list_area.height),
+            );
+        }
+
+        // Micro-footer inside popup
+        if pop.height >= 2 && pop.width > 4 {
+            let fy = pop.y + pop.height - 1;
+            let foot_rect = Rect::new(pop.x + 1, fy, pop.width - 1, 1);
+            let fw = foot_rect.width as usize;
+            let right = format!(" {} ", matches.len());
+            let right_w = right.len();
+            let left_raw = " ↑↓ 选择  Tab 补全  Enter 执行  Esc 关闭";
+            let (left_fit, left_w) = truncate_display_width(left_raw, fw.saturating_sub(right_w + 1));
+            let gap = fw.saturating_sub(left_w + right_w);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(left_fit, Style::default().fg(pal().text_muted).bg(pal().bg_header)),
+                    Span::styled(" ".repeat(gap), Style::default().bg(pal().bg_header)),
+                    Span::styled(right, Style::default().fg(pal().accent_cyan).bg(pal().bg_header)),
+                ])),
+                foot_rect,
+            );
+        }
+    } else if geom.hint_row.height > 0 && geom.hint_row.width >= 20 {
+        let hints: &[(&str, &str)] = if geom.hint_row.width >= 60 {
+            &[("/", "命令"), ("Alt+M", "引擎"), ("Alt+↑", "历史"), ("Alt+P", "面板")]
+        } else if geom.hint_row.width >= 44 {
+            &[("/", "命令"), ("Alt+M", "引擎"), ("Alt+P", "面板")]
         } else {
-            pal().status_working
+            &[("/", "命令"), ("Alt+P", "面板")]
         };
-        let submit_fg = if state.draft.is_empty() {
-            pal().text_muted
-        } else {
-            Color::Rgb(12, 14, 22)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "  [ 发送启动 ↵ ] ",
-                Style::default()
-                    .fg(submit_fg)
-                    .bg(submit_bg)
-                    .add_modifier(Modifier::BOLD),
-            ))),
-            areas.draft_submit_btn,
-        );
+        let mut spans: Vec<Span> = Vec::new();
+        let mut total_w = 0usize;
+        for (i, (k, lbl)) in hints.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw("   "));
+                total_w += 3;
+            }
+            spans.push(Span::styled(*k, Style::default().fg(pal().text_main)));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(*lbl, Style::default().fg(pal().text_muted)));
+            total_w += unicode_width::UnicodeWidthStr::width(*k)
+                + 1
+                + unicode_width::UnicodeWidthStr::width(*lbl);
+        }
+        let pad_l = (geom.hint_row.width as usize).saturating_sub(total_w);
+        if pad_l > 0 {
+            spans.insert(0, Span::raw(" ".repeat(pad_l)));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), geom.hint_row);
     }
 
+    // Hardware cursor synced to soft-wrapped visual position
     if state.focus == FocusPane::Main
         && matches!(state.modal, ModalState::None)
         && !state.search_active
-        && inner.width > 0
-        && inner.height > 0
+        && geom.text_area.width > 0
+        && geom.text_area.height > 0
     {
-        let (line, col) = state.draft.cursor_line_col();
-        let cx = inner.x + (col as u16).min(inner.width.saturating_sub(1));
-        let cy = inner.y + (line as u16).min(inner.height.saturating_sub(1));
+        let rel_row = vis_cur_row.saturating_sub(scroll_y);
+        let cx = geom.text_area.x + (vis_cur_col as u16).min(geom.text_area.width.saturating_sub(1));
+        let cy = geom.text_area.y + (rel_row as u16).min(geom.text_area.height.saturating_sub(1));
         frame.set_cursor_position((cx, cy));
     }
 
-    // Bottom info bar
-    let toast = state.status_toast.unwrap_or("");
-    let bottom = vec![
-        Line::from(vec![
-            Span::styled(" 命名模型: ", Style::default().fg(pal().text_muted)),
-            Span::styled(naming_info, Style::default().fg(pal().accent_violet)),
-            Span::styled("  (Alt+, 修改)", Style::default().fg(pal().text_muted)),
-        ]),
-        Line::from(Span::styled(
-            format!(" {toast}"),
-            Style::default().fg(pal().status_blocked),
-        )),
-    ];
-    frame.render_widget(Paragraph::new(bottom), chunks[2]);
+    // OpenCode-style quiet 1-row bottom bar (toast overrides workspace/version)
+    if geom.bottom_bar.height > 0 && geom.bottom_bar.width > 0 {
+        if let Some(toast) = state.status_toast {
+            let (fit, _) = truncate_display_width(&format!(" {toast}"), geom.bottom_bar.width as usize);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    fit,
+                    Style::default().fg(pal().status_blocked),
+                ))),
+                geom.bottom_bar,
+            );
+        } else {
+            let ws_short = format_short_path(&state.config.resolved_workspace_dir());
+            let ver = format!("v{} ", env!("CARGO_PKG_VERSION"));
+            let ver_w = ver.len();
+            let left_max = (geom.bottom_bar.width as usize).saturating_sub(ver_w + 2);
+            let (ws_fit, ws_w) = truncate_display_width(&format!(" {ws_short}"), left_max);
+            let gap = (geom.bottom_bar.width as usize).saturating_sub(ws_w + ver_w);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(ws_fit, Style::default().fg(pal().text_muted)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(ver, Style::default().fg(pal().text_muted)),
+                ])),
+                geom.bottom_bar,
+            );
+        }
+    }
 }
 
 fn draw_session(
@@ -1950,9 +2515,9 @@ fn draw_session(
     let extra_hint = if let Some(toast) = state.status_toast {
         toast.to_string()
     } else if item.cached_status == SessionStatus::Exited {
-        "按 Enter 重新恢复会话".to_string()
+        "Enter 恢复".to_string()
     } else {
-        "Alt+N 新建 · Alt+B 侧栏 · Alt+, 设置".to_string()
+        String::new()
     };
 
     let mut header_spans = vec![
@@ -1965,35 +2530,38 @@ fn draw_session(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {} ", item.meta.display_title()),
+            format!(" {}", item.meta.display_title()),
             Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD),
         ),
+        Span::styled(
+            format!(" · {}", item.meta.harness),
+            Style::default().fg(pal().text_muted),
+        ),
     ];
-    if let Some(ms) = state.naming_in_progress {
+    if state.naming_in_progress.is_some() {
         header_spans.push(Span::styled(
-            format!("✦ AI命名中({ms}ms) "),
+            "  ✦ 命名中…",
             Style::default().fg(pal().accent_violet),
         ));
     }
-    header_spans.extend([
-        Span::styled(
-            format!("({}) ", item.meta.name),
-            Style::default().fg(pal().text_muted),
-        ),
-        Span::styled(
-            format!("[{}] ", item.meta.harness),
-            Style::default().fg(pal().accent_cyan),
-        ),
-    ]);
     if let Some(branch) = state.active_git_branch {
         header_spans.push(Span::styled(
-            format!("⎇ {branch} "),
+            format!("  ⎇ {branch}"),
             Style::default()
                 .fg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    header_spans.push(Span::styled(extra_hint, Style::default().fg(pal().text_muted)));
+    if !extra_hint.is_empty() {
+        header_spans.push(Span::styled(
+            format!("  {extra_hint}"),
+            Style::default().fg(if state.status_toast.is_some() {
+                pal().status_blocked
+            } else {
+                pal().text_muted
+            }),
+        ));
+    }
     let header = Line::from(header_spans);
     frame.render_widget(
         Paragraph::new(header).style(Style::default().bg(pal().bg_header)),
@@ -2008,22 +2576,27 @@ fn draw_session(
         state.header_urgent_hovered,
     );
 
-    if areas.header_sleep_btn.width >= 10 {
+    if areas.header_sleep_btn.width >= 8 {
         let is_running = item.runtime.is_some();
         let (sl_label, sl_fg, sl_bg) = if is_running {
             let bg = if state.header_sleep_hovered {
-                Color::Rgb(48, 42, 74)
-            } else {
                 pal().bg_selected
+            } else {
+                pal().bg_header
             };
-            (" [ ☾ 休眠 ]", pal().status_blocked, bg)
+            let fg = if state.header_sleep_hovered {
+                pal().status_blocked
+            } else {
+                pal().text_muted
+            };
+            (" ☾ 休眠 ", fg, bg)
         } else {
             let bg = if state.header_sleep_hovered {
                 pal().accent_cyan
             } else {
                 pal().status_working
             };
-            (" [ ▶ 唤醒 ]", Color::Rgb(12, 14, 22), bg)
+            (" ▶ 唤醒 ", pal().bg_panel, bg)
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -2037,23 +2610,25 @@ fn draw_session(
         );
     }
 
-    if areas.header_shell_btn.width >= 10 {
+    if areas.header_shell_btn.width >= 8 {
         let active_sub = state.subshell.is_some();
         let sh_bg = if active_sub {
             pal().accent_violet
         } else if state.header_shell_hovered {
-            Color::Rgb(42, 54, 84)
-        } else {
             pal().bg_selected
+        } else {
+            pal().bg_header
         };
         let sh_fg = if active_sub {
-            Color::Rgb(12, 14, 22)
-        } else {
+            pal().bg_panel
+        } else if state.header_shell_hovered {
             pal().accent_cyan
+        } else {
+            pal().text_muted
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " [ >_Shell ]",
+                " >_ Shell ",
                 Style::default()
                     .fg(sh_fg)
                     .bg(sh_bg)
@@ -2066,81 +2641,54 @@ fn draw_session(
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
         let card = dormant_card_rect(pty_area);
-        if card.width >= 20 && card.height >= 6 {
-            let card_block = Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(pal().border_dim))
-                .style(Style::default().bg(pal().bg_panel))
-                .title(Span::styled(
-                    " · 会话已休眠（零内存占用 · 只读预览） ",
-                    Style::default()
-                        .fg(pal().status_idle)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            let inner = card_block.inner(card);
-            frame.render_widget(card_block, card);
+        if card.width >= 20 && card.height >= 5 {
+            fill_rect_bg(frame, card, pal().bg_surface);
+            paint_left_stripe(frame, card, pal().status_idle, pal().bg_surface, "▌");
 
             let dir_short = format_short_path(&item.path);
             let rel = format_relative_time(item.meta.last_active_at);
-            let max_text_w = (inner.width as usize).saturating_sub(10).max(8);
-            let (title_disp, _) = truncate_display_width(item.meta.display_title(), max_text_w);
-            let (dir_disp, _) = truncate_display_width(&dir_short, max_text_w);
+            let inner_x = card.x + 2;
+            let inner_w = card.width.saturating_sub(3) as usize;
 
-            let mut engine_spans = vec![
-                Span::styled("  引擎: ", Style::default().fg(pal().text_muted)),
-                Span::styled(
-                    format!("[{}]", item.meta.harness),
-                    Style::default().fg(pal().accent_cyan),
-                ),
-            ];
+            let (title_disp, _) = truncate_display_width(
+                item.meta.display_title(),
+                inner_w.saturating_sub(10).max(6),
+            );
+            let mut meta_str = format!("{dir_short}  ·  {}  ·  {rel}", item.meta.harness);
             if let Some(branch) = state.active_git_branch {
-                engine_spans.push(Span::styled(
-                    format!("   ⎇ {branch}"),
-                    Style::default()
-                        .fg(pal().status_working)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                meta_str.push_str(&format!("  ·  ⎇ {branch}"));
             }
-            engine_spans.push(Span::styled(
-                format!("   上次活跃: {rel}"),
-                Style::default().fg(pal().text_muted),
-            ));
+            if let Some(ref sid) = item.meta.external_session_id {
+                let short_sid: String = sid.chars().take(12).collect();
+                meta_str.push_str(&format!("  ·  {short_sid}"));
+            }
+            let (meta_disp, _) = truncate_display_width(&meta_str, inner_w);
+
             let mut info_lines = vec![
                 Line::from(vec![
-                    Span::styled("  标题: ", Style::default().fg(pal().text_muted)),
                     Span::styled(
                         title_disp,
                         Style::default()
                             .fg(pal().text_main)
+                            .bg(pal().bg_surface)
                             .add_modifier(Modifier::BOLD),
                     ),
+                    Span::styled(
+                        " · 已休眠",
+                        Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                    ),
                 ]),
-                Line::from(vec![
-                    Span::styled("  目录: ", Style::default().fg(pal().text_muted)),
-                    Span::styled(dir_disp, Style::default().fg(pal().text_main)),
-                ]),
-                Line::from(engine_spans),
+                Line::from(Span::styled(
+                    meta_disp,
+                    Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                )),
             ];
-            if let Some(ref sid) = item.meta.external_session_id {
-                let short_sid: String = sid.chars().take(32).collect();
-                info_lines.push(Line::from(vec![
-                    Span::styled("  上下文: ", Style::default().fg(pal().text_muted)),
-                    Span::styled(short_sid, Style::default().fg(pal().accent_violet)),
-                ]));
-            }
 
-            let content_h = inner.height.saturating_sub(3) as usize;
-            if content_h > info_lines.len() + 1 {
-                info_lines.push(Line::from(Span::styled(
-                    if state.dormant_preview.is_empty() {
-                        "  ── 暂无本地历史摘要（按 Enter 启动新对话） ──"
-                    } else {
-                        "  ── 最近对话预览（未启动子进程） ──"
-                    },
-                    Style::default().fg(pal().border_dim),
-                )));
-                let avail_turns = content_h.saturating_sub(info_lines.len());
-                let turn_max_w = (inner.width as usize).saturating_sub(8).max(8);
+            let max_info_h = card.height.saturating_sub(4) as usize;
+            if max_info_h > info_lines.len() + 1 && !state.dormant_preview.is_empty() {
+                info_lines.push(Line::from(""));
+                let avail_turns = max_info_h.saturating_sub(info_lines.len());
+                let turn_max_w = inner_w.saturating_sub(4).max(8);
                 let skip_n = state.dormant_preview.len().saturating_sub(avail_turns);
                 for turn in state.dormant_preview.iter().skip(skip_n) {
                     let role_color = if turn.role == "你" {
@@ -2151,63 +2699,51 @@ fn draw_session(
                     let (snippet, _) = truncate_display_width(&turn.text, turn_max_w);
                     info_lines.push(Line::from(vec![
                         Span::styled(
-                            format!("  {}: ", turn.role),
-                            Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+                            format!("{}: ", turn.role),
+                            Style::default()
+                                .fg(role_color)
+                                .bg(pal().bg_surface)
+                                .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(snippet, Style::default().fg(pal().text_main)),
+                        Span::styled(
+                            snippet,
+                            Style::default().fg(pal().text_main).bg(pal().bg_surface),
+                        ),
                     ]));
                 }
             }
 
-            if inner.height >= 2 {
-                let text_rect = Rect::new(
-                    inner.x,
-                    inner.y,
-                    inner.width,
-                    inner.height.saturating_sub(3).max(1),
-                );
-                frame.render_widget(Paragraph::new(info_lines), text_rect);
-            }
+            let text_y = card.y + 1;
+            let text_h = card.height.saturating_sub(3).max(1);
+            frame.render_widget(
+                Paragraph::new(info_lines),
+                Rect::new(inner_x, text_y, inner_w as u16, text_h),
+            );
 
             let btn = areas.dormant_wake_btn;
             if btn.width > 0 && btn.height > 0 {
                 let btn_style = if state.dormant_wake_hovered {
                     Style::default()
-                        .fg(Color::Rgb(12, 14, 22))
+                        .fg(pal().bg_panel)
                         .bg(pal().accent_cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
-                        .fg(Color::Rgb(12, 14, 22))
+                        .fg(pal().bg_panel)
                         .bg(pal().status_working)
                         .add_modifier(Modifier::BOLD)
                 };
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(
-                        " ▶ 唤醒并继续 (Enter) ",
+                        " ▶ 唤醒继续 (Enter) ",
                         btn_style,
                     )))
                     .style(btn_style),
                     btn,
                 );
             }
-            if inner.height >= 2 {
-                let hint_rect = Rect::new(
-                    inner.x,
-                    inner.y + inner.height.saturating_sub(1),
-                    inner.width,
-                    1,
-                );
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        "  运行中按 Alt+Z 随时休眠释放内存，保留侧栏与对话上下文",
-                        Style::default().fg(pal().text_muted),
-                    ))),
-                    hint_rect,
-                );
-            }
         } else {
-            let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
+            let msg = Paragraph::new("已休眠 · Enter 恢复")
                 .style(Style::default().fg(pal().text_muted));
             frame.render_widget(msg, pty_area);
         }
@@ -2359,7 +2895,7 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         .border_style(Style::default().fg(pal().accent_violet))
         .style(Style::default().bg(pal().bg_header))
         .title(Span::styled(
-            " Qcin 设置 (鼠标点击或 ↑/↓ 切换 · Enter 保存 · Esc 取消) ",
+            " Qcin 设置 ",
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -2367,19 +2903,19 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
     frame.render_widget(block, area);
 
     let mode_str = match sm.naming_mode {
-        NamingMode::Inherit => "inherit (复用当前对话默认模型) [点击/Space切换]",
-        NamingMode::Custom => "custom (使用下方独立命名模型) [点击/Space切换]",
+        NamingMode::Inherit => "inherit · 复用当前引擎模型",
+        NamingMode::Custom => "custom · 使用下方独立命名模型",
     };
-    let theme_str = format!("{} [点击/Space/←→实时预览]", theme_display_name(&sm.theme));
+    let theme_str = theme_display_name(&sm.theme);
 
     let rows = [
         ("Workspace Dir", sm.workspace_dir.as_str()),
-        ("Default Harness (点击/Space)", sm.default_harness.as_str()),
+        ("Default Harness", sm.default_harness.as_str()),
         ("Naming Mode", mode_str),
         ("Custom Base URL", sm.custom_base_url.as_str()),
         ("Custom Model", sm.custom_model.as_str()),
         ("Custom API Key Env", sm.custom_api_key_env.as_str()),
-        ("Color Theme", theme_str.as_str()),
+        ("Color Theme", theme_str),
     ];
 
     for (i, (label, val)) in rows.iter().enumerate() {
@@ -2447,6 +2983,17 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         ))),
         cancel_btn,
     );
+    let hint_x = cancel_btn.x + cancel_btn.width + 2;
+    let max_x = area.x + area.width.saturating_sub(2);
+    if max_x >= hint_x + 16 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Space/点击 切换选项",
+                Style::default().fg(pal().text_muted),
+            ))),
+            Rect::new(hint_x, cancel_btn.y, max_x - hint_x, 1),
+        );
+    }
 }
 
 fn draw_context_menu(
@@ -2648,7 +3195,8 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
         ("Alt+F", "搜索当前会话终端回滚输出并一键跳转/复制"),
-        ("Enter / Shift+Enter", "草稿态 0ms 秒启 / 休眠态唤醒 / 多行换行"),
+        ("/", "草稿态调用当前 Harness 斜杠命令（内置 / Skills / 扩展）"),
+        ("Enter / Shift+Enter", "0ms 秒启或执行命令 / 休眠态唤醒 / 换行"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
         ("Alt+Tab / Alt+`", "在最近两个活跃会话之间极速闪切 (MRU)"),
@@ -2706,7 +3254,7 @@ fn draw_command_palette(
         .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
-            format!(" ⚡ 命令面板 ({total}) · ↑↓/鼠标选择 · Enter 执行 · Esc 关闭 "),
+            format!(" 命令面板 ({total}) "),
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -2835,7 +3383,7 @@ fn draw_scrollback_search(
         .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
-            format!(" ⌕ 会话回滚搜索 ({count_badge} · Enter 跳转 · Esc 关闭) "),
+            format!(" 回滚搜索 ({count_badge}) "),
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -2972,10 +3520,7 @@ fn draw_import_modal(
         .border_style(Style::default().fg(pal().status_working))
         .style(Style::default().bg(Color::Rgb(16, 20, 32)))
         .title(Span::styled(
-            format!(
-                " ↓ 导入指定对话 ({} 条可导入 · Tab 切来源 · Enter 导入 · Esc 关闭) ",
-                matches.len()
-            ),
+            format!(" 导入对话 ({}) ", matches.len()),
             Style::default()
                 .fg(pal().status_working)
                 .add_modifier(Modifier::BOLD),
@@ -3180,9 +3725,7 @@ fn draw_swarm_modal(
         .filter(|e| e.status == SessionStatus::Blocked)
         .count();
     let ext_n = entries.iter().filter(|e| e.is_external()).count();
-    let title = format!(
-        " ⚡ 多 Agent Swarm 控制面 · 运行 {working_n} · 待确认 {blocked_n} · 外部 {ext_n} (Enter 接管 · z 休眠 · r 刷新 · Esc 关闭) "
-    );
+    let title = format!(" Swarm · 运行 {working_n} · 待确认 {blocked_n} · 外部 {ext_n} ");
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(pal().accent_cyan))
@@ -3631,6 +4174,26 @@ mod tests {
         assert!(entries.iter().any(|e| e.action == PaletteAction::CycleTheme));
         let reload_entries = filter_palette_entries(&[], None, "reload");
         assert!(reload_entries.iter().any(|e| e.action == PaletteAction::ReloadConfig));
+    }
+
+    #[test]
+    fn draft_geometry_and_soft_wrap_stay_bounded_with_slash_popup() {
+        for (w, h) in [(0, 0), (1, 1), (20, 6), (40, 12), (60, 18), (80, 24), (120, 40)] {
+            let pane = Rect::new(0, 0, w, h);
+            for slash in [None, Some(0), Some(3), Some(20)] {
+                let g = compute_draft_geometry(pane, 4, true, slash);
+                assert!(g.card.x + g.card.width <= w);
+                assert!(g.card.y + g.card.height <= h);
+                if let Some(pop) = g.slash_popup {
+                    assert!(pop.x + pop.width <= w && pop.y + pop.height <= h);
+                    assert!(pop.height >= 3);
+                }
+            }
+        }
+        let (wrapped, vr, vc) = wrap_draft_lines("你好世界Rust", 4, 6);
+        assert!(wrapped.len() >= 2);
+        assert_eq!(vr, 1);
+        assert_eq!(vc, 2);
     }
 
     #[test]

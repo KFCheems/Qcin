@@ -1,4 +1,5 @@
 mod config;
+mod harness;
 mod input;
 mod media;
 mod naming;
@@ -19,6 +20,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
+use harness::{active_slash_query, filter_slash_commands, inspect_harness_profile, HarnessProfile};
 use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
 use media::{
     build_kitty_delete_sequence, capture_desktop_screenshot, discover_media_candidates,
@@ -192,6 +194,7 @@ struct App {
     sessions: Vec<SessionItem>,
     session_filter: SessionFilter,
     sidebar_filter_hover: Option<u8>,
+    sidebar_footer_hover: Option<u8>,
     search_active: bool,
     search_query: String,
     active_view: ActiveView,
@@ -204,6 +207,10 @@ struct App {
     draft: DraftInput,
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
+    harness_profile: HarnessProfile,
+    slash_selected: usize,
+    slash_scroll: usize,
+    slash_dismissed: bool,
     header_shell_hovered: bool,
     header_sleep_hovered: bool,
     header_urgent_hovered: bool,
@@ -237,6 +244,11 @@ impl App {
         let draft_harness = harness_override
             .filter(|h| config.harnesses.contains_key(h))
             .unwrap_or_else(|| config.default_harness.clone());
+        let harness_profile = inspect_harness_profile(
+            &draft_harness,
+            config.get_harness(&draft_harness),
+            &ws,
+        );
         Self {
             config,
             config_stamp,
@@ -244,6 +256,7 @@ impl App {
             sessions,
             session_filter: SessionFilter::All,
             sidebar_filter_hover: None,
+            sidebar_footer_hover: None,
             search_active: false,
             search_query: String::new(),
             active_view: ActiveView::Draft,
@@ -256,6 +269,10 @@ impl App {
             draft: DraftInput::default(),
             draft_history,
             draft_hover_btn: None,
+            harness_profile,
+            slash_selected: 0,
+            slash_scroll: 0,
+            slash_dismissed: false,
             header_shell_hovered: false,
             header_sleep_hovered: false,
             header_urgent_hovered: false,
@@ -547,6 +564,23 @@ impl App {
         })
     }
 
+    fn refresh_harness_profile(&mut self) {
+        let ws = self.config.resolved_workspace_dir();
+        self.harness_profile = inspect_harness_profile(
+            &self.draft_harness,
+            self.config.get_harness(&self.draft_harness),
+            &ws,
+        );
+        self.slash_selected = 0;
+        self.slash_scroll = 0;
+    }
+
+    fn reset_slash_nav(&mut self) {
+        self.slash_dismissed = false;
+        self.slash_selected = 0;
+        self.slash_scroll = 0;
+    }
+
     fn cycle_draft_harness(&mut self) {
         let names = self.config.harness_names();
         if names.is_empty() {
@@ -557,6 +591,8 @@ impl App {
             .position(|n| n == &self.draft_harness)
             .unwrap_or(0);
         self.draft_harness = names[(pos + 1) % names.len()].clone();
+        self.refresh_harness_profile();
+        self.slash_dismissed = false;
         self.set_toast(format!("Harness -> {}", self.draft_harness));
     }
 
@@ -565,6 +601,8 @@ impl App {
             return;
         }
         let prompt = self.draft.text.trim().to_string();
+        let is_standalone_slash =
+            prompt.starts_with('/') && !prompt.contains(char::is_whitespace);
         let harness = self.draft_harness.clone();
         let Some(hcfg) = self.config.get_harness(&harness).cloned() else {
             self.set_toast(format!("Unknown harness: {harness}"));
@@ -629,14 +667,17 @@ impl App {
         self.draft_history.push(&prompt);
         self.draft_history.save(&QcinConfig::history_path());
         self.draft.clear();
+        self.reset_slash_nav();
         self.search_active = false;
         self.search_query.clear();
         self.active_view = ActiveView::Session(new_idx);
         self.ensure_visible_in_sidebar(new_idx);
         self.focus = FocusPane::Main;
 
-        // Spawn non-blocking background AI title refinement if an endpoint is available
-        if let Some(ep) = self.config.resolve_naming_endpoint(&harness) {
+        // Skip LLM naming for standalone slash commands like `/model` or `/settings`
+        if is_standalone_slash {
+            self.set_toast(format!("⚡ [{harness}] 执行 {prompt}"));
+        } else if let Some(ep) = self.config.resolve_naming_endpoint(&harness) {
             let timeout_ms = self.config.naming.timeout_ms;
             let (tx, rx) = mpsc::channel();
             let prompt_bg = prompt;
@@ -650,15 +691,9 @@ impl App {
                 rx,
                 started: Instant::now(),
             });
-            self.set_toast(format!(
-                "⚡ 秒启 {} ({}ms · AI 命名中…)",
-                original_title, instant.elapsed_ms
-            ));
+            self.set_toast(format!("⚡ {original_title}"));
         } else {
-            self.set_toast(format!(
-                "⚡ 秒启 {} ({}ms)",
-                original_title, instant.elapsed_ms
-            ));
+            self.set_toast(format!("⚡ {original_title}"));
         }
     }
 
@@ -1133,6 +1168,9 @@ impl App {
             ActiveView::Session(cur) if cur > target_idx => ActiveView::Session(cur - 1),
             other => other,
         };
+        if self.active_view == ActiveView::Draft {
+            self.refresh_harness_profile();
+        }
         self.last_active_session = match self.last_active_session {
             Some(prev) if prev == target_idx => None,
             Some(prev) if prev > target_idx => Some(prev - 1),
@@ -1249,6 +1287,7 @@ impl App {
             PaletteAction::NewDraft => {
                 self.search_active = false;
                 self.active_view = ActiveView::Draft;
+                self.refresh_harness_profile();
                 self.focus = FocusPane::Main;
             }
             PaletteAction::ImportConversation => {
@@ -1364,6 +1403,7 @@ impl App {
             self.active_view = ActiveView::Draft;
             self.sidebar_scroll = 0;
         }
+        self.refresh_harness_profile();
 
         match self.config.save() {
             Ok(()) => {
@@ -1407,6 +1447,7 @@ impl App {
                     self.active_view = ActiveView::Draft;
                     self.sidebar_scroll = 0;
                 }
+                self.refresh_harness_profile();
 
                 if changes.is_empty() {
                     if manual {
@@ -1531,6 +1572,7 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') => {
                     self.search_active = false;
                     self.active_view = ActiveView::Draft;
+                    self.refresh_harness_profile();
                     self.focus = FocusPane::Main;
                     return;
                 }
@@ -1703,6 +1745,7 @@ impl App {
             }
             KeyCode::Char('n') => {
                 self.active_view = ActiveView::Draft;
+                self.refresh_harness_profile();
                 self.focus = FocusPane::Main;
             }
             KeyCode::Char('p') => {
@@ -1734,10 +1777,78 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+        // Slash autocomplete navigation & execution when typing `/...`
+        if let Some(q) =
+            active_slash_query(&self.draft.text, self.draft.cursor, self.slash_dismissed)
+                .map(|s| s.to_string())
+        {
+            let matches: Vec<(String, bool)> = filter_slash_commands(&self.harness_profile.commands, &q)
+                .into_iter()
+                .map(|c| (c.name.clone(), c.takes_required_arg))
+                .collect();
+            let len = matches.len();
+            let list_h = self.last_areas.draft_slash_list.height.max(1) as usize;
+            let sel = self.slash_selected.min(len.saturating_sub(1));
+
+            match key.code {
+                KeyCode::Esc => {
+                    self.slash_dismissed = true;
+                    return;
+                }
+                KeyCode::Up if !alt => {
+                    if len > 0 {
+                        let next = (sel + len - 1) % len;
+                        self.slash_selected = next;
+                        if next < self.slash_scroll {
+                            self.slash_scroll = next;
+                        } else if next >= self.slash_scroll + list_h {
+                            self.slash_scroll = next + 1 - list_h;
+                        }
+                    }
+                    return;
+                }
+                KeyCode::Down if !alt => {
+                    if len > 0 {
+                        let next = (sel + 1) % len;
+                        self.slash_selected = next;
+                        if next < self.slash_scroll {
+                            self.slash_scroll = next;
+                        } else if next >= self.slash_scroll + list_h {
+                            self.slash_scroll = next + 1 - list_h;
+                        }
+                    }
+                    return;
+                }
+                KeyCode::Tab => {
+                    if let Some((name, _)) = matches.get(sel) {
+                        self.draft.set_text(&format!("/{name} "));
+                        self.reset_slash_nav();
+                    }
+                    return;
+                }
+                KeyCode::Enter if !shift && !alt => {
+                    if let Some((name, requires_arg)) = matches.get(sel) {
+                        if *requires_arg {
+                            self.draft.set_text(&format!("/{name} "));
+                            self.reset_slash_nav();
+                        } else {
+                            self.draft.set_text(&format!("/{name}"));
+                            self.trigger_draft_launch();
+                        }
+                    } else {
+                        self.trigger_draft_launch();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         match key.code {
             KeyCode::Enter => {
                 if shift || alt {
                     self.draft_history.reset_browse();
+                    self.reset_slash_nav();
                     self.draft.insert_char('\n');
                 } else {
                     self.trigger_draft_launch();
@@ -1745,10 +1856,12 @@ impl App {
             }
             KeyCode::Backspace => {
                 self.draft_history.reset_browse();
+                self.reset_slash_nav();
                 self.draft.backspace();
             }
             KeyCode::Delete => {
                 self.draft_history.reset_browse();
+                self.reset_slash_nav();
                 self.draft.delete();
             }
             KeyCode::Left => self.draft.move_left(),
@@ -1775,6 +1888,7 @@ impl App {
             KeyCode::End => self.draft.move_end(),
             KeyCode::Char('u') if ctrl => {
                 self.draft_history.reset_browse();
+                self.reset_slash_nav();
                 self.draft.clear();
             }
             KeyCode::Char('c') if ctrl => {
@@ -1782,11 +1896,13 @@ impl App {
                     self.should_quit = true;
                 } else {
                     self.draft_history.reset_browse();
+                    self.reset_slash_nav();
                     self.draft.clear();
                 }
             }
             KeyCode::Char(c) if !ctrl && !alt => {
                 self.draft_history.reset_browse();
+                self.reset_slash_nav();
                 self.draft.insert_char(c);
             }
             _ => {}
@@ -3068,6 +3184,7 @@ impl App {
                     && in_rect(self.last_areas.sidebar_new_btn, mouse.column, mouse.row)
                 {
                     self.active_view = ActiveView::Draft;
+                    self.refresh_harness_profile();
                     self.focus = FocusPane::Main;
                     return;
                 }
@@ -3085,6 +3202,43 @@ impl App {
                     return;
                 }
                 if self.active_view == ActiveView::Draft {
+                    if self.last_areas.draft_slash_popup.height > 0 {
+                        if in_rect(self.last_areas.draft_slash_list, mouse.column, mouse.row) {
+                            if let Some(q) = active_slash_query(
+                                &self.draft.text,
+                                self.draft.cursor,
+                                self.slash_dismissed,
+                            )
+                            .map(|s| s.to_string())
+                            {
+                                let rel_y =
+                                    (mouse.row - self.last_areas.draft_slash_list.y) as usize;
+                                let picked = filter_slash_commands(
+                                    &self.harness_profile.commands,
+                                    &q,
+                                )
+                                .get(self.slash_scroll + rel_y)
+                                .map(|c| (c.name.clone(), c.takes_required_arg));
+                                if let Some((name, requires_arg)) = picked {
+                                    if requires_arg {
+                                        self.draft.set_text(&format!("/{name} "));
+                                        self.reset_slash_nav();
+                                    } else {
+                                        self.draft.set_text(&format!("/{name}"));
+                                        self.trigger_draft_launch();
+                                    }
+                                    return;
+                                }
+                            }
+                        } else if !in_rect(
+                            self.last_areas.draft_slash_popup,
+                            mouse.column,
+                            mouse.row,
+                        ) && !in_rect(self.last_areas.draft_card, mouse.column, mouse.row)
+                        {
+                            self.slash_dismissed = true;
+                        }
+                    }
                     if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
                         self.cycle_draft_harness();
                         return;
@@ -3161,7 +3315,41 @@ impl App {
                 } else {
                     None
                 };
+                self.sidebar_footer_hover = if self.sidebar_visible {
+                    if in_rect(self.last_areas.sidebar_import_btn, mouse.column, mouse.row) {
+                        Some(0)
+                    } else if in_rect(
+                        self.last_areas.sidebar_settings_btn,
+                        mouse.column,
+                        mouse.row,
+                    ) {
+                        Some(1)
+                    } else if in_rect(self.last_areas.sidebar_help_btn, mouse.column, mouse.row) {
+                        Some(2)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if self.active_view == ActiveView::Draft {
+                    if self.last_areas.draft_slash_popup.height > 0
+                        && in_rect(self.last_areas.draft_slash_list, mouse.column, mouse.row)
+                    {
+                        if let Some(q) = active_slash_query(
+                            &self.draft.text,
+                            self.draft.cursor,
+                            self.slash_dismissed,
+                        ) {
+                            let len =
+                                filter_slash_commands(&self.harness_profile.commands, q).len();
+                            let idx = self.slash_scroll
+                                + (mouse.row - self.last_areas.draft_slash_list.y) as usize;
+                            if idx < len {
+                                self.slash_selected = idx;
+                            }
+                        }
+                    }
                     self.draft_hover_btn =
                         if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
                             Some(0)
@@ -3221,6 +3409,16 @@ impl App {
                 let sb = self.last_areas.sidebar;
                 if self.sidebar_visible && in_rect(sb, mouse.column, mouse.row) {
                     self.sidebar_scroll = self.sidebar_scroll.saturating_sub(1);
+                } else if self.active_view == ActiveView::Draft
+                    && self.last_areas.draft_slash_popup.height > 0
+                    && in_rect(self.last_areas.draft_slash_popup, mouse.column, mouse.row)
+                {
+                    let list_h = self.last_areas.draft_slash_list.height.max(1) as usize;
+                    if self.slash_scroll > 0 {
+                        self.slash_scroll -= 1;
+                        self.slash_selected =
+                            self.slash_selected.min(self.slash_scroll + list_h - 1);
+                    }
                 } else {
                     self.handle_pty_scroll(mouse, true);
                 }
@@ -3231,6 +3429,22 @@ impl App {
                     let vis_len = self.visible_session_indices().len();
                     if self.sidebar_scroll + 1 < vis_len {
                         self.sidebar_scroll += 1;
+                    }
+                } else if self.active_view == ActiveView::Draft
+                    && self.last_areas.draft_slash_popup.height > 0
+                    && in_rect(self.last_areas.draft_slash_popup, mouse.column, mouse.row)
+                {
+                    if let Some(q) = active_slash_query(
+                        &self.draft.text,
+                        self.draft.cursor,
+                        self.slash_dismissed,
+                    ) {
+                        let len = filter_slash_commands(&self.harness_profile.commands, q).len();
+                        let list_h = self.last_areas.draft_slash_list.height.max(1) as usize;
+                        if self.slash_scroll + list_h < len {
+                            self.slash_scroll += 1;
+                            self.slash_selected = self.slash_selected.max(self.slash_scroll);
+                        }
                     }
                 } else {
                     self.handle_pty_scroll(mouse, false);
@@ -3419,6 +3633,7 @@ impl App {
         match self.active_view {
             ActiveView::Draft => {
                 self.draft_history.reset_browse();
+                self.reset_slash_nav();
                 self.draft.insert_str(&text);
             }
             ActiveView::Session(idx) => {
@@ -3691,8 +3906,14 @@ fn main() -> io::Result<()> {
             Instant::now(),
         ) {
             let visible_indices = app.visible_session_indices();
+            let slash_query = if app.active_view == ActiveView::Draft {
+                active_slash_query(&app.draft.text, app.draft.cursor, app.slash_dismissed)
+            } else {
+                None
+            };
             let mut ime_anchor: Option<(u16, u16)> = None;
             let mut kitty_rect: Option<Rect> = None;
+            let mut drawn_areas = app.last_areas;
             terminal.draw(|frame| {
                 let rs = RenderState {
                     config: &app.config,
@@ -3700,6 +3921,7 @@ fn main() -> io::Result<()> {
                     visible_indices: &visible_indices,
                     session_filter: app.session_filter,
                     sidebar_filter_hover: app.sidebar_filter_hover,
+                    sidebar_footer_hover: app.sidebar_footer_hover,
                     search_active: app.search_active,
                     search_query: &app.search_query,
                     active_view: app.active_view,
@@ -3709,7 +3931,10 @@ fn main() -> io::Result<()> {
                     sidebar_scroll: app.sidebar_scroll,
                     draft: &app.draft,
                     draft_harness: &app.draft_harness,
-                    draft_history_len: app.draft_history.len(),
+                    harness_profile: &app.harness_profile,
+                    slash_query,
+                    slash_selected: app.slash_selected,
+                    slash_scroll: app.slash_scroll,
                     draft_history_pos: app.draft_history.browse_position(),
                     draft_hover_btn: app.draft_hover_btn,
                     header_shell_hovered: app.header_shell_hovered,
@@ -3736,7 +3961,9 @@ fn main() -> io::Result<()> {
                 let drawn = draw(frame, &rs);
                 ime_anchor = drawn.ime_anchor;
                 kitty_rect = drawn.kitty_preview_rect;
+                drawn_areas = drawn;
             })?;
+            app.last_areas = drawn_areas;
             if let Some(vp) = kitty_rect {
                 let target = match app.modal {
                     ModalState::MediaPreview {

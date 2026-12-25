@@ -12,7 +12,7 @@ Zero directory-creation friction — type your first prompt for **0ms instant PT
 <p>
   <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 Landing & Download Page</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.5 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.6 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-installation"><strong>⚡ Quick Install</strong></a>
   &nbsp;·&nbsp;
@@ -46,7 +46,7 @@ Zero directory-creation friction — type your first prompt for **0ms instant PT
 
 ## 📦 Installation
 
-Visit the **[Qcin Download Page](https://kfcheems.github.io/Qcin/)** for automatic OS detection, or grab the prebuilt native installer for your OS from **[Latest Release (v0.5.5)](https://github.com/KFCheems/Qcin/releases/latest)**:
+Visit the **[Qcin Download Page](https://kfcheems.github.io/Qcin/)** for automatic OS detection, or grab the prebuilt native installer for your OS from **[Latest Release (v0.5.6)](https://github.com/KFCheems/Qcin/releases/latest)**:
 
 - **Windows (`x86_64`)**: `qcin-windows-x86_64-setup.exe` (GUI installer with automatic PATH setup) or portable `qcin-windows-x86_64.zip`
 - **macOS (`arm64`)**: `qcin-macos-arm64.pkg` (native installer to `/usr/local/bin/qcin`) or portable `qcin-macos-arm64.tar.gz`

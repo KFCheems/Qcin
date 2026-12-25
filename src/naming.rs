@@ -10,7 +10,6 @@ pub struct InstantWorkspace {
     pub slug: String,
     pub title: String,
     pub path: PathBuf,
-    pub elapsed_ms: u128,
 }
 
 #[derive(Debug, Clone)]
@@ -31,7 +30,6 @@ pub fn create_instant_workspace(
     workspace_dir: &Path,
     prompt: &str,
 ) -> Result<InstantWorkspace, String> {
-    let start = std::time::Instant::now();
     fs::create_dir_all(workspace_dir)
         .map_err(|e| format!("failed to create workspace root {}: {e}", workspace_dir.display()))?;
 
@@ -45,7 +43,6 @@ pub fn create_instant_workspace(
         slug: final_slug,
         title,
         path: final_path,
-        elapsed_ms: start.elapsed().as_millis(),
     })
 }
 

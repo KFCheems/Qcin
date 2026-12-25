@@ -503,6 +503,93 @@ pub fn build_resume_args(
     harness.resume_args.clone()
 }
 
+pub fn should_inject_prompt_interactively(prompt_mode: &PromptMode, prompt: &str) -> bool {
+    *prompt_mode == PromptMode::Paste || prompt.trim_start().starts_with('/')
+}
+
+fn spawn_ready_aware_prompt_injector(rt: &SessionRuntime, prompt: String) {
+    let writer = Arc::clone(&rt.writer);
+    let parser = Arc::clone(&rt.parser);
+    let dirty_gen = Arc::clone(&rt.dirty_gen);
+    let last_output_ms = Arc::clone(&rt.last_output_ms);
+    let alive = Arc::clone(&rt.alive);
+
+    thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut first_screen_at: Option<std::time::Instant> = None;
+
+        loop {
+            if !alive.load(Ordering::Relaxed) {
+                return;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= Duration::from_millis(6000) {
+                break;
+            }
+
+            if first_screen_at.is_none() && dirty_gen.load(Ordering::Acquire) > 1 {
+                let has_text = parser
+                    .lock()
+                    .ok()
+                    .map(|p| !p.screen().contents().trim().is_empty())
+                    .unwrap_or(false);
+                if has_text {
+                    first_screen_at = Some(std::time::Instant::now());
+                }
+            }
+
+            if let Some(screen_at) = first_screen_at {
+                let quiet_ms = now_millis().saturating_sub(last_output_ms.load(Ordering::Relaxed));
+                let bp_ready = parser
+                    .lock()
+                    .ok()
+                    .map(|p| p.screen().bracketed_paste())
+                    .unwrap_or(false);
+                if elapsed >= Duration::from_millis(300)
+                    && screen_at.elapsed() >= Duration::from_millis(180)
+                    && quiet_ms >= 260
+                    && (bp_ready || elapsed >= Duration::from_millis(650))
+                {
+                    break;
+                }
+            }
+
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        if !alive.load(Ordering::Relaxed) {
+            return;
+        }
+        let use_bracketed_paste = parser
+            .lock()
+            .ok()
+            .map(|p| p.screen().bracketed_paste())
+            .unwrap_or(true)
+            || prompt.contains('\n');
+
+        if let Ok(mut w) = writer.lock() {
+            if use_bracketed_paste {
+                let _ = w.write_all(b"\x1b[200~");
+                let _ = w.write_all(prompt.as_bytes());
+                let _ = w.write_all(b"\x1b[201~");
+            } else {
+                let _ = w.write_all(prompt.as_bytes());
+            }
+            let _ = w.flush();
+        }
+
+        // Give Ink/Ratatui/OpenTUI/pi-tui time to commit pasted text into editor state before Enter.
+        thread::sleep(Duration::from_millis(120));
+        if !alive.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut w) = writer.lock() {
+            let _ = w.write_all(b"\r");
+            let _ = w.flush();
+        }
+    });
+}
+
 pub fn spawn_harness_pty(
     dir: &Path,
     harness: &HarnessConfig,
@@ -514,33 +601,26 @@ pub fn spawn_harness_pty(
 ) -> Result<SessionRuntime, String> {
     let mut args: Vec<String> = Vec::new();
     args.extend(harness.extra_args.iter().cloned());
+    let mut inject_prompt: Option<String> = None;
+
     if is_resume {
         args.extend(build_resume_args(harness, external_session_id));
     } else if let Some(prompt) = initial_prompt {
-        if harness.prompt_mode == PromptMode::Arg && !prompt.trim().is_empty() {
-            args.push(prompt.to_string());
+        let trimmed = prompt.trim();
+        if !trimmed.is_empty() {
+            if should_inject_prompt_interactively(&harness.prompt_mode, trimmed) {
+                inject_prompt = Some(trimmed.to_string());
+            } else {
+                args.push(prompt.to_string());
+            }
         }
     }
 
     let cmd = build_cross_platform_command(&harness.cmd, &args);
     let rt = spawn_pty_command(dir, cmd, &harness.cmd, cols, rows)?;
 
-    if !is_resume {
-        if let Some(prompt) = initial_prompt {
-            if harness.prompt_mode == PromptMode::Paste && !prompt.trim().is_empty() {
-                let w_clone = Arc::clone(&rt.writer);
-                let prompt_owned = prompt.to_string();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(900));
-                    if let Ok(mut w) = w_clone.lock() {
-                        let _ = w.write_all(b"\x1b[200~");
-                        let _ = w.write_all(prompt_owned.as_bytes());
-                        let _ = w.write_all(b"\x1b[201~\r");
-                        let _ = w.flush();
-                    }
-                });
-            }
-        }
+    if let Some(prompt) = inject_prompt {
+        spawn_ready_aware_prompt_injector(&rt, prompt);
     }
 
     Ok(rt)
@@ -1698,6 +1778,15 @@ pub fn format_relative_time(ts_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_inject_prompt_interactively_handles_slash_and_paste_mode() {
+        assert!(!should_inject_prompt_interactively(&PromptMode::Arg, "fix tests"));
+        assert!(should_inject_prompt_interactively(&PromptMode::Arg, "/model"));
+        assert!(should_inject_prompt_interactively(&PromptMode::Arg, "  /review src"));
+        assert!(should_inject_prompt_interactively(&PromptMode::Paste, "fix tests"));
+        assert!(should_inject_prompt_interactively(&PromptMode::Paste, "/models"));
+    }
 
     #[test]
     fn default_user_shell_returns_non_empty_executable() {
