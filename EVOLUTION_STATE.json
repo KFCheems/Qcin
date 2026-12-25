@@ -1,9 +1,9 @@
 {
-  "round_count": 3,
+  "round_count": 4,
   "version": "0.5.4",
-  "binary_bytes": 3577616,
-  "test_count": 31,
-  "last_mode": "evolution",
-  "last_summary": "High-precision Pi/Codex/Claude/OpenCode 3-state status classifier with prose false-positive elimination + Release v0.5.4",
-  "last_updated": "2026-12-25T15:24:00+09:00"
+  "binary_bytes": 3579408,
+  "test_count": 34,
+  "last_mode": "pruning_redteam",
+  "last_summary": "Red-team stress & pruning round: 18 clippy lints zeroed, fixed max_w=0 truncation overflow, added narrow-screen/CJK/Emoji & 50k-line streaming throughput stress tests (avg_check_ms=1ms)",
+  "last_updated": "2026-12-25T16:20:00+09:00"
 }

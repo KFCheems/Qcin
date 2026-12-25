@@ -225,7 +225,7 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     chars.next();
-                    while let Some(c) = chars.next() {
+                    for c in chars.by_ref() {
                         if ('@'..='~').contains(&c) {
                             break;
                         }
@@ -250,12 +250,10 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
             },
             '\n' => {
                 let trimmed = pending.trim_end();
-                if !trimmed.is_empty() {
-                    if log.back().map(|s| s.as_str()) != Some(trimmed) {
-                        log.push_back(trimmed.to_string());
-                        if log.len() > MAX_LOG_LINES {
-                            log.pop_front();
-                        }
+                if !trimmed.is_empty() && log.back().map(|s| s.as_str()) != Some(trimmed) {
+                    log.push_back(trimmed.to_string());
+                    if log.len() > MAX_LOG_LINES {
+                        log.pop_front();
                     }
                 }
                 pending.clear();
@@ -266,10 +264,8 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
                     pending.clear();
                 }
             }
-            c if !c.is_control() || c == '\t' => {
-                if pending.len() < 4096 {
-                    pending.push(c);
-                }
+            c if (!c.is_control() || c == '\t') && pending.len() < 4096 => {
+                pending.push(c);
             }
             _ => {}
         }
@@ -1356,7 +1352,7 @@ pub fn discover_importable_conversations() -> Vec<ImportableConversation> {
     if pi_root.is_dir() {
         let mut files = Vec::new();
         collect_files_recursive(&pi_root, 3, &mut files);
-        files.sort_by(|a, b| b.1.cmp(&a.1));
+        files.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (p, _) in files.into_iter().take(100) {
             if let Some(conv) = parse_pi_jsonl(&p) {
                 results.push(conv);
@@ -1369,7 +1365,7 @@ pub fn discover_importable_conversations() -> Vec<ImportableConversation> {
     if claude_root.is_dir() {
         let mut files = Vec::new();
         collect_files_recursive(&claude_root, 3, &mut files);
-        files.sort_by(|a, b| b.1.cmp(&a.1));
+        files.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (p, _) in files.into_iter().take(100) {
             if let Some(conv) = parse_claude_jsonl(&p) {
                 results.push(conv);
@@ -1382,7 +1378,7 @@ pub fn discover_importable_conversations() -> Vec<ImportableConversation> {
     if codex_root.is_dir() {
         let mut files = Vec::new();
         collect_files_recursive(&codex_root, 5, &mut files);
-        files.sort_by(|a, b| b.1.cmp(&a.1));
+        files.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (p, _) in files.into_iter().take(100) {
             if let Some(conv) = parse_codex_session(&p) {
                 results.push(conv);
@@ -1390,7 +1386,7 @@ pub fn discover_importable_conversations() -> Vec<ImportableConversation> {
         }
     }
 
-    results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    results.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     results.truncate(250);
     results
 }
@@ -1672,6 +1668,33 @@ mod tests {
                 3000
             ),
             SessionStatus::Idle
+        );
+    }
+
+    #[test]
+    fn redteam_streaming_throughput_50k_lines_bounded_memory() {
+        let mut log = VecDeque::new();
+        let mut pending = String::new();
+        let mut parser = vt100::Parser::new(30, 100, 200);
+        let mut payload = Vec::with_capacity(50_000 * 32);
+        for i in 0..50_000usize {
+            use std::io::Write;
+            let _ = write!(
+                payload,
+                "\x1b[36m[stream #{i:05}]\x1b[0m 🚀 中文流式吞吐测试 ok\r\n"
+            );
+        }
+        let start = std::time::Instant::now();
+        for chunk in payload.chunks(8192) {
+            parser.process(chunk);
+            append_stripped_pty_lines(&mut log, &mut pending, chunk);
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(log.len(), 2000);
+        assert!(log.back().unwrap().contains("[stream #49999]"));
+        assert!(
+            elapsed.as_secs_f64() < 5.0,
+            "50k-line streaming stress test too slow: {elapsed:?}"
         );
     }
 }

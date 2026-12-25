@@ -977,10 +977,8 @@ impl App {
                     self.set_toast("已重启会话");
                 }
             }
-            6 => {
-                if idx < self.sessions.len() {
-                    self.modal = ModalState::ConfirmDelete(idx);
-                }
+            6 if idx < self.sessions.len() => {
+                self.modal = ModalState::ConfirmDelete(idx);
             }
             _ => {}
         }
@@ -2025,17 +2023,15 @@ impl App {
                         };
                     }
                 }
-                MouseEventKind::ScrollDown => {
-                    if scroll + list_h < len {
-                        let ns = scroll + 1;
-                        self.modal = ModalState::ImportConversation {
-                            query: query_owned,
-                            harness_filter,
-                            selected: selected.max(ns),
-                            scroll: ns,
-                            hover_target,
-                        };
-                    }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::ImportConversation {
+                        query: query_owned,
+                        harness_filter,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
                 }
                 _ => {}
             }
@@ -2104,16 +2100,14 @@ impl App {
                         };
                     }
                 }
-                MouseEventKind::ScrollDown => {
-                    if scroll + list_h < len {
-                        let ns = scroll + 1;
-                        self.modal = ModalState::ScrollbackSearch {
-                            query: query_owned,
-                            selected: selected.max(ns),
-                            scroll: ns,
-                            hover_copy,
-                        };
-                    }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::ScrollbackSearch {
+                        query: query_owned,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_copy,
+                    };
                 }
                 _ => {}
             }
@@ -2166,16 +2160,14 @@ impl App {
                         scroll: next_scroll,
                     };
                 }
-                MouseEventKind::ScrollDown => {
-                    if scroll + list_h < len {
-                        let next_scroll = scroll + 1;
-                        let next_sel = selected.max(next_scroll);
-                        self.modal = ModalState::CommandPalette {
-                            query: query_owned,
-                            selected: next_sel,
-                            scroll: next_scroll,
-                        };
-                    }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let next_scroll = scroll + 1;
+                    let next_sel = selected.max(next_scroll);
+                    self.modal = ModalState::CommandPalette {
+                        query: query_owned,
+                        selected: next_sel,
+                        scroll: next_scroll,
+                    };
                 }
                 _ => {}
             }
@@ -2197,7 +2189,6 @@ impl App {
 
         // 0.5 Rename modal mouse buttons
         if let ModalState::Rename { idx, ref input } = self.modal {
-            let idx = idx;
             let current_input = input.clone();
             if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
                 let (modal, save_btn, cancel_btn) = rename_modal_rects(self.last_frame);
@@ -2371,18 +2362,18 @@ impl App {
                         self.toggle_subshell();
                     }
                 }
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                    if in_rect(inner, mouse.column, mouse.row) {
-                        if let Some(ref sub) = self.subshell {
-                            if let Ok(mut parser) = sub.runtime.parser.lock() {
-                                let cur = parser.screen().scrollback();
-                                let next = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                                    cur.saturating_add(3).min(2000)
-                                } else {
-                                    cur.saturating_sub(3)
-                                };
-                                parser.set_scrollback(next);
-                            }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    if in_rect(inner, mouse.column, mouse.row) =>
+                {
+                    if let Some(ref sub) = self.subshell {
+                        if let Ok(mut parser) = sub.runtime.parser.lock() {
+                            let cur = parser.screen().scrollback();
+                            let next = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                                cur.saturating_add(3).min(2000)
+                            } else {
+                                cur.saturating_sub(3)
+                            };
+                            parser.set_scrollback(next);
                         }
                     }
                 }

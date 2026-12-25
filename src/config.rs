@@ -19,17 +19,12 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PromptMode {
+    #[default]
     Arg,
     Paste,
-}
-
-impl Default for PromptMode {
-    fn default() -> Self {
-        Self::Arg
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,17 +40,12 @@ pub struct HarnessConfig {
     pub config_source: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NamingMode {
+    #[default]
     Inherit,
     Custom,
-}
-
-impl Default for NamingMode {
-    fn default() -> Self {
-        Self::Inherit
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

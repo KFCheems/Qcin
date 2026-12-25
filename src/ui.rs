@@ -1670,9 +1670,7 @@ fn draw_session(
     idx: usize,
     state: &RenderState,
 ) -> Option<(u16, u16)> {
-    let Some(item) = state.sessions.get(idx) else {
-        return None;
-    };
+    let item = state.sessions.get(idx)?;
 
     let (st_label, st_color) = match item.cached_status {
         SessionStatus::Working => ("WORKING", pal().status_working),
@@ -2713,6 +2711,9 @@ fn draw_import_modal(
 
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
+    if max_w == 0 {
+        return (String::new(), 0);
+    }
     let total_w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
     if total_w <= max_w {
         return (s.to_string(), total_w);
@@ -2929,5 +2930,38 @@ mod tests {
         p2.process(b"\x1b[?25l\x1b[19;1H> test\x1b[1;1H");
         let pos2 = locate_hidden_ime_cursor(p2.screen(), pty_area);
         assert_eq!(pos2, Some((28 + 6, 1 + 18)));
+    }
+
+    #[test]
+    fn redteam_narrow_screen_and_cjk_emoji_truncation_never_panics() {
+        for (w, h) in [(0, 0), (1, 1), (10, 4), (24, 6), (59, 12), (60, 10), (80, 24)] {
+            let frame = Rect::new(0, 0, w, h);
+            let areas = compute_layout(frame, true, 28, true);
+            assert!(areas.main_pane.x + areas.main_pane.width <= w);
+            assert!(areas.main_pane.y + areas.main_pane.height <= h);
+            let (sm, _, _, _) = settings_modal_rects(frame);
+            assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
+            let (im, _, _, _, _, _) = import_modal_rects(frame);
+            assert!(im.x + im.width <= w && im.y + im.height <= h);
+            let (pm, _, _) = palette_modal_rects(frame);
+            assert!(pm.x + pm.width <= w && pm.y + pm.height <= h);
+            let (sb, _, _, _) = scrollback_modal_rects(frame);
+            assert!(sb.x + sb.width <= w && sb.y + sb.height <= h);
+            let (sub, _, _) = subshell_modal_rects(areas.main_pane);
+            assert!(sub.x + sub.width <= w && sub.y + sub.height <= h);
+            let (cd, _, _) = confirm_delete_rects(frame);
+            assert!(cd.x + cd.width <= w && cd.y + cd.height <= h);
+            let (rn, _, _) = rename_modal_rects(frame);
+            assert!(rn.x + rn.width <= w && rn.y + rn.height <= h);
+            let (hp, _) = help_modal_rects(frame);
+            assert!(hp.x + hp.width <= w && hp.y + hp.height <= h);
+        }
+
+        let sample = "🚀✨中文测试Mixed🔥边界";
+        for max_w in 0..=24 {
+            let (out, used) = truncate_display_width(sample, max_w);
+            assert!(used <= max_w, "width overflow at max_w={max_w}: {out:?} ({used})");
+            assert_eq!(unicode_width::UnicodeWidthStr::width(out.as_str()), used);
+        }
     }
 }
