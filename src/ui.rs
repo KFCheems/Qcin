@@ -241,6 +241,7 @@ pub enum PaletteAction {
     ReloadConfig,
     CopyPath,
     CopyOutput,
+    ExportMarkdown,
     SearchScrollback,
     RestartActive,
     SleepActive,
@@ -581,6 +582,12 @@ pub fn filter_palette_entries(
                 action: PaletteAction::SearchScrollback,
             });
             all.push(PaletteEntry {
+                label: "导出会话实录为 Markdown (Export MD)".to_string(),
+                hint: "Alt+E".to_string(),
+                category: "当前",
+                action: PaletteAction::ExportMarkdown,
+            });
+            all.push(PaletteEntry {
                 label: pin_label.to_string(),
                 hint: "Pin".to_string(),
                 category: "当前",
@@ -657,7 +664,7 @@ pub fn filter_palette_entries(
     scored.into_iter().map(|(_, _, e)| e).collect()
 }
 
-pub const CONTEXT_MENU_COUNT: usize = 8;
+pub const CONTEXT_MENU_COUNT: usize = 9;
 
 pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
     [
@@ -672,6 +679,7 @@ pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CO
         "打开目录 (Open Dir)",
         "重启会话 (Restart)",
         "休眠释放内存 (Sleep · Z)",
+        "导出为 Markdown (Export · E)",
         if is_external {
             "从列表移除 (Unlink)"
         } else {
@@ -1358,7 +1366,7 @@ pub fn media_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn)
 }
 
-pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
     let modal = centered_rect(88, 84, frame);
     let inner_x = modal.x.saturating_add(1);
     let inner_y = modal.y.saturating_add(1);
@@ -1381,7 +1389,14 @@ pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect)
         (list_r, diff_r)
     };
     let btn_y = modal.y + modal.height.saturating_sub(2);
-    let refresh_btn = Rect::new(inner_x.saturating_add(1), btn_y, 12.min(inner_w), 1);
+    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 18.min(inner_w), 1);
+    let refresh_x = inject_btn.x.saturating_add(inject_btn.width + 2);
+    let refresh_btn = Rect::new(
+        refresh_x,
+        btn_y,
+        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
+        1,
+    );
     let copy_x = refresh_btn.x.saturating_add(refresh_btn.width + 2);
     let copy_btn = Rect::new(
         copy_x,
@@ -1396,7 +1411,15 @@ pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect)
         close_w,
         1,
     );
-    (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn)
+    (
+        modal,
+        list_rect,
+        diff_rect,
+        inject_btn,
+        refresh_btn,
+        copy_btn,
+        close_btn,
+    )
 }
 
 pub fn attach_folder_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
@@ -3353,6 +3376,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
+        ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
@@ -4171,7 +4195,7 @@ fn draw_git_diff_modal(
     diff_scroll: usize,
     hover_target: Option<u8>,
 ) {
-    let (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn) =
+    let (modal, list_rect, diff_rect, inject_btn, refresh_btn, copy_btn, close_btn) =
         git_diff_modal_rects(frame.area());
     frame.render_widget(Clear, modal);
 
@@ -4179,7 +4203,7 @@ fn draw_git_diff_modal(
         format!(" ± Git 变更审查 · {err} (Esc 关闭) ")
     } else {
         format!(
-            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · ↑/↓ 切文件 · PgUp/PgDn 滚 Diff · r 刷新 ",
+            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · ↑/↓ 切文件 · Enter 引用到对话 · r 刷新 ",
             snap.branch,
             snap.files.len(),
             snap.total_added,
@@ -4309,6 +4333,21 @@ fn draw_git_diff_modal(
         diff_rect,
     );
 
+    let inj_hover = hover_target == Some(13);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↵ 引用到对话 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if inj_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        inject_btn,
+    );
     let rf_hover = hover_target == Some(10);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -4329,11 +4368,11 @@ fn draw_git_diff_modal(
         Paragraph::new(Line::from(Span::styled(
             " [ ⎘ 复制路径 ] ",
             Style::default()
-                .fg(pal().bg_panel)
+                .fg(pal().text_main)
                 .bg(if cp_hover {
                     pal().accent_cyan
                 } else {
-                    pal().status_working
+                    pal().bg_selected
                 })
                 .add_modifier(Modifier::BOLD),
         ))),
@@ -4764,7 +4803,7 @@ mod tests {
                         <= areas.header_urgent_btn.x
                 );
             }
-            let (gd, _, _, _, _, _) = git_diff_modal_rects(frame);
+            let (gd, _, _, _, _, _, _) = git_diff_modal_rects(frame);
             assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
             let (af, _, _, _, _) = attach_folder_modal_rects(frame);
             assert!(af.x + af.width <= w && af.y + af.height <= h);

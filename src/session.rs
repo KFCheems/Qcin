@@ -1883,6 +1883,85 @@ pub fn list_dir_candidates(raw: &str) -> (PathBuf, Vec<DirCandidate>) {
     (expanded, out)
 }
 
+/// Format a session's metadata, structured JSONL turns, and ANSI-stripped terminal scrollback
+/// into a clean, self-contained Markdown transcript (pure Rust, zero external crates).
+pub fn format_session_markdown(
+    item: &SessionItem,
+    scrollback: &[ScrollbackLine],
+    turns: &[PreviewTurn],
+    git_branch: Option<&str>,
+    exported_at_secs: u64,
+) -> String {
+    let mut md = String::with_capacity(4096);
+    md.push_str(&format!("# {}\n\n", item.meta.display_title()));
+    md.push_str(&format!("- **Harness**: `{}`\n", item.meta.harness));
+    md.push_str(&format!("- **目录**: `{}`\n", item.path.display()));
+    if let Some(br) = git_branch {
+        md.push_str(&format!("- **Git 分支**: `{br}`\n"));
+    }
+    md.push_str(&format!("- **导出时间戳**: `{exported_at_secs}`\n\n"));
+
+    if !turns.is_empty() {
+        md.push_str("## 对话记录摘要\n\n");
+        for turn in turns {
+            md.push_str(&format!("### {}\n\n{}\n\n", turn.role, turn.text));
+        }
+    }
+
+    if !scrollback.is_empty() {
+        md.push_str("## 终端完整回滚输出\n\n```text\n");
+        for line in scrollback {
+            md.push_str(&line.text);
+            md.push('\n');
+        }
+        md.push_str("```\n");
+    } else if turns.is_empty() {
+        md.push_str("_（当前会话暂无可导出的对话记录或终端输出）_\n");
+    }
+    md
+}
+
+/// Export a session's transcript into `<workspace_dir>/exports/<slug>-<ts>.md`.
+/// Never writes inside external mounted project directories (`custom_path.is_some()`).
+pub fn export_session_markdown(
+    item: &SessionItem,
+    workspace_dir: &Path,
+) -> Result<PathBuf, String> {
+    let exports_dir = workspace_dir.join("exports");
+    fs::create_dir_all(&exports_dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
+
+    let scrollback = item
+        .runtime
+        .as_ref()
+        .map(|rt| rt.capture_scrollback_lines())
+        .unwrap_or_default();
+    let turns = load_session_preview_messages(item, 60);
+    let git_branch = read_git_branch(&item.path);
+    let ts = now_secs();
+    let md = format_session_markdown(item, &scrollback, &turns, git_branch.as_deref(), ts);
+
+    let safe_slug: String = item
+        .meta
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = if safe_slug.is_empty() {
+        "session".to_string()
+    } else {
+        safe_slug
+    };
+    let out_path = exports_dir.join(format!("{slug}-{ts}.md"));
+    fs::write(&out_path, md).map_err(|e| format!("写入 Markdown 失败: {e}"))?;
+    Ok(out_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2311,5 +2390,63 @@ mod tests {
         assert!(empty.is_empty());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_session_markdown_writes_clean_report_without_touching_external_dir() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let ws = std::env::temp_dir().join(format!("qcin_export_ws_{ts}"));
+        let ext = std::env::temp_dir().join(format!("qcin_export_ext_{ts}"));
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: "demo-ext".into(),
+                title: "演示外部项目".into(),
+                harness: "pi".into(),
+                created_at: 100,
+                last_active_at: 200,
+                pinned: false,
+                custom_path: Some(ext.to_string_lossy().into_owned()),
+                external_session_id: None,
+            },
+            path: ext.clone(),
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        };
+
+        let turns = vec![
+            PreviewTurn {
+                role: "你",
+                text: "请优化构建体积".into(),
+            },
+            PreviewTurn {
+                role: "AI",
+                text: "已完成符号剥离".into(),
+            },
+        ];
+        let sb = vec![ScrollbackLine {
+            line_no: 1,
+            text: "Finished release profile".into(),
+            scrollback_offset: 0,
+        }];
+        let md = format_session_markdown(&item, &sb, &turns, Some("main"), 1700000000);
+        assert!(md.contains("# 演示外部项目"));
+        assert!(md.contains("Git 分支**: `main`"));
+        assert!(md.contains("### 你\n\n请优化构建体积"));
+        assert!(md.contains("Finished release profile"));
+
+        let exported = export_session_markdown(&item, &ws).unwrap();
+        assert!(exported.starts_with(ws.join("exports")));
+        assert!(exported.is_file());
+        assert_eq!(fs::read_dir(&ext).unwrap().count(), 0);
+
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&ext);
     }
 }

@@ -33,12 +33,12 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    discover_importable_conversations, expand_tilde_path, extract_screen_selection,
-    filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
-    load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
-    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty, DirCandidate,
-    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
-    SessionStatus,
+    discover_importable_conversations, expand_tilde_path, export_session_markdown,
+    extract_screen_selection, filter_importable_conversations, inspect_conversation_file,
+    list_dir_candidates, load_session_preview_messages, load_sessions, now_secs, read_git_branch,
+    save_sessions, search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty,
+    DirCandidate, ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta,
+    SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -1153,10 +1153,29 @@ impl App {
             6 => {
                 self.sleep_session(idx);
             }
-            7 if idx < self.sessions.len() => {
+            7 => {
+                self.export_session_to_md(idx);
+            }
+            8 if idx < self.sessions.len() => {
                 self.modal = ModalState::ConfirmDelete(idx);
             }
             _ => {}
+        }
+    }
+
+    fn export_session_to_md(&mut self, idx: usize) {
+        let Some(item) = self.sessions.get(idx) else {
+            self.set_toast("当前无选中会话可导出");
+            return;
+        };
+        let ws = self.config.resolved_workspace_dir();
+        match export_session_markdown(item, &ws) {
+            Ok(out_path) => {
+                let s = out_path.display().to_string();
+                copy_to_clipboard_osc52(&s);
+                self.set_toast(format!("已导出 Markdown 并复制路径: {s}"));
+            }
+            Err(e) => self.set_toast(e),
         }
     }
 
@@ -1338,6 +1357,31 @@ impl App {
         }
     }
 
+    fn inject_git_diff_file_ref(&mut self, selected: usize) {
+        let Some(rel) = self.git_diff.files.get(selected).map(|f| f.path.clone()) else {
+            return;
+        };
+        let snippet = format!("@{rel} ");
+        if let ActiveView::Session(idx) = self.active_view {
+            if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
+                rt.write_bytes(snippet.as_bytes());
+                self.focus = FocusPane::Main;
+                self.set_toast(format!("已引用文件到对话: @{rel}"));
+                return;
+            }
+        }
+        if matches!(self.active_view, ActiveView::Draft) {
+            for ch in snippet.chars() {
+                self.draft.insert_char(ch);
+            }
+            self.focus = FocusPane::Main;
+            self.set_toast(format!("已引用文件到草稿: @{rel}"));
+            return;
+        }
+        copy_to_clipboard_osc52(&snippet);
+        self.set_toast(format!("会话未唤醒，已复制引用: @{rel}"));
+    }
+
     fn capture_and_preview_screenshot(&mut self) {
         match capture_desktop_screenshot() {
             Ok(path) => {
@@ -1428,6 +1472,13 @@ impl App {
             PaletteAction::CopyOutput => {
                 if let Some(idx) = self.active_session_index() {
                     self.execute_context_action(idx, 3);
+                }
+            }
+            PaletteAction::ExportMarkdown => {
+                if let Some(idx) = self.active_session_index() {
+                    self.export_session_to_md(idx);
+                } else {
+                    self.set_toast("请先选中一个会话再导出 Markdown");
                 }
             }
             PaletteAction::SearchScrollback => {
@@ -1653,6 +1704,14 @@ impl App {
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
                     self.open_attach_folder_modal();
+                    return;
+                }
+                KeyCode::Char('e') | KeyCode::Char('E') => {
+                    if let Some(idx) = self.active_session_index() {
+                        self.export_session_to_md(idx);
+                    } else {
+                        self.set_toast("请先选中一个会话再导出 Markdown");
+                    }
                     return;
                 }
                 KeyCode::Char('z') | KeyCode::Char('Z') => {
@@ -2021,6 +2080,7 @@ impl App {
         let mut do_refresh_git_diff = false;
         let mut do_load_git_diff_idx: Option<usize> = None;
         let mut do_copy_git_diff_idx: Option<usize> = None;
+        let mut do_inject_git_diff_idx: Option<usize> = None;
         let mut do_refresh_dir_input: Option<String> = None;
         let mut do_attach_dir: Option<PathBuf> = None;
         let active_session = self.active_session_index();
@@ -2029,7 +2089,7 @@ impl App {
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
         let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
         let media_list_h = media_modal_rects(self.last_frame).1.height.max(1) as usize;
-        let (_, gd_list_r, gd_diff_r, _, _, _) = git_diff_modal_rects(self.last_frame);
+        let (_, gd_list_r, gd_diff_r, _, _, _, _) = git_diff_modal_rects(self.last_frame);
         let gd_list_h = gd_list_r.height.max(1) as usize;
         let gd_diff_h = gd_diff_r.height.max(1) as usize;
         let af_list_h = attach_folder_modal_rects(self.last_frame)
@@ -2054,6 +2114,7 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Char('Y') => exec_ctx = Some((*idx, 3)),
                 KeyCode::Char('o') | KeyCode::Char('O') => exec_ctx = Some((*idx, 4)),
                 KeyCode::Char('z') | KeyCode::Char('Z') => exec_ctx = Some((*idx, 6)),
+                KeyCode::Char('e') | KeyCode::Char('E') => exec_ctx = Some((*idx, 7)),
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     exec_ctx = Some((*idx, CONTEXT_MENU_COUNT - 1))
                 }
@@ -2541,6 +2602,10 @@ impl App {
                     KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
                         do_copy_git_diff_idx = Some(*selected);
                     }
+                    KeyCode::Enter if len > 0 => {
+                        do_inject_git_diff_idx = Some(*selected);
+                        next_modal = Some(ModalState::None);
+                    }
                     _ => {}
                 }
             }
@@ -2694,6 +2759,9 @@ impl App {
         }
         if let Some(idx) = do_copy_git_diff_idx {
             self.copy_selected_git_diff_path(idx);
+        }
+        if let Some(idx) = do_inject_git_diff_idx {
+            self.inject_git_diff_file_ref(idx);
         }
         if let Some(inp) = do_refresh_dir_input {
             self.refresh_dir_candidates(&inp);
@@ -2918,7 +2986,7 @@ impl App {
             hover_target,
         } = self.modal
         {
-            let (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn) =
+            let (modal, list_rect, diff_rect, inject_btn, refresh_btn, copy_btn, close_btn) =
                 git_diff_modal_rects(self.last_frame);
             let len = self.git_diff.files.len();
             let list_h = (list_rect.height as usize).max(1);
@@ -2926,7 +2994,9 @@ impl App {
             let max_diff_scroll = self.git_diff_lines.len().saturating_sub(diff_h);
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    let next_hover = if in_rect(refresh_btn, mouse.column, mouse.row) {
+                    let next_hover = if in_rect(inject_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                         Some(10)
                     } else if in_rect(copy_btn, mouse.column, mouse.row) {
                         Some(11)
@@ -2949,6 +3019,9 @@ impl App {
                         || !in_rect(modal, mouse.column, mouse.row)
                     {
                         self.modal = ModalState::None;
+                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                        self.inject_git_diff_file_ref(selected);
                     } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                         let sel = self.refresh_git_diff(selected);
                         self.modal = ModalState::GitDiff {
