@@ -204,6 +204,7 @@ struct App {
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
     header_shell_hovered: bool,
+    dormant_wake_hovered: bool,
     subshell: Option<SubshellOverlay>,
     pty_selection: Option<PtySelection>,
     scrollback_cache: Vec<ScrollbackLine>,
@@ -250,6 +251,7 @@ impl App {
             draft_history,
             draft_hover_btn: None,
             header_shell_hovered: false,
+            dormant_wake_hovered: false,
             subshell: None,
             pty_selection: None,
             scrollback_cache: Vec::new(),
@@ -717,12 +719,68 @@ impl App {
         }
         self.active_view = ActiveView::Session(idx);
         self.pty_selection = None;
-        if let Some(item) = self.sessions.get_mut(idx) {
+        self.dormant_wake_hovered = false;
+        let is_running = if let Some(item) = self.sessions.get_mut(idx) {
             item.has_unread = false;
-        }
+            item.runtime.is_some()
+        } else {
+            false
+        };
         self.ensure_visible_in_sidebar(idx);
-        self.ensure_session_running(idx, false);
-        self.resize_active_pty();
+        if is_running {
+            self.resize_active_pty();
+        }
+    }
+
+    fn sleep_session(&mut self, idx: usize) -> bool {
+        let Some(item) = self.sessions.get_mut(idx) else {
+            return false;
+        };
+        let title = item.meta.display_title().to_string();
+        if item.runtime.is_none() {
+            self.set_toast(format!("{title} 已处于休眠状态"));
+            return false;
+        }
+        if let Some(ref mut rt) = item.runtime {
+            rt.kill();
+        }
+        item.runtime = None;
+        item.cached_status = SessionStatus::Dormant;
+        item.has_unread = false;
+        if self.active_view == ActiveView::Session(idx) {
+            self.pty_selection = None;
+        }
+        self.set_toast(format!("已休眠 {title}，内存已释放（按 Enter 恢复）"));
+        true
+    }
+
+    fn sleep_all_idle_sessions(&mut self) -> usize {
+        let mut count = 0usize;
+        for (idx, item) in self.sessions.iter_mut().enumerate() {
+            if item.runtime.is_some()
+                && matches!(
+                    item.cached_status,
+                    SessionStatus::Idle | SessionStatus::Exited
+                )
+            {
+                if let Some(ref mut rt) = item.runtime {
+                    rt.kill();
+                }
+                item.runtime = None;
+                item.cached_status = SessionStatus::Dormant;
+                item.has_unread = false;
+                if self.active_view == ActiveView::Session(idx) {
+                    self.pty_selection = None;
+                }
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.set_toast(format!("已休眠 {count} 个空闲会话并释放内存"));
+        } else {
+            self.set_toast("当前没有运行中的空闲会话可休眠");
+        }
+        count
     }
 
     fn jump_to_visible_slot(&mut self, slot: usize) {
@@ -993,7 +1051,10 @@ impl App {
                     self.set_toast("已重启会话");
                 }
             }
-            6 if idx < self.sessions.len() => {
+            6 => {
+                self.sleep_session(idx);
+            }
+            7 if idx < self.sessions.len() => {
                 self.modal = ModalState::ConfirmDelete(idx);
             }
             _ => {}
@@ -1063,6 +1124,8 @@ impl App {
         match target {
             SwarmTarget::Managed(idx) => {
                 self.select_session(idx);
+                self.ensure_session_running(idx, false);
+                self.resize_active_pty();
                 self.focus = FocusPane::Main;
             }
             SwarmTarget::External { pid, harness, cwd } => {
@@ -1168,6 +1231,14 @@ impl App {
             }
             PaletteAction::ReloadConfig => {
                 self.reload_config_from_disk(true);
+            }
+            PaletteAction::SleepActive => {
+                if let Some(idx) = self.active_session_index() {
+                    self.sleep_session(idx);
+                }
+            }
+            PaletteAction::SleepAllIdle => {
+                self.sleep_all_idle_sessions();
             }
             PaletteAction::CopyPath => {
                 if let Some(idx) = self.active_session_index() {
@@ -1388,6 +1459,14 @@ impl App {
                 }
                 KeyCode::Char('v') | KeyCode::Char('V') => {
                     self.open_media_preview();
+                    return;
+                }
+                KeyCode::Char('z') | KeyCode::Char('Z') => {
+                    if let ActiveView::Session(idx) = self.active_view {
+                        self.sleep_session(idx);
+                    } else {
+                        self.sleep_all_idle_sessions();
+                    }
                     return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -1666,6 +1745,7 @@ impl App {
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
         let mut do_takeover: Option<SwarmTarget> = None;
+        let mut do_sleep_idx: Option<usize> = None;
         let mut do_refresh_swarm = false;
         let mut do_refresh_media = false;
         let mut do_capture_shot = false;
@@ -1692,6 +1772,7 @@ impl App {
                 KeyCode::Char('c') | KeyCode::Char('C') => exec_ctx = Some((*idx, 2)),
                 KeyCode::Char('y') | KeyCode::Char('Y') => exec_ctx = Some((*idx, 3)),
                 KeyCode::Char('o') | KeyCode::Char('O') => exec_ctx = Some((*idx, 4)),
+                KeyCode::Char('z') | KeyCode::Char('Z') => exec_ctx = Some((*idx, 6)),
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     exec_ctx = Some((*idx, CONTEXT_MENU_COUNT - 1))
                 }
@@ -2063,6 +2144,15 @@ impl App {
                     KeyCode::Char('r') | KeyCode::Char('R') => {
                         do_refresh_swarm = true;
                     }
+                    KeyCode::Char('z') | KeyCode::Char('Z') => {
+                        if let Some(entry) = matches.get(*selected) {
+                            if let SwarmTarget::Managed(idx) = entry.target {
+                                do_sleep_idx = Some(idx);
+                            } else {
+                                toast_msg = Some("外部进程不受 Qcin 托管，无法直接休眠".to_string());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2136,6 +2226,11 @@ impl App {
         }
         if let Some(target) = do_takeover {
             self.takeover_swarm_target(target);
+        }
+        if let Some(idx) = do_sleep_idx {
+            if self.sleep_session(idx) {
+                self.refresh_swarm_entries();
+            }
         }
         if do_refresh_swarm {
             self.refresh_swarm_entries();
@@ -2931,6 +3026,19 @@ impl App {
                     }
                 }
                 self.focus = FocusPane::Main;
+                if let ActiveView::Session(idx) = self.active_view {
+                    if self
+                        .sessions
+                        .get(idx)
+                        .map(|s| s.runtime.is_none())
+                        .unwrap_or(false)
+                        && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row)
+                    {
+                        self.ensure_session_running(idx, false);
+                        self.resize_active_pty();
+                        return;
+                    }
+                }
                 if matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.pty_area, mouse.column, mouse.row)
                 {
@@ -2955,6 +3063,8 @@ impl App {
             MouseEventKind::Moved => {
                 self.header_shell_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
+                self.dormant_wake_hovered = matches!(self.active_view, ActiveView::Session(idx) if self.sessions.get(idx).map(|s| s.runtime.is_none()).unwrap_or(false))
+                    && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row);
                 self.sidebar_filter_hover = if self.sidebar_visible {
                     self.last_areas
                         .sidebar_filter_btns
@@ -3514,6 +3624,7 @@ fn main() -> io::Result<()> {
                     draft_history_pos: app.draft_history.browse_position(),
                     draft_hover_btn: app.draft_hover_btn,
                     header_shell_hovered: app.header_shell_hovered,
+                    dormant_wake_hovered: app.dormant_wake_hovered,
                     subshell: app.subshell.as_ref().map(|s| SubshellRender {
                         title: &s.title,
                         dir_display: &s.dir_display,

@@ -231,6 +231,8 @@ pub enum PaletteAction {
     CopyOutput,
     SearchScrollback,
     RestartActive,
+    SleepActive,
+    SleepAllIdle,
     TogglePinActive,
     RenameActive,
     OpenActiveDir,
@@ -484,6 +486,12 @@ pub fn filter_palette_entries(
             action: PaletteAction::ReloadConfig,
         },
         PaletteEntry {
+            label: "一键休眠全部空闲会话 (Sleep Idle)".to_string(),
+            hint: "RAM".to_string(),
+            category: "操作",
+            action: PaletteAction::SleepAllIdle,
+        },
+        PaletteEntry {
             label: "折叠 / 展开左侧栏 (Toggle Sidebar)".to_string(),
             hint: "Alt+B".to_string(),
             category: "操作",
@@ -552,6 +560,14 @@ pub fn filter_palette_entries(
                 category: "当前",
                 action: PaletteAction::RestartActive,
             });
+            if item.runtime.is_some() {
+                all.push(PaletteEntry {
+                    label: "休眠当前会话释放内存 (Sleep)".to_string(),
+                    hint: "Alt+Z".to_string(),
+                    category: "当前",
+                    action: PaletteAction::SleepActive,
+                });
+            }
         }
     }
 
@@ -597,7 +613,7 @@ pub fn filter_palette_entries(
     scored.into_iter().map(|(_, _, e)| e).collect()
 }
 
-pub const CONTEXT_MENU_COUNT: usize = 7;
+pub const CONTEXT_MENU_COUNT: usize = 8;
 
 pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
     [
@@ -611,6 +627,7 @@ pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CO
         "复制终端内容 (Copy Output)",
         "打开目录 (Open Dir)",
         "重启会话 (Restart)",
+        "休眠释放内存 (Sleep · Z)",
         if is_external {
             "从列表移除 (Unlink)"
         } else {
@@ -818,6 +835,7 @@ pub struct RenderState<'a> {
     pub draft_history_pos: Option<(usize, usize)>,
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
+    pub dormant_wake_hovered: bool,
     pub subshell: Option<SubshellRender<'a>>,
     pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
@@ -847,6 +865,8 @@ pub struct LayoutAreas {
     pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
     pub pty_area: Rect,
+    /// Clickable wake button inside the dormant session preview card.
+    pub dormant_wake_btn: Rect,
     /// When the active PTY hides the hardware cursor (`ESC[?25l`, used by Pi/Codex/Claude/OpenCode
     /// which draw a software cursor), `main.rs` moves the hidden hardware cursor here right after
     /// `terminal.draw()` so OS IME pre-edit & candidate popups anchor at the right-pane input box
@@ -1013,7 +1033,22 @@ pub fn compute_layout(
         pty_area,
         ime_anchor: None,
         kitty_preview_rect: None,
+        dormant_wake_btn: Rect::default(),
     }
+}
+
+pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
+    if pty_area.width < 20 || pty_area.height < 6 {
+        return Rect::default();
+    }
+    let card_w = 64.min(pty_area.width.saturating_sub(4)).max(24);
+    let card_h = 10.min(pty_area.height.saturating_sub(2)).max(6);
+    let cx = pty_area.x + pty_area.width.saturating_sub(card_w) / 2;
+    let cy = pty_area.y + pty_area.height.saturating_sub(card_h) / 2;
+    let btn_w = 24.min(card_w.saturating_sub(4));
+    let btn_x = cx + card_w.saturating_sub(btn_w) / 2;
+    let btn_y = cy + card_h.saturating_sub(3);
+    Rect::new(btn_x, btn_y, btn_w, 1)
 }
 
 pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rect) {
@@ -1181,6 +1216,14 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     match state.active_view {
         ActiveView::Draft => draw_draft(frame, areas, state),
         ActiveView::Session(idx) => {
+            if state
+                .sessions
+                .get(idx)
+                .map(|s| s.runtime.is_none())
+                .unwrap_or(false)
+            {
+                areas.dormant_wake_btn = dormant_wake_btn_rect(areas.pty_area);
+            }
             areas.ime_anchor = draw_session(frame, areas, idx, state);
         }
     }
@@ -1896,9 +1939,112 @@ fn draw_session(
 
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
-        let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
-            .style(Style::default().fg(pal().text_muted));
-        frame.render_widget(msg, pty_area);
+        if pty_area.width >= 20 && pty_area.height >= 6 {
+            let card_w = 64.min(pty_area.width.saturating_sub(4)).max(24);
+            let card_h = 10.min(pty_area.height.saturating_sub(2)).max(6);
+            let cx = pty_area.x + pty_area.width.saturating_sub(card_w) / 2;
+            let cy = pty_area.y + pty_area.height.saturating_sub(card_h) / 2;
+            let card = Rect::new(cx, cy, card_w, card_h);
+            let card_block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(pal().border_dim))
+                .style(Style::default().bg(pal().bg_panel))
+                .title(Span::styled(
+                    " · 会话已休眠（零内存占用 · 仅预览） ",
+                    Style::default()
+                        .fg(pal().status_idle)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            let inner = card_block.inner(card);
+            frame.render_widget(card_block, card);
+
+            let dir_short = format_short_path(&item.path);
+            let rel = format_relative_time(item.meta.last_active_at);
+            let mut info_lines = vec![
+                Line::from(vec![
+                    Span::styled("  标题: ", Style::default().fg(pal().text_muted)),
+                    Span::styled(
+                        item.meta.display_title(),
+                        Style::default()
+                            .fg(pal().text_main)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(vec![
+                    Span::styled("  目录: ", Style::default().fg(pal().text_muted)),
+                    Span::styled(dir_short, Style::default().fg(pal().text_main)),
+                ]),
+                Line::from(vec![
+                    Span::styled("  引擎: ", Style::default().fg(pal().text_muted)),
+                    Span::styled(
+                        format!("[{}]", item.meta.harness),
+                        Style::default().fg(pal().accent_cyan),
+                    ),
+                    Span::styled(
+                        format!("   上次活跃: {rel}"),
+                        Style::default().fg(pal().text_muted),
+                    ),
+                ]),
+            ];
+            if let Some(ref sid) = item.meta.external_session_id {
+                let short_sid: String = sid.chars().take(28).collect();
+                info_lines.push(Line::from(vec![
+                    Span::styled("  上下文: ", Style::default().fg(pal().text_muted)),
+                    Span::styled(short_sid, Style::default().fg(pal().accent_violet)),
+                ]));
+            }
+            if inner.height >= 2 {
+                let text_rect = Rect::new(
+                    inner.x,
+                    inner.y,
+                    inner.width,
+                    inner.height.saturating_sub(3).max(1),
+                );
+                frame.render_widget(Paragraph::new(info_lines), text_rect);
+            }
+
+            let btn = areas.dormant_wake_btn;
+            if btn.width > 0 && btn.height > 0 {
+                let btn_style = if state.dormant_wake_hovered {
+                    Style::default()
+                        .fg(Color::Rgb(12, 14, 22))
+                        .bg(pal().accent_cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(Color::Rgb(12, 14, 22))
+                        .bg(pal().status_working)
+                        .add_modifier(Modifier::BOLD)
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " ▶ 唤醒并继续 (Enter) ",
+                        btn_style,
+                    )))
+                    .style(btn_style),
+                    btn,
+                );
+            }
+            if inner.height >= 2 {
+                let hint_rect = Rect::new(
+                    inner.x,
+                    inner.y + inner.height.saturating_sub(1),
+                    inner.width,
+                    1,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        "  运行中按 Alt+Z 随时休眠释放内存，保留侧栏与对话上下文",
+                        Style::default().fg(pal().text_muted),
+                    ))),
+                    hint_rect,
+                );
+            }
+        } else {
+            let msg = Paragraph::new("会话已休眠，按 Enter 恢复...")
+                .style(Style::default().fg(pal().text_muted));
+            frame.render_widget(msg, pty_area);
+        }
         return None;
     };
 
@@ -2866,7 +3012,7 @@ fn draw_swarm_modal(
         .count();
     let ext_n = entries.iter().filter(|e| e.is_external()).count();
     let title = format!(
-        " ⚡ 多 Agent Swarm 控制面 · 运行 {working_n} · 待确认 {blocked_n} · 外部 {ext_n} (Enter 接管 · r 刷新 · Esc 关闭) "
+        " ⚡ 多 Agent Swarm 控制面 · 运行 {working_n} · 待确认 {blocked_n} · 外部 {ext_n} (Enter 接管 · z 休眠 · r 刷新 · Esc 关闭) "
     );
     let block = Block::default()
         .borders(Borders::ALL)
