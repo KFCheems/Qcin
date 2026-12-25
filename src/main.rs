@@ -20,10 +20,10 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    discover_importable_conversations, filter_importable_conversations, inspect_conversation_file,
-    load_sessions, now_secs, save_sessions, search_scrollback_lines, sort_sessions,
-    spawn_harness_pty, spawn_shell_pty, ImportableConversation, ScrollbackLine, SessionItem,
-    SessionMeta, SessionRuntime, SessionStatus,
+    discover_importable_conversations, extract_screen_selection, filter_importable_conversations,
+    inspect_conversation_file, load_sessions, now_secs, save_sessions, search_scrollback_lines,
+    sort_sessions, spawn_harness_pty, spawn_shell_pty, ImportableConversation, ScrollbackLine,
+    SessionItem, SessionMeta, SessionRuntime, SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -36,8 +36,8 @@ use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, draw, filter_palette_entries,
     help_modal_rects, import_filter_harness, import_modal_rects, palette_modal_rects,
     rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
-    ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction, RenderState, SettingsModal,
-    SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
+    ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState,
+    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -187,6 +187,7 @@ struct App {
     draft_hover_btn: Option<u8>,
     header_shell_hovered: bool,
     subshell: Option<SubshellOverlay>,
+    pty_selection: Option<PtySelection>,
     scrollback_cache: Vec<ScrollbackLine>,
     import_candidates: Vec<ImportableConversation>,
     draft_harness: String,
@@ -224,6 +225,7 @@ impl App {
             draft_hover_btn: None,
             header_shell_hovered: false,
             subshell: None,
+            pty_selection: None,
             scrollback_cache: Vec::new(),
             import_candidates: Vec::new(),
             draft_harness,
@@ -675,6 +677,7 @@ impl App {
             }
         }
         self.active_view = ActiveView::Session(idx);
+        self.pty_selection = None;
         if let Some(item) = self.sessions.get_mut(idx) {
             item.has_unread = false;
         }
@@ -1302,6 +1305,7 @@ impl App {
                         self.ensure_session_running(idx, true);
                         return;
                     }
+                    self.pty_selection = None;
                     if let Some(bytes) = key_event_to_vt_bytes(key) {
                         if let Some(item) = self.sessions.get_mut(idx) {
                             if let Some(ref rt) = item.runtime {
@@ -2268,6 +2272,13 @@ impl App {
                     };
                     return;
                 }
+                if let Some(sel) = self.pty_selection.filter(|s| !s.is_empty()) {
+                    if in_rect(self.last_areas.pty_area, mouse.column, mouse.row) {
+                        self.copy_pty_selection(sel);
+                        self.pty_selection = None;
+                        return;
+                    }
+                }
                 self.forward_mouse_to_pty(mouse);
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -2341,6 +2352,25 @@ impl App {
                     }
                 }
                 self.focus = FocusPane::Main;
+                if matches!(self.active_view, ActiveView::Session(_))
+                    && in_rect(self.last_areas.pty_area, mouse.column, mouse.row)
+                {
+                    let force_select = mouse.modifiers.contains(KeyModifiers::SHIFT);
+                    let child_wants_mouse = self.active_pty_wants_mouse();
+                    if !child_wants_mouse || force_select {
+                        let r = mouse.row - self.last_areas.pty_area.y;
+                        let c = mouse.column - self.last_areas.pty_area.x;
+                        self.pty_selection = Some(PtySelection {
+                            start_row: r,
+                            start_col: c,
+                            end_row: r,
+                            end_col: c,
+                            dragging: true,
+                        });
+                        return;
+                    }
+                }
+                self.pty_selection = None;
                 self.forward_mouse_to_pty(mouse);
             }
             MouseEventKind::Moved => {
@@ -2368,6 +2398,37 @@ impl App {
                     self.draft_hover_btn = None;
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(mut sel) = self.pty_selection.filter(|s| s.dragging) {
+                    let pty = self.last_areas.pty_area;
+                    if pty.width > 0 && pty.height > 0 {
+                        let clamped_col = mouse
+                            .column
+                            .clamp(pty.x, pty.x + pty.width.saturating_sub(1));
+                        let clamped_row = mouse
+                            .row
+                            .clamp(pty.y, pty.y + pty.height.saturating_sub(1));
+                        sel.end_row = clamped_row - pty.y;
+                        sel.end_col = clamped_col - pty.x;
+                        self.pty_selection = Some(sel);
+                    }
+                    return;
+                }
+                self.forward_mouse_to_pty(mouse);
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(mut sel) = self.pty_selection.filter(|s| s.dragging) {
+                    sel.dragging = false;
+                    if sel.is_empty() {
+                        self.pty_selection = None;
+                    } else {
+                        self.pty_selection = Some(sel);
+                        self.copy_pty_selection(sel);
+                    }
+                    return;
+                }
+                self.forward_mouse_to_pty(mouse);
+            }
             MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
                 self.forward_mouse_to_pty(mouse);
             }
@@ -2391,6 +2452,39 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn active_pty_wants_mouse(&self) -> bool {
+        let ActiveView::Session(idx) = self.active_view else {
+            return false;
+        };
+        self.sessions
+            .get(idx)
+            .and_then(|item| item.runtime.as_ref())
+            .and_then(|rt| rt.parser.lock().ok())
+            .map(|p| p.screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None)
+            .unwrap_or(false)
+    }
+
+    fn copy_pty_selection(&mut self, sel: PtySelection) {
+        let ActiveView::Session(idx) = self.active_view else {
+            return;
+        };
+        let text = self
+            .sessions
+            .get(idx)
+            .and_then(|item| item.runtime.as_ref())
+            .and_then(|rt| rt.parser.lock().ok())
+            .map(|p| {
+                let (s, e) = sel.ordered();
+                extract_screen_selection(p.screen(), s, e)
+            })
+            .unwrap_or_default();
+        if !text.trim().is_empty() {
+            copy_to_clipboard_osc52(&text);
+            let chars = text.chars().count();
+            self.set_toast(format!("已复制选中内容 ({chars} 字符)"));
         }
     }
 
@@ -2829,6 +2923,7 @@ fn main() -> io::Result<()> {
                         runtime: &s.runtime,
                         close_hovered: s.close_hovered,
                     }),
+                    pty_selection: app.pty_selection,
                     scrollback_lines: &app.scrollback_cache,
                     import_candidates: &app.import_candidates,
                     naming_in_progress: naming_ms,
@@ -2891,12 +2986,54 @@ fn open_in_file_manager(path: &Path) {
         .spawn();
 }
 
-/// Copy text to system clipboard via OSC 52 (works both locally and over SSH).
+/// Copy text to system clipboard via BOTH native OS clipboard helper (non-blocking)
+/// and OSC 52 escape sequence (works locally on Wayland/X11/macOS/Windows and over SSH).
 fn copy_to_clipboard_osc52(text: &str) {
     let encoded = base64_encode(text.as_bytes());
     let mut stdout = io::stdout();
     let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
     let _ = stdout.flush();
+
+    let owned = text.to_string();
+    thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
+        #[cfg(target_os = "windows")]
+        let candidates: &[(&str, &[&str])] = &[
+            (
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::InputEncoding = [Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard",
+                ],
+            ),
+            ("clip", &[]),
+        ];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+
+        for (bin, args) in candidates {
+            if let Ok(mut child) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(owned.as_bytes());
+                }
+                if child.wait().map(|s| s.success()).unwrap_or(false) {
+                    break;
+                }
+            }
+        }
+    });
 }
 
 fn base64_encode(input: &[u8]) -> String {

@@ -523,6 +523,48 @@ pub fn subshell_modal_rects(main_pane: Rect) -> (Rect, Rect, Rect) {
     (modal, close_btn, inner)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySelection {
+    pub start_row: u16,
+    pub start_col: u16,
+    pub end_row: u16,
+    pub end_col: u16,
+    pub dragging: bool,
+}
+
+impl PtySelection {
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        if (self.start_row, self.start_col) <= (self.end_row, self.end_col) {
+            ((self.start_row, self.start_col), (self.end_row, self.end_col))
+        } else {
+            ((self.end_row, self.end_col), (self.start_row, self.start_col))
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.start_row == self.end_row && self.start_col == self.end_col
+    }
+
+    pub fn contains(&self, row: u16, col: u16) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let ((r0, c0), (r1, c1)) = self.ordered();
+        if row < r0 || row > r1 {
+            return false;
+        }
+        if r0 == r1 {
+            col >= c0 && col <= c1
+        } else if row == r0 {
+            col >= c0
+        } else if row == r1 {
+            col <= c1
+        } else {
+            true
+        }
+    }
+}
+
 pub struct RenderState<'a> {
     pub config: &'a QcinConfig,
     pub sessions: &'a [SessionItem],
@@ -541,6 +583,7 @@ pub struct RenderState<'a> {
     pub draft_hover_btn: Option<u8>,
     pub header_shell_hovered: bool,
     pub subshell: Option<SubshellRender<'a>>,
+    pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
     pub import_candidates: &'a [ImportableConversation],
     pub naming_in_progress: Option<u128>,
@@ -1365,6 +1408,9 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
         let max_rows = pty_area.height.min(screen.size().0);
         let max_cols = pty_area.width.min(screen.size().1);
 
+        let sel_style = Style::default()
+            .fg(Color::Rgb(248, 250, 255))
+            .bg(Color::Rgb(56, 128, 220));
         for r in 0..max_rows {
             for c in 0..max_cols {
                 if let Some(cell) = screen.cell(r, c) {
@@ -1377,7 +1423,15 @@ fn draw_session(frame: &mut Frame, areas: LayoutAreas, idx: usize, state: &Rende
                         } else {
                             dst.set_symbol(&contents);
                         }
-                        dst.set_style(vt_cell_style(cell));
+                        let selected = state
+                            .pty_selection
+                            .map(|s| s.contains(r, c))
+                            .unwrap_or(false);
+                        dst.set_style(if selected {
+                            sel_style
+                        } else {
+                            vt_cell_style(cell)
+                        });
                     }
                 }
             }

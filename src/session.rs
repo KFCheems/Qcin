@@ -280,6 +280,44 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
     }
 }
 
+/// Extract selected text from a `vt100::Screen` given ordered `(row, col)` endpoints.
+/// Skips wide-character continuation cells (CJK/Emoji) and trims trailing spaces per line.
+pub fn extract_screen_selection(
+    screen: &vt100::Screen,
+    start: (u16, u16),
+    end: (u16, u16),
+) -> String {
+    let ((r0, c0), (r1, c1)) = if start <= end { (start, end) } else { (end, start) };
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 || r0 >= rows {
+        return String::new();
+    }
+    let last_r = r1.min(rows - 1);
+    let mut lines = Vec::with_capacity((last_r - r0 + 1) as usize);
+
+    for r in r0..=last_r {
+        let cs = if r == r0 { c0.min(cols - 1) } else { 0 };
+        let ce = if r == r1 { c1.min(cols - 1) } else { cols - 1 };
+        let mut line = String::new();
+        for c in cs..=ce {
+            if let Some(cell) = screen.cell(r, c) {
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let s = cell.contents();
+                if s.is_empty() {
+                    line.push(' ');
+                } else {
+                    line.push_str(&s);
+                }
+            }
+        }
+        lines.push(line.trim_end().to_string());
+    }
+
+    lines.join("\n")
+}
+
 /// Filter scrollback lines newest-first using case-insensitive substring matching.
 pub fn search_scrollback_lines<'a>(
     lines: &'a [ScrollbackLine],
@@ -1490,5 +1528,24 @@ mod tests {
         let r3 = collect_terminal_query_replies(&mut tail, b"nxyz", (2, 3));
         assert_eq!(r3, b"\x1b[3;4R");
         assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn extract_screen_selection_handles_multiline_and_cjk() {
+        let mut parser = vt100::Parser::new(5, 30, 0);
+        parser.process(b"hello world\r\n\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95 OK\r\nthird line");
+        let screen = parser.screen();
+
+        assert_eq!(extract_screen_selection(screen, (0, 6), (0, 10)), "world");
+        // Reverse drag across CJK + ASCII
+        assert_eq!(
+            extract_screen_selection(screen, (1, 10), (1, 0)),
+            "中文测试 OK"
+        );
+        // Multi-line selection
+        assert_eq!(
+            extract_screen_selection(screen, (0, 6), (2, 4)),
+            "world\n中文测试 OK\nthird"
+        );
     }
 }
