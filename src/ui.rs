@@ -4,9 +4,9 @@ use crate::harness::{filter_slash_commands, HarnessProfile};
 use crate::input::DraftInput;
 use crate::media::{format_bytes_short, MediaCandidate};
 use crate::session::{
-    filter_importable_conversations, format_relative_time, search_scrollback_lines,
-    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime,
-    SessionStatus,
+    expand_tilde_path, filter_importable_conversations, format_relative_time,
+    search_scrollback_lines, DirCandidate, ImportableConversation, PreviewTurn, ScrollbackLine,
+    SessionItem, SessionRuntime, SessionStatus,
 };
 use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -228,6 +228,7 @@ pub enum ActiveView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     NewDraft,
+    AttachFolder,
     ImportConversation,
     OpenSwarm,
     JumpNextUrgent,
@@ -315,6 +316,13 @@ pub enum ModalState {
         file_scroll: usize,
         diff_scroll: usize,
         /// Some(10) = refresh btn, Some(11) = copy path btn, Some(12) = close btn
+        hover_target: Option<u8>,
+    },
+    AttachFolder {
+        input: String,
+        selected: usize,
+        scroll: usize,
+        /// Some(10) = attach btn, Some(11) = cancel btn
         hover_target: Option<u8>,
     },
 }
@@ -454,6 +462,12 @@ pub fn filter_palette_entries(
             hint: "Alt+N".to_string(),
             category: "操作",
             action: PaletteAction::NewDraft,
+        },
+        PaletteEntry {
+            label: "挂载本地项目目录 (Attach Folder)".to_string(),
+            hint: "Alt+O".to_string(),
+            category: "操作",
+            action: PaletteAction::AttachFolder,
         },
         PaletteEntry {
             label: "导入已有对话 (Import Conversation)".to_string(),
@@ -882,6 +896,7 @@ pub struct RenderState<'a> {
     pub media_candidates: &'a [MediaCandidate],
     pub git_diff: &'a GitDiffSnapshot,
     pub git_diff_lines: &'a [String],
+    pub dir_candidates: &'a [DirCandidate],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
@@ -1384,6 +1399,31 @@ pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect)
     (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn)
 }
 
+pub fn attach_folder_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(76, 74, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let input_rect = Rect::new(
+        inner_x,
+        modal.y.saturating_add(1),
+        inner_w,
+        1.min(modal.height.saturating_sub(2)),
+    );
+    let list_y = modal.y.saturating_add(3);
+    let list_h = modal.height.saturating_sub(6);
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let attach_btn = Rect::new(inner_x.saturating_add(1), btn_y, 25.min(inner_w), 1);
+    let cancel_w = 18.min(inner_w);
+    let cancel_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(cancel_w + 1),
+        btn_y,
+        cancel_w,
+        1,
+    );
+    (modal, input_rect, list_rect, attach_btn, cancel_btn)
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -1624,6 +1664,21 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *selected,
                 *file_scroll,
                 *diff_scroll,
+                *hover_target,
+            );
+        }
+        ModalState::AttachFolder {
+            input,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_attach_folder_modal(
+                frame,
+                input,
+                state.dir_candidates,
+                *selected,
+                *scroll,
                 *hover_target,
             );
         }
@@ -3297,6 +3352,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+U", "一键跳到下一个待确认 / 未读后台 Agent (Urgent)"),
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
+        ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
@@ -4299,6 +4355,147 @@ fn draw_git_diff_modal(
     );
 }
 
+fn draw_attach_folder_modal(
+    frame: &mut Frame,
+    input: &str,
+    candidates: &[DirCandidate],
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, input_rect, list_rect, attach_btn, cancel_btn) =
+        attach_folder_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            " 📂 挂载本地项目目录 (Tab/点击 进入子目录 · Enter 挂载 · Esc 取消) ",
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    let resolved = expand_tilde_path(input);
+    let is_valid = resolved.is_dir();
+    let status_badge = if is_valid {
+        Span::styled(
+            " ✓ 有效目录",
+            Style::default()
+                .fg(pal().status_working)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(" ✗ 目录不存在", Style::default().fg(pal().status_blocked))
+    };
+    let iw = input_rect.width as usize;
+    let (clipped_in, _) = truncate_display_width(input, iw.saturating_sub(18));
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" 路径: ", Style::default().fg(pal().text_muted)),
+            Span::styled(
+                clipped_in,
+                Style::default()
+                    .fg(pal().text_main)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+            status_badge,
+        ]))
+        .style(Style::default().bg(pal().bg_surface)),
+        input_rect,
+    );
+
+    let list_h = list_rect.height as usize;
+    let lw = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if candidates.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (无匹配子目录，可直接输入/粘贴路径并按 Enter 挂载)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (idx, c) in candidates.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let (icon, icon_fg, suffix) = if c.is_parent {
+                ("↩ ", pal().text_muted, " (返回上级目录)")
+            } else if c.is_git_repo {
+                ("⎇ ", pal().status_working, "/  [Git]")
+            } else {
+                ("📁 ", pal().accent_cyan, "/")
+            };
+            let (name_s, _) = truncate_display_width(&c.name, lw.saturating_sub(18));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(icon, Style::default().fg(icon_fg).bg(bg)),
+                Span::styled(
+                    name_s,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    suffix,
+                    Style::default()
+                        .fg(if c.is_git_repo {
+                            pal().status_working
+                        } else {
+                            pal().text_muted
+                        })
+                        .bg(bg),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    let at_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ＋ 挂载此目录 (Enter) ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if at_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        attach_btn,
+    );
+    let cl_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 取消 (Esc) ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        cancel_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -4569,6 +4766,8 @@ mod tests {
             }
             let (gd, _, _, _, _, _) = git_diff_modal_rects(frame);
             assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
+            let (af, _, _, _, _) = attach_folder_modal_rects(frame);
+            assert!(af.x + af.width <= w && af.y + af.height <= h);
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);

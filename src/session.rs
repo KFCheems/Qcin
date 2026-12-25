@@ -1775,6 +1775,114 @@ pub fn format_relative_time(ts_secs: u64) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirCandidate {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_parent: bool,
+    pub is_git_repo: bool,
+}
+
+/// Expand leading `~` or `~/` (or `~\` on Windows) to the user's home directory.
+pub fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    }
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = dirs::home_dir() {
+            return if rest.is_empty() {
+                home
+            } else {
+                home.join(rest)
+            };
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Pure-Rust interactive directory browser & prefix filter for `Alt+O` Attach Folder modal.
+/// Returns `(resolved_target_dir, candidates)` capped at 120 entries, prioritizing Git repos.
+pub fn list_dir_candidates(raw: &str) -> (PathBuf, Vec<DirCandidate>) {
+    let trimmed = raw.trim();
+    let ends_sep = trimmed.ends_with('/') || trimmed.ends_with('\\');
+    let expanded = expand_tilde_path(trimmed);
+
+    let (scan_dir, filter_lower) = if ends_sep || expanded.is_dir() {
+        (expanded.clone(), String::new())
+    } else {
+        let parent = expanded
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let frag = expanded
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        (parent, frag)
+    };
+
+    let mut out = Vec::new();
+    if filter_lower.is_empty() {
+        if let Some(parent) = scan_dir.parent() {
+            if parent != scan_dir {
+                out.push(DirCandidate {
+                    name: "..".to_string(),
+                    path: parent.to_path_buf(),
+                    is_parent: true,
+                    is_git_repo: false,
+                });
+            }
+        }
+    }
+
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = fs::read_dir(&scan_dir) {
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && !filter_lower.starts_with('.') {
+                continue;
+            }
+            if !filter_lower.is_empty() && !name.to_lowercase().contains(&filter_lower) {
+                continue;
+            }
+            let path = entry.path();
+            let is_git_repo = path.join(".git").exists();
+            subdirs.push(DirCandidate {
+                name,
+                path,
+                is_parent: false,
+                is_git_repo,
+            });
+            if subdirs.len() >= 120 {
+                break;
+            }
+        }
+    }
+
+    subdirs.sort_by(|a, b| {
+        b.is_git_repo
+            .cmp(&a.is_git_repo)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out.extend(subdirs);
+    (expanded, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2163,6 +2271,44 @@ mod tests {
         fs::create_dir_all(empty_repo.join(".git")).unwrap();
         fs::write(empty_repo.join(".git").join("HEAD"), "   \n").unwrap();
         assert_eq!(read_git_branch(&empty_repo), None);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn expand_tilde_and_list_dir_candidates_filters_and_detects_git_repos() {
+        let home = expand_tilde_path("~");
+        assert!(!home.as_os_str().is_empty());
+        let sub = expand_tilde_path("~/qcin_sub");
+        assert!(sub.ends_with("qcin_sub"));
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("qcin_dir_browse_{ts}"));
+        let alpha = base.join("alpha-notes");
+        let z_repo = base.join("zeta-repo");
+        let hidden = base.join(".secret");
+        fs::create_dir_all(&alpha).unwrap();
+        fs::create_dir_all(z_repo.join(".git")).unwrap();
+        fs::create_dir_all(&hidden).unwrap();
+
+        let (_, items) = list_dir_candidates(&format!("{}/", base.display()));
+        assert!(items.iter().any(|c| c.is_parent && c.name == ".."));
+        let non_parent: Vec<&DirCandidate> = items.iter().filter(|c| !c.is_parent).collect();
+        assert_eq!(non_parent.len(), 2);
+        assert_eq!(non_parent[0].name, "zeta-repo");
+        assert!(non_parent[0].is_git_repo);
+        assert_eq!(non_parent[1].name, "alpha-notes");
+        assert!(!non_parent[1].is_git_repo);
+
+        let (_, filtered) = list_dir_candidates(&format!("{}/alp", base.display()));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "alpha-notes");
+
+        let (_, empty) = list_dir_candidates("/nonexistent_qcin_dir_xyz/foo");
+        assert!(empty.is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }

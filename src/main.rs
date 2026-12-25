@@ -33,11 +33,12 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    discover_importable_conversations, extract_screen_selection, filter_importable_conversations,
-    inspect_conversation_file, load_session_preview_messages, load_sessions, now_secs,
-    read_git_branch, save_sessions, search_scrollback_lines, sort_sessions, spawn_harness_pty,
-    spawn_shell_pty, ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta,
-    SessionRuntime, SessionStatus,
+    discover_importable_conversations, expand_tilde_path, extract_screen_selection,
+    filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
+    load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
+    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty, DirCandidate,
+    ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem, SessionMeta, SessionRuntime,
+    SessionStatus,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -51,13 +52,13 @@ use swarm::{
     SwarmTarget,
 };
 use ui::{
-    compute_layout, confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
-    filter_palette_entries, git_diff_modal_rects, help_modal_rects, import_filter_harness,
-    import_modal_rects, media_modal_rects, palette_modal_rects, rename_modal_rects,
-    scrollback_modal_rects, settings_modal_rects, subshell_modal_rects, swarm_modal_rects,
-    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
-    IMPORT_FILTER_LABELS,
+    attach_folder_modal_rects, compute_layout, confirm_delete_rects, context_menu_rect,
+    count_urgent_sessions, draw, filter_palette_entries, git_diff_modal_rects, help_modal_rects,
+    import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, subshell_modal_rects,
+    swarm_modal_rects, theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState,
+    PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
+    CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -229,6 +230,7 @@ struct App {
     media_candidates: Vec<MediaCandidate>,
     git_diff: GitDiffSnapshot,
     git_diff_lines: Vec<String>,
+    dir_candidates: Vec<DirCandidate>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
@@ -294,6 +296,7 @@ impl App {
             media_candidates: Vec::new(),
             git_diff: GitDiffSnapshot::default(),
             git_diff_lines: Vec::new(),
+            dir_candidates: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
             draft_harness,
@@ -1301,6 +1304,31 @@ impl App {
         };
     }
 
+    fn refresh_dir_candidates(&mut self, input: &str) {
+        let (_, items) = list_dir_candidates(input);
+        self.dir_candidates = items;
+    }
+
+    fn open_attach_folder_modal(&mut self) {
+        let base_dir = self
+            .active_session_index()
+            .and_then(|i| self.sessions.get(i))
+            .and_then(|s| s.path.parent().map(|p| p.to_path_buf()))
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| self.config.resolved_workspace_dir());
+        let mut input = base_dir.to_string_lossy().into_owned();
+        if !input.ends_with('/') && !input.ends_with('\\') {
+            input.push(std::path::MAIN_SEPARATOR);
+        }
+        self.refresh_dir_candidates(&input);
+        self.modal = ModalState::AttachFolder {
+            input,
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
+    }
+
     fn copy_selected_git_diff_path(&mut self, selected: usize) {
         if let Some(f) = self.git_diff.files.get(selected) {
             let full = Path::new(&self.git_diff.repo_root).join(&f.path);
@@ -1341,6 +1369,9 @@ impl App {
                 self.active_view = ActiveView::Draft;
                 self.refresh_harness_profile();
                 self.focus = FocusPane::Main;
+            }
+            PaletteAction::AttachFolder => {
+                self.open_attach_folder_modal();
             }
             PaletteAction::ImportConversation => {
                 self.open_import_modal();
@@ -1618,6 +1649,10 @@ impl App {
                 }
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     self.open_git_diff_modal();
+                    return;
+                }
+                KeyCode::Char('o') | KeyCode::Char('O') => {
+                    self.open_attach_folder_modal();
                     return;
                 }
                 KeyCode::Char('z') | KeyCode::Char('Z') => {
@@ -1986,6 +2021,8 @@ impl App {
         let mut do_refresh_git_diff = false;
         let mut do_load_git_diff_idx: Option<usize> = None;
         let mut do_copy_git_diff_idx: Option<usize> = None;
+        let mut do_refresh_dir_input: Option<String> = None;
+        let mut do_attach_dir: Option<PathBuf> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -1995,6 +2032,10 @@ impl App {
         let (_, gd_list_r, gd_diff_r, _, _, _) = git_diff_modal_rects(self.last_frame);
         let gd_list_h = gd_list_r.height.max(1) as usize;
         let gd_diff_h = gd_diff_r.height.max(1) as usize;
+        let af_list_h = attach_folder_modal_rects(self.last_frame)
+            .2
+            .height
+            .max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -2503,6 +2544,88 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::AttachFolder {
+                input,
+                selected,
+                scroll,
+                ..
+            } => {
+                let len = self.dir_candidates.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('o') | KeyCode::Char('O') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + af_list_h {
+                                *scroll = *selected + 1 - af_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + af_list_h {
+                                *scroll = *selected + 1 - af_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Tab | KeyCode::Right => {
+                        if let Some(c) = self.dir_candidates.get(*selected) {
+                            let mut next = c.path.to_string_lossy().into_owned();
+                            if !next.ends_with('/') && !next.ends_with('\\') {
+                                next.push(std::path::MAIN_SEPARATOR);
+                            }
+                            *input = next.clone();
+                            *selected = 0;
+                            *scroll = 0;
+                            do_refresh_dir_input = Some(next);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let candidate = expand_tilde_path(input);
+                        if candidate.is_dir() {
+                            do_attach_dir = Some(candidate);
+                            next_modal = Some(ModalState::None);
+                        } else if let Some(c) = self.dir_candidates.get(*selected) {
+                            do_attach_dir = Some(c.path.clone());
+                            next_modal = Some(ModalState::None);
+                        } else {
+                            toast_msg = Some(format!("目录不存在: {}", input.trim()));
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                        *selected = 0;
+                        *scroll = 0;
+                        do_refresh_dir_input = Some(input.clone());
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        input.clear();
+                        *selected = 0;
+                        *scroll = 0;
+                        do_refresh_dir_input = Some(String::new());
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        input.push(c);
+                        *selected = 0;
+                        *scroll = 0;
+                        do_refresh_dir_input = Some(input.clone());
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -2571,6 +2694,12 @@ impl App {
         }
         if let Some(idx) = do_copy_git_diff_idx {
             self.copy_selected_git_diff_path(idx);
+        }
+        if let Some(inp) = do_refresh_dir_input {
+            self.refresh_dir_candidates(&inp);
+        }
+        if let Some(dir) = do_attach_dir {
+            self.attach_external_dir(&dir);
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -2686,6 +2815,91 @@ impl App {
                     let ns = scroll + 1;
                     self.modal = ModalState::SwarmMonitor {
                         filter,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -6. AttachFolder modal mouse hover, click drill-in / attach, wheel scroll
+        if let ModalState::AttachFolder {
+            input,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let (modal, _, list_rect, attach_btn, cancel_btn) =
+                attach_folder_modal_rects(self.last_frame);
+            let len = self.dir_candidates.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(attach_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(cancel_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::AttachFolder {
+                            input,
+                            selected,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(cancel_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(attach_btn, mouse.column, mouse.row) {
+                        let target = expand_tilde_path(&input);
+                        if target.is_dir() {
+                            self.modal = ModalState::None;
+                            self.attach_external_dir(&target);
+                        } else {
+                            self.set_toast(format!("目录不存在: {}", input.trim()));
+                        }
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if let Some(c) = self.dir_candidates.get(idx).cloned() {
+                            let mut next = c.path.to_string_lossy().into_owned();
+                            if !next.ends_with('/') && !next.ends_with('\\') {
+                                next.push(std::path::MAIN_SEPARATOR);
+                            }
+                            self.refresh_dir_candidates(&next);
+                            self.modal = ModalState::AttachFolder {
+                                input: next,
+                                selected: 0,
+                                scroll: 0,
+                                hover_target,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::AttachFolder {
+                            input,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::AttachFolder {
+                        input,
                         selected: selected.max(ns),
                         scroll: ns,
                         hover_target,
@@ -4228,6 +4442,7 @@ fn main() -> io::Result<()> {
                     media_candidates: &app.media_candidates,
                     git_diff: &app.git_diff,
                     git_diff_lines: &app.git_diff_lines,
+                    dir_candidates: &app.dir_candidates,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
