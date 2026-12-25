@@ -52,13 +52,13 @@ use swarm::{
     SwarmTarget,
 };
 use ui::{
-    attach_folder_modal_rects, compute_layout, confirm_delete_rects, context_menu_rect,
-    count_urgent_sessions, draw, file_picker_modal_rects, filter_palette_entries,
-    filter_project_files, filter_snippets, git_diff_modal_rects, help_modal_rects,
-    import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
-    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, snippet_modal_rects,
-    subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView, FocusPane,
-    LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
+    attach_folder_modal_rects, broadcast_modal_rects, compute_layout, confirm_delete_rects,
+    context_menu_rect, count_urgent_sessions, draw, file_picker_modal_rects,
+    filter_palette_entries, filter_project_files, filter_snippets, git_diff_modal_rects,
+    help_modal_rects, import_filter_harness, import_modal_rects, media_modal_rects,
+    palette_modal_rects, rename_modal_rects, scrollback_modal_rects, settings_modal_rects,
+    snippet_modal_rects, subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView,
+    FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
     SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
@@ -1400,6 +1400,88 @@ impl App {
         };
     }
 
+    fn open_broadcast_modal(&mut self) {
+        let targets = select_broadcast_targets(&self.sessions, 0);
+        self.modal = ModalState::Broadcast {
+            prompt: String::new(),
+            targets,
+            auto_submit: true,
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn toggle_broadcast_target(&mut self, idx: usize) {
+        let Some(id) = self.sessions.get(idx).map(|s| s.meta.name.clone()) else {
+            return;
+        };
+        let is_selected = matches!(
+            &self.modal,
+            ModalState::Broadcast { targets, .. } if targets.iter().any(|t| t == &id)
+        );
+        if is_selected {
+            if let ModalState::Broadcast { targets, .. } = &mut self.modal {
+                targets.retain(|t| t != &id);
+            }
+        } else {
+            let need_wake = self
+                .sessions
+                .get(idx)
+                .map(|s| s.runtime.is_none() || s.cached_status == SessionStatus::Exited)
+                .unwrap_or(false);
+            if need_wake {
+                self.ensure_session_running(idx, false);
+            }
+            if let ModalState::Broadcast { targets, .. } = &mut self.modal {
+                if !targets.iter().any(|t| t == &id) {
+                    targets.push(id);
+                }
+            }
+        }
+    }
+
+    fn execute_broadcast(&mut self, prompt: &str, targets: &[String], auto_submit: bool) {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            self.set_toast("请先输入要群发的指令");
+            return;
+        }
+        if targets.is_empty() {
+            self.set_toast("请至少勾选一个目标 Agent");
+            return;
+        }
+        let target_indices: Vec<usize> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| targets.iter().any(|id| id == &s.meta.name))
+            .map(|(i, _)| i)
+            .collect();
+        let mut sent = 0usize;
+        let now = now_secs();
+        for idx in target_indices {
+            self.ensure_session_running(idx, false);
+            if let Some(item) = self.sessions.get_mut(idx) {
+                if let Some(rt) = item.runtime.as_ref() {
+                    rt.write_bytes(prompt.as_bytes());
+                    if auto_submit {
+                        rt.write_bytes(b"\r");
+                    }
+                    item.meta.last_active_at = now;
+                    sent += 1;
+                }
+            }
+        }
+        if sent == 0 {
+            self.set_toast("未找到可派发的活跃 Agent");
+        } else if auto_submit {
+            self.set_toast(format!("⚡ 已并行派发至 {sent} 个 Agent"));
+        } else {
+            self.set_toast(format!("⚡ 已注入指令至 {sent} 个 Agent（未回车提交）"));
+        }
+    }
+
     fn inject_git_diff_file_ref(&mut self, selected: usize) {
         let Some(rel) = self.git_diff.files.get(selected).map(|f| f.path.clone()) else {
             return;
@@ -1478,6 +1560,9 @@ impl App {
             }
             PaletteAction::OpenSnippets => {
                 self.open_snippet_modal();
+            }
+            PaletteAction::OpenBroadcast => {
+                self.open_broadcast_modal();
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1755,6 +1840,10 @@ impl App {
                 }
                 KeyCode::Char('s') | KeyCode::Char('S') => {
                     self.open_snippet_modal();
+                    return;
+                }
+                KeyCode::Char('x') | KeyCode::Char('X') => {
+                    self.open_broadcast_modal();
                     return;
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -2142,6 +2231,8 @@ impl App {
         let mut do_copy_rel_file: Option<String> = None;
         let mut do_inject_snippet: Option<(String, String)> = None;
         let mut do_copy_snippet: Option<(String, String)> = None;
+        let mut do_toggle_broadcast_idx: Option<usize> = None;
+        let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -2157,6 +2248,7 @@ impl App {
             .max(1) as usize;
         let fp_list_h = file_picker_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sp_list_h = snippet_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let bc_list_h = broadcast_modal_rects(self.last_frame).list.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -2886,6 +2978,89 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::Broadcast {
+                prompt,
+                targets,
+                auto_submit,
+                selected,
+                scroll,
+                ..
+            } => {
+                let len = self.sessions.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('x') | KeyCode::Char('X') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') if alt => {
+                        *auto_submit = !*auto_submit;
+                    }
+                    KeyCode::Char('a') | KeyCode::Char('A') if alt => {
+                        let live = select_broadcast_targets(&self.sessions, 0);
+                        if targets.len() == live.len() && !live.is_empty() {
+                            targets.clear();
+                        } else {
+                            *targets = live;
+                        }
+                    }
+                    KeyCode::Char(' ') if alt => {
+                        if len > 0 {
+                            do_toggle_broadcast_idx = Some(*selected);
+                        }
+                    }
+                    KeyCode::F(2) => {
+                        if len > 0 {
+                            do_toggle_broadcast_idx = Some(*selected);
+                        }
+                    }
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + bc_list_h {
+                                *scroll = *selected + 1 - bc_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + bc_list_h {
+                                *scroll = *selected + 1 - bc_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if prompt.trim().is_empty() {
+                            toast_msg = Some("请先输入要群发的指令".to_string());
+                        } else if targets.is_empty() {
+                            toast_msg = Some("请至少勾选一个目标 Agent (Alt+Space / 点击)".to_string());
+                        } else {
+                            do_broadcast_send =
+                                Some((prompt.clone(), targets.clone(), *auto_submit));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        prompt.pop();
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        prompt.clear();
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        prompt.push(c);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -2978,6 +3153,12 @@ impl App {
         if let Some((title, body)) = do_copy_snippet {
             copy_to_clipboard_osc52(&body);
             self.set_toast(format!("已复制模板: {title}"));
+        }
+        if let Some(idx) = do_toggle_broadcast_idx {
+            self.toggle_broadcast_target(idx);
+        }
+        if let Some((prompt, targets, auto_submit)) = do_broadcast_send {
+            self.execute_broadcast(&prompt, &targets, auto_submit);
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -3093,6 +3274,141 @@ impl App {
                     let ns = scroll + 1;
                     self.modal = ModalState::SwarmMonitor {
                         filter,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -9. Broadcast modal mouse hover, quick target pills, auto_submit toggle, row check, send, wheel scroll
+        if let ModalState::Broadcast {
+            prompt,
+            targets,
+            auto_submit,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = broadcast_modal_rects(self.last_frame);
+            let len = self.sessions.len();
+            let list_h = (r.list.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.pills[0], mouse.column, mouse.row) {
+                        Some(0)
+                    } else if in_rect(r.pills[1], mouse.column, mouse.row) {
+                        Some(1)
+                    } else if in_rect(r.pills[2], mouse.column, mouse.row) {
+                        Some(2)
+                    } else if in_rect(r.submit_toggle, mouse.column, mouse.row) {
+                        Some(3)
+                    } else if in_rect(r.send_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets,
+                            auto_submit,
+                            selected,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(r.close_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.pills[0], mouse.column, mouse.row) {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets: select_broadcast_targets(&self.sessions, 0),
+                            auto_submit,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.pills[1], mouse.column, mouse.row) {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets: select_broadcast_targets(&self.sessions, 1),
+                            auto_submit,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.pills[2], mouse.column, mouse.row) {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets: Vec::new(),
+                            auto_submit,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.submit_toggle, mouse.column, mouse.row) {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets,
+                            auto_submit: !auto_submit,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.send_btn, mouse.column, mouse.row) {
+                        if !prompt.trim().is_empty() && !targets.is_empty() {
+                            self.modal = ModalState::None;
+                            self.execute_broadcast(&prompt, &targets, auto_submit);
+                        } else if prompt.trim().is_empty() {
+                            self.set_toast("请先输入要群发的指令");
+                        } else {
+                            self.set_toast("请至少勾选一个目标 Agent");
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
+                        if idx < len {
+                            self.modal = ModalState::Broadcast {
+                                prompt,
+                                targets,
+                                auto_submit,
+                                selected: idx,
+                                scroll,
+                                hover_target,
+                            };
+                            self.toggle_broadcast_target(idx);
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets,
+                            auto_submit,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::Broadcast {
+                        prompt,
+                        targets,
+                        auto_submit,
                         selected: selected.max(ns),
                         scroll: ns,
                         hover_target,
@@ -5168,6 +5484,18 @@ fn apply_async_title_update(
     true
 }
 
+fn select_broadcast_targets(sessions: &[SessionItem], mode: u8) -> Vec<String> {
+    match mode {
+        0 => sessions
+            .iter()
+            .filter(|s| s.runtime.is_some() && s.cached_status != SessionStatus::Exited)
+            .map(|s| s.meta.name.clone())
+            .collect(),
+        1 => sessions.iter().map(|s| s.meta.name.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5328,6 +5656,39 @@ mod tests {
         // When only Dormant/Idle without unread: returns None
         let calm = vec![make("s0", SessionStatus::Dormant, false)];
         assert_eq!(next_urgent_session_index(&calm, None), None);
+    }
+
+    #[test]
+    fn select_broadcast_targets_handles_live_all_and_clear_modes() {
+        let make = |name: &str, status: SessionStatus| SessionItem {
+            meta: SessionMeta {
+                name: name.to_string(),
+                title: name.to_string(),
+                harness: "pi".to_string(),
+                custom_path: None,
+                external_session_id: None,
+                created_at: 1,
+                last_active_at: 1,
+                pinned: false,
+            },
+            path: PathBuf::from("/tmp"),
+            runtime: None,
+            cached_status: status,
+            has_unread: false,
+        };
+        let sessions = vec![
+            make("s_work", SessionStatus::Working),
+            make("s_idle", SessionStatus::Idle),
+            make("s_dormant", SessionStatus::Dormant),
+            make("s_exit", SessionStatus::Exited),
+        ];
+        // Without active runtime handles, mode 0 (live) is empty, mode 1 selects all, mode 2 clears
+        assert!(select_broadcast_targets(&sessions, 0).is_empty());
+        assert_eq!(
+            select_broadcast_targets(&sessions, 1),
+            vec!["s_work", "s_idle", "s_dormant", "s_exit"]
+        );
+        assert!(select_broadcast_targets(&sessions, 2).is_empty());
     }
 }
 

@@ -236,6 +236,7 @@ pub enum PaletteAction {
     OpenGitDiff,
     OpenFilePicker,
     OpenSnippets,
+    OpenBroadcast,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -340,6 +341,18 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
         /// Some(10) = inject btn, Some(11) = copy btn, Some(12) = close btn
+        hover_target: Option<u8>,
+    },
+    Broadcast {
+        prompt: String,
+        /// Session IDs selected as broadcast targets
+        targets: Vec<String>,
+        /// Whether to append `\r` after injecting prompt into each target PTY
+        auto_submit: bool,
+        selected: usize,
+        scroll: usize,
+        /// Some(0..=2) = quick target pills, Some(3) = auto_submit toggle,
+        /// Some(10) = send btn, Some(11) = close btn
         hover_target: Option<u8>,
     },
 }
@@ -527,6 +540,12 @@ pub fn filter_palette_entries(
             hint: "Alt+S".to_string(),
             category: "操作",
             action: PaletteAction::OpenSnippets,
+        },
+        PaletteEntry {
+            label: "多 Agent 并行群发指令 (Broadcast)".to_string(),
+            hint: "Alt+X".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenBroadcast,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -1618,6 +1637,68 @@ pub fn snippet_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, 
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct BroadcastModalRects {
+    pub modal: Rect,
+    pub input: Rect,
+    pub pills: [Rect; 3],
+    pub submit_toggle: Rect,
+    pub list: Rect,
+    pub send_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
+    let modal = centered_rect(80, 76, frame);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom { 1 } else { 0 };
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let bar_y = modal.y.saturating_add(3).min(modal_bottom);
+    let bar_h = if bar_y < modal_bottom { 1 } else { 0 };
+    let pill_widths = [10u16, 10u16, 6u16];
+    let mut pills = [Rect::default(); 3];
+    let mut cx = inner_x.saturating_add(1).min(right_edge);
+    for (i, w) in pill_widths.iter().enumerate() {
+        let avail = right_edge.saturating_sub(cx);
+        let pw = (*w).min(avail);
+        pills[i] = Rect::new(cx, bar_y, pw, if pw > 0 { bar_h } else { 0 });
+        cx = cx.saturating_add(pw + 1).min(right_edge);
+    }
+    let toggle_w = 18.min(right_edge.saturating_sub(cx));
+    let submit_toggle = Rect::new(
+        right_edge.saturating_sub(toggle_w + 1).max(cx).min(right_edge),
+        bar_y,
+        toggle_w,
+        if bar_h > 0 && toggle_w >= 8 { 1 } else { 0 },
+    );
+    let list_y = modal.y.saturating_add(5).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let send_x = inner_x.saturating_add(1).min(right_edge);
+    let send_w = 20.min(right_edge.saturating_sub(send_x));
+    let send_btn = Rect::new(send_x, btn_y, send_w, if send_w > 0 { btn_h } else { 0 });
+    let close_w = 12.min(inner_w);
+    let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    BroadcastModalRects {
+        modal,
+        input,
+        pills,
+        submit_toggle,
+        list,
+        send_btn,
+        close_btn,
+    }
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -1901,6 +1982,25 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 query,
                 state.snippets,
+                *selected,
+                *scroll,
+                *hover_target,
+            );
+        }
+        ModalState::Broadcast {
+            prompt,
+            targets,
+            auto_submit,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_broadcast_modal(
+                frame,
+                prompt,
+                targets,
+                *auto_submit,
+                state.sessions,
                 *selected,
                 *scroll,
                 *hover_target,
@@ -3578,6 +3678,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
         ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
         ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
+        ("Alt+X", "多 Agent 并行群发指令（批量派发/注入到多个并发会话）"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
@@ -5032,6 +5133,251 @@ fn draw_snippet_modal(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_broadcast_modal(
+    frame: &mut Frame,
+    prompt: &str,
+    targets: &[String],
+    auto_submit: bool,
+    sessions: &[SessionItem],
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let r = broadcast_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+
+    let selected_count = sessions
+        .iter()
+        .filter(|s| targets.iter().any(|id| id == &s.meta.name))
+        .count();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(
+                " ⚡ 多 Agent 并行群发 ({}/{}) · Alt+Space/F2/点击 勾选 · Enter 派发 · Esc 关闭 ",
+                selected_count,
+                sessions.len()
+            ),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, r.modal);
+
+    let iw = r.input.width as usize;
+    let prompt_line = if prompt.is_empty() {
+        Line::from(vec![
+            Span::styled(
+                " 指令: ",
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "输入要同时派发给多个 Agent 的指令或 /命令...",
+                Style::default().fg(pal().text_muted),
+            ),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+        ])
+    } else {
+        let (clipped, _) = truncate_display_width(prompt, iw.saturating_sub(10));
+        Line::from(vec![
+            Span::styled(
+                " 指令: ",
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                clipped,
+                Style::default()
+                    .fg(pal().text_main)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+        ])
+    };
+    frame.render_widget(
+        Paragraph::new(prompt_line).style(Style::default().bg(pal().bg_surface)),
+        r.input,
+    );
+
+    let pill_labels = [" 全选活跃 ", " 全选全部 ", " 清空 "];
+    for (i, label) in pill_labels.iter().enumerate() {
+        if r.pills[i].width == 0 || r.pills[i].height == 0 {
+            continue;
+        }
+        let is_hover = hover_target == Some(i as u8);
+        let style = if is_hover {
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().text_main).bg(pal().bg_panel)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(*label, style))),
+            r.pills[i],
+        );
+    }
+    if r.submit_toggle.width > 0 && r.submit_toggle.height > 0 {
+        let is_hover = hover_target == Some(3);
+        let label = if auto_submit {
+            " [✓] 自动回车 Alt+R "
+        } else {
+            " [ ] 仅注入 Alt+R   "
+        };
+        let style = if is_hover {
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(pal().accent_violet)
+                .add_modifier(Modifier::BOLD)
+        } else if auto_submit {
+            Style::default()
+                .fg(pal().status_working)
+                .bg(pal().bg_panel)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().text_muted).bg(pal().bg_panel)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(label, style))),
+            r.submit_toggle,
+        );
+    }
+
+    let list_h = r.list.height as usize;
+    let lw = r.list.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if sessions.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (当前暂无会话；请先按 Alt+N 创建或 Alt+O 挂载项目)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (idx, item) in sessions.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let is_checked = targets.iter().any(|id| id == &item.meta.name);
+            let is_live = item.runtime.is_some() && item.cached_status != SessionStatus::Exited;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let (dot, dot_fg) = match item.cached_status {
+                SessionStatus::Working => ("●", pal().status_working),
+                SessionStatus::Blocked => ("◐", pal().status_blocked),
+                SessionStatus::Idle => ("○", pal().status_idle),
+                SessionStatus::Dormant => ("·", pal().status_dormant),
+                SessionStatus::Exited => ("×", pal().accent_pink),
+            };
+            let (chk, chk_fg) = if is_checked {
+                ("[✓] ", pal().status_working)
+            } else if is_live {
+                ("[ ] ", pal().text_muted)
+            } else {
+                ("[☾] ", pal().status_dormant)
+            };
+            let tag = short_harness_tag(&item.meta.harness);
+            let short_dir = format_short_path(&item.path);
+            let right_meta = if is_live {
+                format!(" {short_dir} · 活跃")
+            } else {
+                format!(" {short_dir} · 休眠")
+            };
+            let right_max = (lw / 3).max(12);
+            let (right_txt, right_w) = truncate_display_width(&right_meta, right_max);
+            let prefix_w = 3 + 4 + 2 + tag.len() + 3;
+            let title_max = lw.saturating_sub(prefix_w + right_w + 1);
+            let (title_txt, title_w) = truncate_display_width(&item.meta.title, title_max);
+            let pad = lw.saturating_sub(prefix_w + title_w + right_w);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(
+                    chk,
+                    Style::default()
+                        .fg(chk_fg)
+                        .bg(bg)
+                        .add_modifier(if is_checked {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(format!("{dot} "), Style::default().fg(dot_fg).bg(bg)),
+                Span::styled(
+                    format!("[{tag}] "),
+                    Style::default()
+                        .fg(pal().accent_violet)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    title_txt,
+                    Style::default()
+                        .fg(if is_checked || is_sel {
+                            pal().text_main
+                        } else {
+                            pal().text_muted
+                        })
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(" ".repeat(pad.max(1)), Style::default().bg(bg)),
+                Span::styled(right_txt, Style::default().fg(pal().text_muted).bg(bg)),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), r.list);
+
+    let can_send = !prompt.trim().is_empty() && selected_count > 0;
+    let send_hover = hover_target == Some(10);
+    let send_label = format!(" [ ↵ 群发 ({selected_count}) ] ");
+    let (sfg, sbg) = if !can_send {
+        (pal().text_muted, pal().bg_panel)
+    } else if send_hover {
+        (pal().bg_panel, pal().accent_cyan)
+    } else {
+        (pal().bg_panel, pal().status_working)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            send_label,
+            Style::default()
+                .fg(sfg)
+                .bg(sbg)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        r.send_btn,
+    );
+
+    let close_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if close_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        r.close_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -5342,6 +5688,13 @@ mod tests {
             assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
             let (md, _, _, _, _, _) = media_modal_rects(frame);
             assert!(md.x + md.width <= w && md.y + md.height <= h);
+            let br = broadcast_modal_rects(frame);
+            assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
+            assert!(br.list.x + br.list.width <= w && br.list.y + br.list.height <= h);
+            assert!(
+                br.send_btn.x + br.send_btn.width <= w
+                    && br.close_btn.x + br.close_btn.width <= w
+            );
             let dc = dormant_card_rect(areas.pty_area);
             assert!(dc.x + dc.width <= w && dc.y + dc.height <= h);
             let wb = dormant_wake_btn_rect(areas.pty_area);
@@ -5350,6 +5703,10 @@ mod tests {
 
         let swarm_p = filter_palette_entries(&[], None, "swarm");
         assert!(swarm_p.iter().any(|e| e.action == PaletteAction::OpenSwarm));
+        let broadcast_p = filter_palette_entries(&[], None, "broadcast");
+        assert!(broadcast_p
+            .iter()
+            .any(|e| e.action == PaletteAction::OpenBroadcast));
         let urgent_p = filter_palette_entries(&[], None, "urgent");
         assert!(urgent_p.iter().any(|e| e.action == PaletteAction::JumpNextUrgent));
         let media_p = filter_palette_entries(&[], None, "kitty");
