@@ -1,9 +1,9 @@
 {
-  "round_count": 2,
-  "version": "0.5.3",
-  "binary_bytes": 3574096,
-  "test_count": 30,
+  "round_count": 3,
+  "version": "0.5.4",
+  "binary_bytes": 3577616,
+  "test_count": 31,
   "last_mode": "evolution",
-  "last_summary": "Sidebar session filter pill bar (All/Active/Pinned) with Alt+G, Alt+P, mouse click/hover feedback",
-  "last_updated": "2026-12-25T14:24:00+09:00"
+  "last_summary": "High-precision Pi/Codex/Claude/OpenCode 3-state status classifier with prose false-positive elimination + Release v0.5.4",
+  "last_updated": "2026-12-25T15:24:00+09:00"
 }

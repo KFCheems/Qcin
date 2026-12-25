@@ -116,26 +116,22 @@ impl SessionRuntime {
         }
         let now = now_millis();
         let last = self.last_output_ms.load(Ordering::Relaxed);
-        if now.saturating_sub(last) < 1400 {
+        let idle_ms = now.saturating_sub(last);
+        if idle_ms < 1200 {
             return SessionStatus::Working;
         }
 
         if let Ok(p) = self.parser.lock() {
             let screen = p.screen();
             let contents = screen.contents();
-            let tail: Vec<&str> = contents
+            let mut tail: Vec<&str> = contents
                 .lines()
                 .rev()
                 .filter(|l| !l.trim().is_empty())
                 .take(8)
                 .collect();
-            let joined = tail.join("\n");
-            if is_blocked_prompt(&joined) {
-                return SessionStatus::Blocked;
-            }
-            if is_working_indicator(&joined) {
-                return SessionStatus::Working;
-            }
+            tail.reverse();
+            return classify_screen_status(&tail, idle_ms);
         }
         SessionStatus::Idle
     }
@@ -872,23 +868,106 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn is_blocked_prompt(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("[y/n]")
-        || lower.contains("(y/n)")
-        || lower.contains("approve")
-        || lower.contains("allow once")
-        || lower.contains("press enter to continue")
-        || lower.contains("do you want to")
+/// Classify a running Coding Agent's visible bottom screen lines into Working / Blocked / Idle.
+/// Tuned for Pi (pi-pure), Codex CLI, Claude Code, and OpenCode while avoiding false positives
+/// on ordinary completed prose (e.g. "Everything is working now" or "please approve the PR").
+pub fn classify_screen_status(tail_lines: &[&str], idle_ms: u64) -> SessionStatus {
+    if idle_ms < 1200 {
+        return SessionStatus::Working;
+    }
+    let joined = tail_lines.join("\n");
+    if is_blocked_prompt(&joined, tail_lines) {
+        return SessionStatus::Blocked;
+    }
+    if is_working_indicator(tail_lines) {
+        return SessionStatus::Working;
+    }
+    SessionStatus::Idle
 }
 
-fn is_working_indicator(text: &str) -> bool {
-    const SPINNERS: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-    if text.chars().any(|c| SPINNERS.contains(&c)) {
+fn is_blocked_prompt(joined: &str, tail_lines: &[&str]) -> bool {
+    let lower = joined.to_ascii_lowercase();
+    // High-precision confirmation cues across Pi, Codex, Claude Code, OpenCode, and shells
+    if lower.contains("[y/n]")
+        || lower.contains("(y/n)")
+        || lower.contains("[y/n/a]")
+        || lower.contains("allow once")
+        || lower.contains("allow always")
+        || lower.contains("allow for this session")
+        || lower.contains("allow permission")
+        || lower.contains("approve and run")
+        || lower.contains("yes, proceed")
+        || lower.contains("yes, allow")
+        || lower.contains("do you want to proceed")
+        || lower.contains("do you want to run")
+        || lower.contains("do you want to allow")
+        || lower.contains("would you like to run")
+        || lower.contains("press enter to continue")
+        || lower.contains("press enter to confirm")
+        || lower.contains("confirm tool")
+        || lower.contains("allow tool")
+        || lower.contains("no, and tell claude")
+    {
         return true;
     }
-    let lower = text.to_ascii_lowercase();
-    lower.contains("working") || lower.contains("thinking")
+    // Numbered interactive choice menu at the very bottom (e.g. "1. Yes" / "2. No" or "❯ 1. Yes")
+    let has_opt_yes = tail_lines.iter().any(|l| {
+        let t = l.trim_start_matches([' ', '❯', '›', '>', '•', '▸', '*']).trim().to_ascii_lowercase();
+        t.starts_with("1. yes") || t.starts_with("1) yes") || t.starts_with("1. allow")
+    });
+    let has_opt_no = tail_lines.iter().any(|l| {
+        let t = l.trim_start_matches([' ', '❯', '›', '>', '•', '▸', '*']).trim().to_ascii_lowercase();
+        t.starts_with("2. ") || t.starts_with("3. no") || t.starts_with("2) ")
+    });
+    has_opt_yes && has_opt_no
+}
+
+fn is_working_indicator(tail_lines: &[&str]) -> bool {
+    const SPINNERS: &[char] = &[
+        '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+        '⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷',
+    ];
+    // Only inspect the bottom 4 status/activity lines to avoid stale prose above
+    let bottom = if tail_lines.len() > 4 {
+        &tail_lines[tail_lines.len() - 4..]
+    } else {
+        tail_lines
+    };
+    for line in bottom {
+        if line.chars().any(|c| SPINNERS.contains(&c)) {
+            return true;
+        }
+        let lower = line.trim().to_ascii_lowercase();
+        // Explicit interrupt/cancel hints shown exclusively while an agent turn is actively running
+        if lower.contains("esc to interrupt")
+            || lower.contains("esc to abort")
+            || lower.contains("esc to cancel")
+            || lower.contains("ctrl+c to interrupt")
+            || lower.contains("ctrl+c to cancel")
+        {
+            return true;
+        }
+        // Active progress verbs with trailing ellipsis or status-bar elapsed time (e.g. "Thinking…", "Working (12s)")
+        let has_ellipsis = lower.contains("...") || line.contains('…');
+        if has_ellipsis
+            && (lower.contains("thinking")
+                || lower.contains("working")
+                || lower.contains("running")
+                || lower.contains("streaming")
+                || lower.contains("generating")
+                || lower.contains("executing"))
+        {
+            return true;
+        }
+        if (lower.starts_with("• working (")
+            || lower.starts_with("working (")
+            || lower.starts_with("thinking ("))
+            && lower.contains('s')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1546,6 +1625,53 @@ mod tests {
         assert_eq!(
             extract_screen_selection(screen, (0, 6), (2, 4)),
             "world\n中文测试 OK\nthird"
+        );
+    }
+
+    #[test]
+    fn classify_screen_status_distinguishes_agents_and_avoids_prose_false_positives() {
+        // Active streaming always Working
+        assert_eq!(classify_screen_status(&["done"], 300), SessionStatus::Working);
+
+        // Claude Code / Codex / Pi / OpenCode confirmation prompts -> Blocked
+        assert_eq!(
+            classify_screen_status(&["Do you want to proceed?", "❯ 1. Yes", "  2. No"], 3000),
+            SessionStatus::Blocked
+        );
+        assert_eq!(
+            classify_screen_status(&["Approve and run `rm -f tmp.log`? [y/N]"], 3000),
+            SessionStatus::Blocked
+        );
+        assert_eq!(
+            classify_screen_status(&["Allow permission for bash tool (Allow once / Deny)"], 3000),
+            SessionStatus::Blocked
+        );
+
+        // Active status bars / spinners -> Working
+        assert_eq!(
+            classify_screen_status(&["• Working (14s · esc to interrupt)"], 3000),
+            SessionStatus::Working
+        );
+        assert_eq!(
+            classify_screen_status(&["⠋ Thinking…"], 3000),
+            SessionStatus::Working
+        );
+        assert_eq!(
+            classify_screen_status(&["Streaming response... (esc to abort)"], 3000),
+            SessionStatus::Working
+        );
+
+        // Completed prose mentioning "working", "thinking", or "approve" -> Idle (no false positive!)
+        assert_eq!(
+            classify_screen_status(
+                &[
+                    "Everything is working great now.",
+                    "I was thinking we should approve the PR after CI passes.",
+                    "> "
+                ],
+                3000
+            ),
+            SessionStatus::Idle
         );
     }
 }
