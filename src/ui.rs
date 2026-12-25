@@ -1,4 +1,5 @@
 use crate::config::{format_short_path, normalize_theme_id, NamingMode, QcinConfig};
+use crate::gitdiff::GitDiffSnapshot;
 use crate::harness::{filter_slash_commands, HarnessProfile};
 use crate::input::DraftInput;
 use crate::media::{format_bytes_short, MediaCandidate};
@@ -231,6 +232,7 @@ pub enum PaletteAction {
     OpenSwarm,
     JumpNextUrgent,
     OpenMediaPreview,
+    OpenGitDiff,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -307,6 +309,13 @@ pub enum ModalState {
         /// Some(10) = screenshot btn, Some(11) = refresh btn, Some(12) = close btn
         hover_target: Option<u8>,
         kitty_supported: bool,
+    },
+    GitDiff {
+        selected: usize,
+        file_scroll: usize,
+        diff_scroll: usize,
+        /// Some(10) = refresh btn, Some(11) = copy path btn, Some(12) = close btn
+        hover_target: Option<u8>,
     },
 }
 
@@ -469,6 +478,12 @@ pub fn filter_palette_entries(
             hint: "Alt+V".to_string(),
             category: "操作",
             action: PaletteAction::OpenMediaPreview,
+        },
+        PaletteEntry {
+            label: "Git 变更与彩色 Diff 审查".to_string(),
+            hint: "Alt+D".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenGitDiff,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -856,6 +871,7 @@ pub struct RenderState<'a> {
     pub header_shell_hovered: bool,
     pub header_sleep_hovered: bool,
     pub header_urgent_hovered: bool,
+    pub header_diff_hovered: bool,
     pub dormant_wake_hovered: bool,
     pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
@@ -864,6 +880,8 @@ pub struct RenderState<'a> {
     pub import_candidates: &'a [ImportableConversation],
     pub swarm_entries: &'a [SwarmEntry],
     pub media_candidates: &'a [MediaCandidate],
+    pub git_diff: &'a GitDiffSnapshot,
+    pub git_diff_lines: &'a [String],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
@@ -1052,6 +1070,7 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_diff_btn: Rect,
     pub header_urgent_btn: Rect,
     pub header_sleep_btn: Rect,
     pub header_shell_btn: Rect,
@@ -1175,6 +1194,12 @@ pub fn compute_layout(
         Rect::default()
     };
 
+    let header_diff_btn = if main_pane.width >= 76 && main_pane.height >= 1 {
+        Rect::new(header_urgent_btn.x.saturating_sub(8), main_pane.y, 8, 1)
+    } else {
+        Rect::default()
+    };
+
     let pty_area = if main_pane.height > 1 {
         Rect {
             x: main_pane.x,
@@ -1199,6 +1224,7 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_diff_btn,
         header_urgent_btn,
         header_sleep_btn,
         header_shell_btn,
@@ -1315,6 +1341,47 @@ pub fn media_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
         1,
     );
     (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn)
+}
+
+pub fn git_diff_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(88, 84, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_y = modal.y.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let inner_h = modal.height.saturating_sub(3);
+    let (list_rect, diff_rect) = if inner_w >= 64 {
+        let left_w = ((inner_w as u32 * 32) / 100) as u16;
+        let left_w = left_w.clamp(20.min(inner_w), 36.min(inner_w));
+        let list_r = Rect::new(inner_x, inner_y, left_w, inner_h);
+        let right_x = inner_x.saturating_add(left_w + 1);
+        let right_w = inner_w.saturating_sub(left_w + 1);
+        let diff_r = Rect::new(right_x, inner_y, right_w, inner_h);
+        (list_r, diff_r)
+    } else {
+        let top_h = (inner_h / 3).max(3.min(inner_h));
+        let list_r = Rect::new(inner_x, inner_y, inner_w, top_h);
+        let bot_y = inner_y.saturating_add(top_h + 1);
+        let bot_h = inner_h.saturating_sub(top_h + 1);
+        let diff_r = Rect::new(inner_x, bot_y, inner_w, bot_h);
+        (list_r, diff_r)
+    };
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let refresh_btn = Rect::new(inner_x.saturating_add(1), btn_y, 12.min(inner_w), 1);
+    let copy_x = refresh_btn.x.saturating_add(refresh_btn.width + 2);
+    let copy_btn = Rect::new(
+        copy_x,
+        btn_y,
+        16.min((inner_x + inner_w).saturating_sub(copy_x)),
+        1,
+    );
+    let close_w = 12.min(inner_w);
+    let close_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(close_w + 1),
+        btn_y,
+        close_w,
+        1,
+    );
+    (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn)
 }
 
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
@@ -1542,6 +1609,22 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *scroll,
                 *hover_target,
                 *kitty_supported,
+            );
+        }
+        ModalState::GitDiff {
+            selected,
+            file_scroll,
+            diff_scroll,
+            hover_target,
+        } => {
+            draw_git_diff_modal(
+                frame,
+                state.git_diff,
+                state.git_diff_lines,
+                *selected,
+                *file_scroll,
+                *diff_scroll,
+                *hover_target,
             );
         }
     }
@@ -2569,6 +2652,28 @@ fn draw_session(
     );
 
     let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
+    if state.active_git_branch.is_some() && areas.header_diff_btn.width >= 8 {
+        let df_bg = if state.header_diff_hovered {
+            pal().bg_selected
+        } else {
+            pal().bg_header
+        };
+        let df_fg = if state.header_diff_hovered {
+            pal().accent_cyan
+        } else {
+            pal().status_working
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " ± Diff ",
+                Style::default()
+                    .fg(df_fg)
+                    .bg(df_bg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            areas.header_diff_btn,
+        );
+    }
     draw_header_urgent_btn(
         frame,
         areas.header_urgent_btn,
@@ -3191,6 +3296,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+W", "打开多 Agent Swarm 并发控制面（一键接管/休眠）"),
         ("Alt+U", "一键跳到下一个待确认 / 未读后台 Agent (Urgent)"),
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
+        ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
@@ -4000,6 +4106,199 @@ fn draw_media_modal(
     active_vp
 }
 
+fn draw_git_diff_modal(
+    frame: &mut Frame,
+    snap: &GitDiffSnapshot,
+    diff_lines: &[String],
+    selected: usize,
+    file_scroll: usize,
+    diff_scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn) =
+        git_diff_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let title_str = if let Some(err) = &snap.error {
+        format!(" ± Git 变更审查 · {err} (Esc 关闭) ")
+    } else {
+        format!(
+            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · ↑/↓ 切文件 · PgUp/PgDn 滚 Diff · r 刷新 ",
+            snap.branch,
+            snap.files.len(),
+            snap.total_added,
+            snap.total_deleted
+        )
+    };
+    let (title_trunc, _) = truncate_display_width(&title_str, modal.width.saturating_sub(4) as usize);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            title_trunc,
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    // Left/Top: Changed file list
+    let list_h = list_rect.height as usize;
+    let lw = list_rect.width as usize;
+    let mut list_lines: Vec<Line> = Vec::new();
+    if let Some(err) = &snap.error {
+        list_lines.push(Line::from(Span::styled(
+            format!("  {err}"),
+            Style::default().fg(pal().status_blocked),
+        )));
+    } else if snap.files.is_empty() {
+        list_lines.push(Line::from(Span::styled(
+            "  ✓ 工作区干净，无未提交变更",
+            Style::default().fg(pal().status_working),
+        )));
+    } else {
+        for (idx, f) in snap.files.iter().enumerate().skip(file_scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let st_color = if f.untracked {
+                pal().accent_cyan
+            } else if f.status.contains('D') {
+                pal().accent_pink
+            } else if f.staged {
+                pal().status_working
+            } else {
+                pal().status_blocked
+            };
+            let stat_s = if f.added > 0 || f.deleted > 0 {
+                format!(" +{}-{}", f.added, f.deleted)
+            } else {
+                String::new()
+            };
+            let avail_w = lw.saturating_sub(6 + stat_s.len());
+            let (path_s, _) = truncate_display_width(&f.path, avail_w);
+            list_lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { "▶" } else { " " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(
+                    format!("{} ", f.status),
+                    Style::default()
+                        .fg(st_color)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    path_s,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(stat_s, Style::default().fg(pal().text_muted).bg(bg)),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(list_lines), list_rect);
+
+    // Right/Bottom: Syntax-colored unified diff viewer
+    let diff_h = diff_rect.height as usize;
+    let dw = diff_rect.width as usize;
+    let mut rendered_diff: Vec<Line> = Vec::new();
+    if diff_lines.is_empty() {
+        rendered_diff.push(Line::from(Span::styled(
+            if snap.error.is_some() {
+                "  请在 Git 仓库目录的会话中打开 Alt+D。"
+            } else {
+                "  (无差异内容可预览)"
+            },
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for raw in diff_lines.iter().skip(diff_scroll).take(diff_h) {
+            let (clipped, _) = truncate_display_width(raw, dw);
+            let style = if raw.starts_with("diff --git") || raw.starts_with("index ") {
+                Style::default()
+                    .fg(pal().accent_violet)
+                    .add_modifier(Modifier::BOLD)
+            } else if raw.starts_with("+++") || raw.starts_with("---") {
+                Style::default()
+                    .fg(pal().text_main)
+                    .add_modifier(Modifier::BOLD)
+            } else if raw.starts_with("@@") {
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else if raw.starts_with('+') {
+                Style::default().fg(pal().status_working)
+            } else if raw.starts_with('-') {
+                Style::default().fg(pal().accent_pink)
+            } else {
+                Style::default().fg(pal().text_muted)
+            };
+            rendered_diff.push(Line::from(Span::styled(clipped, style)));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(rendered_diff).style(Style::default().bg(pal().bg_surface)),
+        diff_rect,
+    );
+
+    let rf_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↻ 刷新 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if rf_hover {
+                    pal().accent_violet
+                } else {
+                    pal().bg_selected
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        refresh_btn,
+    );
+    let cp_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ⎘ 复制路径 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if cp_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        copy_btn,
+    );
+    let cl_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        close_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -4262,6 +4561,14 @@ mod tests {
                         <= areas.header_sleep_btn.x
                 );
             }
+            if areas.header_diff_btn.width > 0 && areas.header_urgent_btn.width > 0 {
+                assert!(
+                    areas.header_diff_btn.x + areas.header_diff_btn.width
+                        <= areas.header_urgent_btn.x
+                );
+            }
+            let (gd, _, _, _, _, _) = git_diff_modal_rects(frame);
+            assert!(gd.x + gd.width <= w && gd.y + gd.height <= h);
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);

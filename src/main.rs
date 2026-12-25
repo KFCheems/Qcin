@@ -1,4 +1,5 @@
 mod config;
+mod gitdiff;
 mod harness;
 mod input;
 mod media;
@@ -12,6 +13,7 @@ use config::{
     file_stamp, format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, FileStamp,
     NamingMode, QcinConfig,
 };
+use gitdiff::{inspect_git_changes, load_file_diff, GitDiffSnapshot};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -50,11 +52,12 @@ use swarm::{
 };
 use ui::{
     compute_layout, confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
-    filter_palette_entries, help_modal_rects, import_filter_harness, import_modal_rects,
-    media_modal_rects, palette_modal_rects, rename_modal_rects, scrollback_modal_rects,
-    settings_modal_rects, subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView,
-    FocusPane, LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
-    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
+    filter_palette_entries, git_diff_modal_rects, help_modal_rects, import_filter_harness,
+    import_modal_rects, media_modal_rects, palette_modal_rects, rename_modal_rects,
+    scrollback_modal_rects, settings_modal_rects, subshell_modal_rects, swarm_modal_rects,
+    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
+    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
+    IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -214,6 +217,7 @@ struct App {
     header_shell_hovered: bool,
     header_sleep_hovered: bool,
     header_urgent_hovered: bool,
+    header_diff_hovered: bool,
     dormant_wake_hovered: bool,
     active_git_branch: Option<String>,
     last_git_poll: Instant,
@@ -223,6 +227,8 @@ struct App {
     import_candidates: Vec<ImportableConversation>,
     swarm_entries: Vec<SwarmEntry>,
     media_candidates: Vec<MediaCandidate>,
+    git_diff: GitDiffSnapshot,
+    git_diff_lines: Vec<String>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
@@ -276,6 +282,7 @@ impl App {
             header_shell_hovered: false,
             header_sleep_hovered: false,
             header_urgent_hovered: false,
+            header_diff_hovered: false,
             dormant_wake_hovered: false,
             active_git_branch: None,
             last_git_poll: Instant::now(),
@@ -285,6 +292,8 @@ impl App {
             import_candidates: Vec::new(),
             swarm_entries: Vec::new(),
             media_candidates: Vec::new(),
+            git_diff: GitDiffSnapshot::default(),
+            git_diff_lines: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
             draft_harness,
@@ -1258,6 +1267,49 @@ impl App {
         };
     }
 
+    fn load_selected_git_diff_lines(&mut self, idx: usize) {
+        if let Some(f) = self.git_diff.files.get(idx) {
+            self.git_diff_lines = load_file_diff(Path::new(&self.git_diff.repo_root), f);
+        } else {
+            self.git_diff_lines.clear();
+        }
+    }
+
+    fn refresh_git_diff(&mut self, keep_selected: usize) -> usize {
+        let dir = self
+            .active_session_index()
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.path.clone())
+            .unwrap_or_else(|| self.config.resolved_workspace_dir());
+        self.git_diff = inspect_git_changes(&dir);
+        let sel = if self.git_diff.files.is_empty() {
+            0
+        } else {
+            keep_selected.min(self.git_diff.files.len() - 1)
+        };
+        self.load_selected_git_diff_lines(sel);
+        sel
+    }
+
+    fn open_git_diff_modal(&mut self) {
+        let sel = self.refresh_git_diff(0);
+        self.modal = ModalState::GitDiff {
+            selected: sel,
+            file_scroll: 0,
+            diff_scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn copy_selected_git_diff_path(&mut self, selected: usize) {
+        if let Some(f) = self.git_diff.files.get(selected) {
+            let full = Path::new(&self.git_diff.repo_root).join(&f.path);
+            let s = full.to_string_lossy().into_owned();
+            copy_to_clipboard_osc52(&s);
+            self.set_toast(format!("已复制文件路径: {}", f.path));
+        }
+    }
+
     fn capture_and_preview_screenshot(&mut self) {
         match capture_desktop_screenshot() {
             Ok(path) => {
@@ -1301,6 +1353,9 @@ impl App {
             }
             PaletteAction::OpenMediaPreview => {
                 self.open_media_preview();
+            }
+            PaletteAction::OpenGitDiff => {
+                self.open_git_diff_modal();
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1559,6 +1614,10 @@ impl App {
                 }
                 KeyCode::Char('v') | KeyCode::Char('V') => {
                     self.open_media_preview();
+                    return;
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') => {
+                    self.open_git_diff_modal();
                     return;
                 }
                 KeyCode::Char('z') | KeyCode::Char('Z') => {
@@ -1924,12 +1983,18 @@ impl App {
         let mut do_refresh_swarm = false;
         let mut do_refresh_media = false;
         let mut do_capture_shot = false;
+        let mut do_refresh_git_diff = false;
+        let mut do_load_git_diff_idx: Option<usize> = None;
+        let mut do_copy_git_diff_idx: Option<usize> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
         let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
         let media_list_h = media_modal_rects(self.last_frame).1.height.max(1) as usize;
+        let (_, gd_list_r, gd_diff_r, _, _, _) = git_diff_modal_rects(self.last_frame);
+        let gd_list_h = gd_list_r.height.max(1) as usize;
+        let gd_diff_h = gd_diff_r.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -2373,6 +2438,71 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::GitDiff {
+                selected,
+                file_scroll,
+                diff_scroll,
+                ..
+            } => {
+                let len = self.git_diff.files.len();
+                let diff_len = self.git_diff_lines.len();
+                let max_diff_scroll = diff_len.saturating_sub(gd_diff_h);
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *file_scroll {
+                                *file_scroll = *selected;
+                            } else if *selected >= *file_scroll + gd_list_h {
+                                *file_scroll = *selected + 1 - gd_list_h;
+                            }
+                            *diff_scroll = 0;
+                            do_load_git_diff_idx = Some(*selected);
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *file_scroll {
+                                *file_scroll = *selected;
+                            } else if *selected >= *file_scroll + gd_list_h {
+                                *file_scroll = *selected + 1 - gd_list_h;
+                            }
+                            *diff_scroll = 0;
+                            do_load_git_diff_idx = Some(*selected);
+                        }
+                    }
+                    KeyCode::PageUp | KeyCode::Char('K') => {
+                        let step = (gd_diff_h / 2).max(3);
+                        *diff_scroll = diff_scroll.saturating_sub(step);
+                    }
+                    KeyCode::PageDown | KeyCode::Char('J') | KeyCode::Char(' ') => {
+                        let step = (gd_diff_h / 2).max(3);
+                        *diff_scroll = (*diff_scroll + step).min(max_diff_scroll);
+                    }
+                    KeyCode::Home => {
+                        *diff_scroll = 0;
+                    }
+                    KeyCode::End => {
+                        *diff_scroll = max_diff_scroll;
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        do_refresh_git_diff = true;
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
+                        do_copy_git_diff_idx = Some(*selected);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -2418,6 +2548,29 @@ impl App {
             self.refresh_media_candidates();
             self.active_kitty_image = None;
             self.set_toast(format!("已刷新图片列表 ({} 张)", self.media_candidates.len()));
+        }
+        if let Some(idx) = do_load_git_diff_idx {
+            self.load_selected_git_diff_lines(idx);
+        }
+        if do_refresh_git_diff {
+            let cur_sel = match self.modal {
+                ModalState::GitDiff { selected, .. } => selected,
+                _ => 0,
+            };
+            let sel = self.refresh_git_diff(cur_sel);
+            if let ModalState::GitDiff {
+                selected,
+                diff_scroll,
+                ..
+            } = &mut self.modal
+            {
+                *selected = sel;
+                *diff_scroll = 0;
+            }
+            self.set_toast(format!("已刷新 Git 变更 ({} 文件)", self.git_diff.files.len()));
+        }
+        if let Some(idx) = do_copy_git_diff_idx {
+            self.copy_selected_git_diff_path(idx);
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -2537,6 +2690,116 @@ impl App {
                         scroll: ns,
                         hover_target,
                     };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -5. GitDiff modal mouse hover, click select, refresh, copy path, dual-pane wheel scroll
+        if let ModalState::GitDiff {
+            selected,
+            file_scroll,
+            diff_scroll,
+            hover_target,
+        } = self.modal
+        {
+            let (modal, list_rect, diff_rect, refresh_btn, copy_btn, close_btn) =
+                git_diff_modal_rects(self.last_frame);
+            let len = self.git_diff.files.len();
+            let list_h = (list_rect.height as usize).max(1);
+            let diff_h = (diff_rect.height as usize).max(1);
+            let max_diff_scroll = self.git_diff_lines.len().saturating_sub(diff_h);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(refresh_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if in_rect(close_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::GitDiff {
+                            selected,
+                            file_scroll,
+                            diff_scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(close_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                        let sel = self.refresh_git_diff(selected);
+                        self.modal = ModalState::GitDiff {
+                            selected: sel,
+                            file_scroll: file_scroll.min(sel),
+                            diff_scroll: 0,
+                            hover_target,
+                        };
+                        self.set_toast(format!(
+                            "已刷新 Git 变更 ({} 文件)",
+                            self.git_diff.files.len()
+                        ));
+                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                        self.copy_selected_git_diff_path(selected);
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = file_scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len && idx != selected {
+                            self.load_selected_git_diff_lines(idx);
+                            self.modal = ModalState::GitDiff {
+                                selected: idx,
+                                file_scroll,
+                                diff_scroll: 0,
+                                hover_target,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        if file_scroll > 0 {
+                            let ns = file_scroll - 1;
+                            self.modal = ModalState::GitDiff {
+                                selected,
+                                file_scroll: ns,
+                                diff_scroll,
+                                hover_target,
+                            };
+                        }
+                    } else if diff_scroll > 0 {
+                        self.modal = ModalState::GitDiff {
+                            selected,
+                            file_scroll,
+                            diff_scroll: diff_scroll.saturating_sub(3),
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        if file_scroll + list_h < len {
+                            self.modal = ModalState::GitDiff {
+                                selected,
+                                file_scroll: file_scroll + 1,
+                                diff_scroll,
+                                hover_target,
+                            };
+                        }
+                    } else if diff_scroll < max_diff_scroll {
+                        self.modal = ModalState::GitDiff {
+                            selected,
+                            file_scroll,
+                            diff_scroll: (diff_scroll + 3).min(max_diff_scroll),
+                            hover_target,
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -3147,6 +3410,12 @@ impl App {
                     return;
                 }
                 if let ActiveView::Session(idx) = self.active_view {
+                    if self.active_git_branch.is_some()
+                        && in_rect(self.last_areas.header_diff_btn, mouse.column, mouse.row)
+                    {
+                        self.open_git_diff_modal();
+                        return;
+                    }
                     if in_rect(self.last_areas.header_sleep_btn, mouse.column, mouse.row) {
                         let is_running = self
                             .sessions
@@ -3303,6 +3572,9 @@ impl App {
                 self.header_urgent_hovered =
                     count_urgent_sessions(&self.sessions, self.active_view) > 0
                         && in_rect(self.last_areas.header_urgent_btn, mouse.column, mouse.row);
+                self.header_diff_hovered = matches!(self.active_view, ActiveView::Session(_))
+                    && self.active_git_branch.is_some()
+                    && in_rect(self.last_areas.header_diff_btn, mouse.column, mouse.row);
                 self.dormant_wake_hovered = matches!(self.active_view, ActiveView::Session(idx) if self.sessions.get(idx).map(|s| s.runtime.is_none()).unwrap_or(false))
                     && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row);
                 self.sidebar_filter_hover = if self.sidebar_visible {
@@ -3940,6 +4212,7 @@ fn main() -> io::Result<()> {
                     header_shell_hovered: app.header_shell_hovered,
                     header_sleep_hovered: app.header_sleep_hovered,
                     header_urgent_hovered: app.header_urgent_hovered,
+                    header_diff_hovered: app.header_diff_hovered,
                     dormant_wake_hovered: app.dormant_wake_hovered,
                     active_git_branch: app.active_git_branch.as_deref(),
                     subshell: app.subshell.as_ref().map(|s| SubshellRender {
@@ -3953,6 +4226,8 @@ fn main() -> io::Result<()> {
                     import_candidates: &app.import_candidates,
                     swarm_entries: &app.swarm_entries,
                     media_candidates: &app.media_candidates,
+                    git_diff: &app.git_diff,
+                    git_diff_lines: &app.git_diff_lines,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
