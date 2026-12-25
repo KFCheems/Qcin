@@ -109,6 +109,12 @@ fn default_theme() -> String {
     "vivid".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptSnippet {
+    pub title: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QcinConfig {
     #[serde(default = "default_workspace_dir")]
@@ -121,6 +127,8 @@ pub struct QcinConfig {
     pub naming: NamingConfig,
     #[serde(default = "default_harnesses")]
     pub harnesses: BTreeMap<String, HarnessConfig>,
+    #[serde(default)]
+    pub snippets: Vec<PromptSnippet>,
 }
 
 fn default_workspace_dir() -> String {
@@ -192,8 +200,38 @@ impl Default for QcinConfig {
             theme: default_theme(),
             naming: NamingConfig::default(),
             harnesses: default_harnesses(),
+            snippets: Vec::new(),
         }
     }
+}
+
+pub fn builtin_snippets() -> Vec<PromptSnippet> {
+    vec![
+        PromptSnippet {
+            title: "代码审查 (Review Git Diff)".into(),
+            body: "请对当前未提交的 Git 变更做严格代码审查，重点指出潜在 bug、边界风险和性能隐患，给出最小修复建议。".into(),
+        },
+        PromptSnippet {
+            title: "补齐单测 (Add Unit Tests)".into(),
+            body: "请为刚才的改动补齐单元测试（覆盖正常路径与异常边界），并运行测试确保 100% 通过且无编译警告。".into(),
+        },
+        PromptSnippet {
+            title: "架构剖析 (Analyze Only)".into(),
+            body: "请先梳理当前项目的核心模块依赖与数据流，再给出最小改动方案，暂不修改任何文件。".into(),
+        },
+        PromptSnippet {
+            title: "根因排查 (Root Cause Fix)".into(),
+            body: "请定位当前报错的根本原因，给出最小化修复方案并验证编译与测试无警告通过。".into(),
+        },
+        PromptSnippet {
+            title: "提交日志 (Conventional Commit)".into(),
+            body: "请基于当前 git diff 总结一份精炼准确的 Conventional Commit 提交信息。".into(),
+        },
+        PromptSnippet {
+            title: "重构瘦身 (Prune & Slim)".into(),
+            body: "请检查当前改动是否存在死代码、冗余克隆或过度抽象，做一次无副作用瘦身并复测通过。".into(),
+        },
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +243,16 @@ pub struct ResolvedEndpoint {
 }
 
 impl QcinConfig {
+    pub fn effective_snippets(&self) -> Vec<PromptSnippet> {
+        let mut out: Vec<PromptSnippet> = self
+            .snippets
+            .iter()
+            .filter(|s| !s.title.trim().is_empty() && !s.body.trim().is_empty())
+            .cloned()
+            .collect();
+        out.extend(builtin_snippets());
+        out
+    }
     pub fn config_path() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| {
             dirs::home_dir()
@@ -536,5 +584,18 @@ theme = "Tokyo-Night"
             "inherit:opencode (magpie/iqoots/group/deepseek-v4.x)"
         );
         assert!(parse_opencode_endpoint(r#"{"model":"no-slash"}"#).is_none());
+    }
+
+    #[test]
+    fn custom_snippets_parse_and_prepend_before_builtins() {
+        let raw = r#"
+[[snippets]]
+title = "安全审计"
+body = "检查所有外部输入校验与路径穿越风险。"
+"#;
+        let cfg: QcinConfig = toml::from_str(raw).expect("parse snippets toml");
+        let list = cfg.effective_snippets();
+        assert_eq!(list[0].title, "安全审计");
+        assert!(list.len() >= 7);
     }
 }

@@ -11,7 +11,7 @@ mod updater;
 
 use config::{
     file_stamp, format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, FileStamp,
-    NamingMode, QcinConfig,
+    NamingMode, PromptSnippet, QcinConfig,
 };
 use gitdiff::{inspect_git_changes, load_file_diff, GitDiffSnapshot};
 use crossterm::event::{
@@ -54,12 +54,12 @@ use swarm::{
 use ui::{
     attach_folder_modal_rects, compute_layout, confirm_delete_rects, context_menu_rect,
     count_urgent_sessions, draw, file_picker_modal_rects, filter_palette_entries,
-    filter_project_files, git_diff_modal_rects, help_modal_rects, import_filter_harness,
-    import_modal_rects, media_modal_rects, palette_modal_rects, rename_modal_rects,
-    scrollback_modal_rects, settings_modal_rects, subshell_modal_rects, swarm_modal_rects,
-    theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState, PaletteAction,
-    PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender, CONTEXT_MENU_COUNT,
-    IMPORT_FILTER_LABELS,
+    filter_project_files, filter_snippets, git_diff_modal_rects, help_modal_rects,
+    import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, snippet_modal_rects,
+    subshell_modal_rects, swarm_modal_rects, theme_display_name, ActiveView, FocusPane,
+    LayoutAreas, ModalState, PaletteAction, PtySelection, RenderState, SessionFilter,
+    SettingsModal, SubshellRender, CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
 fn restore_terminal() {
@@ -234,6 +234,7 @@ struct App {
     dir_candidates: Vec<DirCandidate>,
     project_files: Vec<String>,
     project_files_root: PathBuf,
+    snippets: Vec<PromptSnippet>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     draft_harness: String,
@@ -302,6 +303,7 @@ impl App {
             dir_candidates: Vec::new(),
             project_files: Vec::new(),
             project_files_root: PathBuf::new(),
+            snippets: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
             draft_harness,
@@ -1362,26 +1364,40 @@ impl App {
         }
     }
 
-    fn inject_rel_file_ref(&mut self, rel: &str) {
-        let snippet = format!("@{rel} ");
+    fn inject_text_to_active(&mut self, text: &str, label: &str) {
         if let ActiveView::Session(idx) = self.active_view {
             if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
-                rt.write_bytes(snippet.as_bytes());
+                rt.write_bytes(text.as_bytes());
                 self.focus = FocusPane::Main;
-                self.set_toast(format!("已引用文件到对话: @{rel}"));
+                self.set_toast(format!("已注入到对话: {label}"));
                 return;
             }
         }
         if matches!(self.active_view, ActiveView::Draft) {
-            for ch in snippet.chars() {
+            for ch in text.chars() {
                 self.draft.insert_char(ch);
             }
             self.focus = FocusPane::Main;
-            self.set_toast(format!("已引用文件到草稿: @{rel}"));
+            self.set_toast(format!("已注入到草稿: {label}"));
             return;
         }
-        copy_to_clipboard_osc52(&snippet);
-        self.set_toast(format!("会话未唤醒，已复制引用: @{rel}"));
+        copy_to_clipboard_osc52(text);
+        self.set_toast(format!("会话未唤醒，已复制: {label}"));
+    }
+
+    fn inject_rel_file_ref(&mut self, rel: &str) {
+        let snippet = format!("@{rel} ");
+        self.inject_text_to_active(&snippet, &format!("@{rel}"));
+    }
+
+    fn open_snippet_modal(&mut self) {
+        self.snippets = self.config.effective_snippets();
+        self.modal = ModalState::SnippetPicker {
+            query: String::new(),
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
     }
 
     fn inject_git_diff_file_ref(&mut self, selected: usize) {
@@ -1459,6 +1475,9 @@ impl App {
             }
             PaletteAction::OpenFilePicker => {
                 self.open_file_picker_modal();
+            }
+            PaletteAction::OpenSnippets => {
+                self.open_snippet_modal();
             }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
@@ -1732,6 +1751,10 @@ impl App {
                 }
                 KeyCode::Char('a') | KeyCode::Char('A') => {
                     self.open_file_picker_modal();
+                    return;
+                }
+                KeyCode::Char('s') | KeyCode::Char('S') => {
+                    self.open_snippet_modal();
                     return;
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -2117,6 +2140,8 @@ impl App {
         let mut do_attach_dir: Option<PathBuf> = None;
         let mut do_inject_rel_file: Option<String> = None;
         let mut do_copy_rel_file: Option<String> = None;
+        let mut do_inject_snippet: Option<(String, String)> = None;
+        let mut do_copy_snippet: Option<(String, String)> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -2131,6 +2156,7 @@ impl App {
             .height
             .max(1) as usize;
         let fp_list_h = file_picker_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let sp_list_h = snippet_modal_rects(self.last_frame).2.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -2793,6 +2819,73 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::SnippetPicker {
+                query,
+                selected,
+                scroll,
+                ..
+            } => {
+                let filtered = filter_snippets(&self.snippets, query);
+                let len = filtered.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('s') | KeyCode::Char('S') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('C') if alt => {
+                        if let Some(s) = filtered.get(*selected) {
+                            do_copy_snippet = Some((s.title.clone(), s.body.clone()));
+                        }
+                    }
+                    KeyCode::Up => {
+                        if len > 0 {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + sp_list_h {
+                                *scroll = *selected + 1 - sp_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Down => {
+                        if len > 0 {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + sp_list_h {
+                                *scroll = *selected + 1 - sp_list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(s) = filtered.get(*selected) {
+                            do_inject_snippet = Some((s.title.clone(), s.body.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        query.clear();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        query.push(c);
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -2878,6 +2971,13 @@ impl App {
             let full = self.project_files_root.join(&rel);
             copy_to_clipboard_osc52(&full.to_string_lossy());
             self.set_toast(format!("已复制文件路径: {rel}"));
+        }
+        if let Some((title, body)) = do_inject_snippet {
+            self.inject_text_to_active(&body, &title);
+        }
+        if let Some((title, body)) = do_copy_snippet {
+            copy_to_clipboard_osc52(&body);
+            self.set_toast(format!("已复制模板: {title}"));
         }
         if let Some(t) = toast_msg {
             self.set_toast(t);
@@ -2993,6 +3093,99 @@ impl App {
                     let ns = scroll + 1;
                     self.modal = ModalState::SwarmMonitor {
                         filter,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -8. SnippetPicker modal mouse hover, click select/inject, copy, wheel scroll
+        if let ModalState::SnippetPicker {
+            query,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let (modal, _, list_rect, _, inject_btn, copy_btn, close_btn) =
+                snippet_modal_rects(self.last_frame);
+            let filtered: Vec<PromptSnippet> = filter_snippets(&self.snippets, &query)
+                .into_iter()
+                .cloned()
+                .collect();
+            let len = filtered.len();
+            let list_h = (list_rect.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(inject_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if in_rect(close_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::SnippetPicker {
+                            query,
+                            selected,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(close_btn, mouse.column, mouse.row)
+                        || !in_rect(modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
+                        if let Some(s) = filtered.get(selected) {
+                            self.modal = ModalState::None;
+                            self.inject_text_to_active(&s.body, &s.title);
+                        }
+                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                        if let Some(s) = filtered.get(selected) {
+                            copy_to_clipboard_osc52(&s.body);
+                            self.set_toast(format!("已复制模板: {}", s.title));
+                        }
+                    } else if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len {
+                            if idx == selected {
+                                self.modal = ModalState::None;
+                                self.inject_text_to_active(&filtered[idx].body, &filtered[idx].title);
+                            } else {
+                                self.modal = ModalState::SnippetPicker {
+                                    query,
+                                    selected: idx,
+                                    scroll,
+                                    hover_target,
+                                };
+                            }
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if scroll > 0 {
+                        let ns = scroll - 1;
+                        self.modal = ModalState::SnippetPicker {
+                            query,
+                            selected: selected.min(ns + list_h - 1),
+                            scroll: ns,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::SnippetPicker {
+                        query,
                         selected: selected.max(ns),
                         scroll: ns,
                         hover_target,
@@ -4721,6 +4914,7 @@ fn main() -> io::Result<()> {
                     git_diff_lines: &app.git_diff_lines,
                     dir_candidates: &app.dir_candidates,
                     project_files: &app.project_files,
+                    snippets: &app.snippets,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),

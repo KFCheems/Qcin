@@ -1,4 +1,4 @@
-use crate::config::{format_short_path, normalize_theme_id, NamingMode, QcinConfig};
+use crate::config::{format_short_path, normalize_theme_id, NamingMode, PromptSnippet, QcinConfig};
 use crate::gitdiff::GitDiffSnapshot;
 use crate::harness::{filter_slash_commands, HarnessProfile};
 use crate::input::DraftInput;
@@ -12,7 +12,7 @@ use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use std::cell::Cell;
 
@@ -235,6 +235,7 @@ pub enum PaletteAction {
     OpenMediaPreview,
     OpenGitDiff,
     OpenFilePicker,
+    OpenSnippets,
     ToggleSubshell,
     CycleHarness,
     CycleTheme,
@@ -332,6 +333,13 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
         /// Some(10) = inject btn, Some(11) = copy path btn, Some(12) = close btn
+        hover_target: Option<u8>,
+    },
+    SnippetPicker {
+        query: String,
+        selected: usize,
+        scroll: usize,
+        /// Some(10) = inject btn, Some(11) = copy btn, Some(12) = close btn
         hover_target: Option<u8>,
     },
 }
@@ -513,6 +521,12 @@ pub fn filter_palette_entries(
             hint: "Alt+A".to_string(),
             category: "操作",
             action: PaletteAction::OpenFilePicker,
+        },
+        PaletteEntry {
+            label: "快捷 Prompt 模板库 (Snippets)".to_string(),
+            hint: "Alt+S".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenSnippets,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -706,6 +720,30 @@ pub fn filter_project_files<'a>(files: &'a [String], query: &str) -> Vec<&'a str
             .then_with(|| a.1.cmp(&b.1))
     });
     scored.into_iter().map(|(_, _, p)| p).collect()
+}
+
+pub fn filter_snippets<'a>(snippets: &'a [PromptSnippet], query: &str) -> Vec<&'a PromptSnippet> {
+    let q = query.trim();
+    if q.is_empty() {
+        return snippets.iter().collect();
+    }
+    let mut scored: Vec<(u8, usize, &PromptSnippet)> = snippets
+        .iter()
+        .enumerate()
+        .filter_map(|(ord, s)| {
+            let t_score = fuzzy_score(&s.title, q).map(|v| v.saturating_add(1));
+            let b_score = fuzzy_score(&s.body, q);
+            let best = match (t_score, b_score) {
+                (Some(a), Some(b)) => a.max(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => return None,
+            };
+            Some((best, ord, s))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, s)| s).collect()
 }
 
 pub const CONTEXT_MENU_COUNT: usize = 9;
@@ -950,6 +988,7 @@ pub struct RenderState<'a> {
     pub git_diff_lines: &'a [String],
     pub dir_candidates: &'a [DirCandidate],
     pub project_files: &'a [String],
+    pub snippets: &'a [PromptSnippet],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
@@ -1524,6 +1563,61 @@ pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Re
     (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn)
 }
 
+pub fn snippet_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
+    let modal = centered_rect(82, 78, frame);
+    let inner_x = modal.x.saturating_add(1);
+    let inner_w = modal.width.saturating_sub(2);
+    let input_rect = Rect::new(
+        inner_x,
+        modal.y.saturating_add(1),
+        inner_w,
+        1.min(modal.height.saturating_sub(2)),
+    );
+    let body_y = modal.y.saturating_add(3);
+    let body_h = modal.height.saturating_sub(6);
+    let (list_rect, preview_rect) = if inner_w >= 62 {
+        let left_w = ((inner_w as u32 * 40) / 100) as u16;
+        let left_w = left_w.clamp(22.min(inner_w), 38.min(inner_w));
+        let lr = Rect::new(inner_x, body_y, left_w, body_h);
+        let rx = inner_x.saturating_add(left_w + 1);
+        let rw = inner_w.saturating_sub(left_w + 1);
+        let pr = Rect::new(rx, body_y, rw, body_h);
+        (lr, pr)
+    } else {
+        let top_h = (body_h / 2).max(3.min(body_h));
+        let lr = Rect::new(inner_x, body_y, inner_w, top_h);
+        let by = body_y.saturating_add(top_h + 1);
+        let bh = body_h.saturating_sub(top_h + 1);
+        let pr = Rect::new(inner_x, by, inner_w, bh);
+        (lr, pr)
+    };
+    let btn_y = modal.y + modal.height.saturating_sub(2);
+    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 18.min(inner_w), 1);
+    let copy_x = inject_btn.x.saturating_add(inject_btn.width + 2);
+    let copy_btn = Rect::new(
+        copy_x,
+        btn_y,
+        16.min((inner_x + inner_w).saturating_sub(copy_x)),
+        1,
+    );
+    let close_w = 12.min(inner_w);
+    let close_btn = Rect::new(
+        (inner_x + inner_w).saturating_sub(close_w + 1),
+        btn_y,
+        close_w,
+        1,
+    );
+    (
+        modal,
+        input_rect,
+        list_rect,
+        preview_rect,
+        inject_btn,
+        copy_btn,
+        close_btn,
+    )
+}
+
 /// Locate the best terminal coordinate `(x, y)` to anchor the hidden hardware cursor for OS IME
 /// composition when a Coding Agent CLI hides the real cursor (`ESC[?25l`) and draws a software cursor.
 pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u16, u16)> {
@@ -1792,6 +1886,21 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 query,
                 state.project_files,
+                *selected,
+                *scroll,
+                *hover_target,
+            );
+        }
+        ModalState::SnippetPicker {
+            query,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            draw_snippet_modal(
+                frame,
+                query,
+                state.snippets,
                 *selected,
                 *scroll,
                 *hover_target,
@@ -3468,6 +3577,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
         ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
+        ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
@@ -4759,6 +4869,169 @@ fn draw_file_picker_modal(
     );
 }
 
+fn draw_snippet_modal(
+    frame: &mut Frame,
+    query: &str,
+    snippets: &[PromptSnippet],
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let (modal, input_rect, list_rect, preview_rect, inject_btn, copy_btn, close_btn) =
+        snippet_modal_rects(frame.area());
+    frame.render_widget(Clear, modal);
+
+    let filtered = filter_snippets(snippets, query);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_violet))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(
+                " ✦ 快捷 Prompt 模板库 ({}/{}) · Enter/双击 注入 · Alt+C 复制 · Esc 关闭 ",
+                filtered.len(),
+                snippets.len()
+            ),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal);
+
+    let iw = input_rect.width as usize;
+    let (clipped_q, _) = truncate_display_width(query, iw.saturating_sub(12));
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" 筛选: ", Style::default().fg(pal().text_muted)),
+            Span::styled(
+                clipped_q,
+                Style::default()
+                    .fg(pal().text_main)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+        ]))
+        .style(Style::default().bg(pal().bg_surface)),
+        input_rect,
+    );
+
+    let list_h = list_rect.height as usize;
+    let lw = list_rect.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (无匹配模板)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (idx, s) in filtered.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == selected;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let (t_s, _) = truncate_display_width(&s.title, lw.saturating_sub(5));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(
+                    t_s,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), list_rect);
+
+    // Right/Bottom preview of full snippet body
+    let preview_lines = if let Some(s) = filtered.get(selected) {
+        vec![
+            Line::from(Span::styled(
+                format!(" {} ", s.title),
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                s.body.as_str(),
+                Style::default().fg(pal().text_main),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "提示：可在 ~/.config/qcin/config.toml 添加 [[snippets]] 自定义模板（自动热加载）。",
+                Style::default().fg(pal().text_muted),
+            )),
+        ]
+    } else {
+        vec![Line::from(Span::styled(
+            "  请选择左侧模板预览内容。",
+            Style::default().fg(pal().text_muted),
+        ))]
+    };
+    frame.render_widget(
+        Paragraph::new(preview_lines)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().bg(pal().bg_surface)),
+        preview_rect,
+    );
+
+    let inj_hover = hover_target == Some(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ↵ 注入到对话 ] ",
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(if inj_hover {
+                    pal().accent_cyan
+                } else {
+                    pal().status_working
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        inject_btn,
+    );
+    let cp_hover = hover_target == Some(11);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ⎘ 复制模板 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cp_hover {
+                    pal().accent_violet
+                } else {
+                    pal().bg_selected
+                })
+                .add_modifier(Modifier::BOLD),
+        ))),
+        copy_btn,
+    );
+    let cl_hover = hover_target == Some(12);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " [ ✕ 关闭 ] ",
+            Style::default()
+                .fg(pal().text_main)
+                .bg(if cl_hover {
+                    pal().accent_pink
+                } else {
+                    pal().bg_selected
+                }),
+        ))),
+        close_btn,
+    );
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -4908,6 +5181,11 @@ mod tests {
         let ranked = filter_project_files(&files, "ui");
         assert_eq!(ranked.first().copied(), Some("src/ui.rs"));
         assert_eq!(ranked.len(), 2);
+
+        let snips = crate::config::builtin_snippets();
+        let hit = filter_snippets(&snips, "审查");
+        assert!(!hit.is_empty());
+        assert!(hit[0].title.contains("审查"));
     }
 
     #[test]
@@ -5042,6 +5320,8 @@ mod tests {
             assert!(af.x + af.width <= w && af.y + af.height <= h);
             let (fp, _, _, _, _, _) = file_picker_modal_rects(frame);
             assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
+            let (sp, _, _, _, _, _, _) = snippet_modal_rects(frame);
+            assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
             let (sm, _, _, _) = settings_modal_rects(frame);
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
             let (im, _, _, _, _, _) = import_modal_rects(frame);
