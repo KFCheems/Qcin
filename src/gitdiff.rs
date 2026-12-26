@@ -727,6 +727,61 @@ pub fn discard_file_changes(repo_dir: &Path, file: &GitChangedFile) -> Result<()
     Ok(())
 }
 
+/// Collect line indices of unified diff hunk headers (`@@ ... @@`).
+pub fn git_diff_hunk_offsets(lines: &[String]) -> Vec<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| line.starts_with("@@").then_some(idx))
+        .collect()
+}
+
+/// Return 1-based `(current_hunk, total_hunks)` for the current `diff_scroll` line offset.
+pub fn active_hunk_index(hunks: &[usize], current_scroll: usize) -> Option<(usize, usize)> {
+    if hunks.is_empty() {
+        return None;
+    }
+    let idx = hunks
+        .iter()
+        .rposition(|&offset| offset <= current_scroll)
+        .unwrap_or(0);
+    Some((idx + 1, hunks.len()))
+}
+
+/// Compute the next hunk scroll offset strictly after `current_scroll` (wrapping to first hunk when >1 hunks).
+pub fn next_hunk_scroll(
+    hunks: &[usize],
+    current_scroll: usize,
+    max_scroll: usize,
+) -> Option<usize> {
+    if hunks.is_empty() {
+        return None;
+    }
+    let target = hunks
+        .iter()
+        .copied()
+        .find(|&offset| offset > current_scroll)
+        .unwrap_or(hunks[0]);
+    Some(target.min(max_scroll))
+}
+
+/// Compute the previous hunk scroll offset strictly before `current_scroll` (wrapping to last hunk when >1 hunks).
+pub fn prev_hunk_scroll(
+    hunks: &[usize],
+    current_scroll: usize,
+    max_scroll: usize,
+) -> Option<usize> {
+    if hunks.is_empty() {
+        return None;
+    }
+    let target = hunks
+        .iter()
+        .copied()
+        .rfind(|&offset| offset < current_scroll)
+        .unwrap_or(hunks[hunks.len() - 1]);
+    Some(target.min(max_scroll))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,5 +1134,48 @@ badline
         }
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn git_diff_hunk_navigation_jumps_wraps_and_reports_active_index() {
+        let lines: Vec<String> = vec![
+            "diff --git a/src/ui.rs b/src/ui.rs".into(),
+            "index 111..222 100644".into(),
+            "--- a/src/ui.rs".into(),
+            "+++ b/src/ui.rs".into(),
+            "@@ -10,3 +10,4 @@ fn a()".into(),
+            " line1".into(),
+            "+added".into(),
+            "@@ -50,2 +51,3 @@ fn b()".into(),
+            " line2".into(),
+            "@@ -90,2 +92,2 @@ fn c()".into(),
+            "-old".into(),
+            "+new".into(),
+        ];
+        let hunks = git_diff_hunk_offsets(&lines);
+        assert_eq!(hunks, vec![4, 7, 9]);
+        assert_eq!(active_hunk_index(&hunks, 0), Some((1, 3)));
+        assert_eq!(active_hunk_index(&hunks, 4), Some((1, 3)));
+        assert_eq!(active_hunk_index(&hunks, 7), Some((2, 3)));
+        assert_eq!(active_hunk_index(&hunks, 11), Some((3, 3)));
+
+        // Forward jump & wrap
+        assert_eq!(next_hunk_scroll(&hunks, 0, 20), Some(4));
+        assert_eq!(next_hunk_scroll(&hunks, 4, 20), Some(7));
+        assert_eq!(next_hunk_scroll(&hunks, 7, 20), Some(9));
+        assert_eq!(next_hunk_scroll(&hunks, 9, 20), Some(4));
+        // Clamped by max_scroll
+        assert_eq!(next_hunk_scroll(&hunks, 4, 6), Some(6));
+
+        // Backward jump & wrap
+        assert_eq!(prev_hunk_scroll(&hunks, 9, 20), Some(7));
+        assert_eq!(prev_hunk_scroll(&hunks, 7, 20), Some(4));
+        assert_eq!(prev_hunk_scroll(&hunks, 4, 20), Some(9));
+        assert_eq!(prev_hunk_scroll(&hunks, 0, 20), Some(9));
+
+        // Empty hunks
+        assert_eq!(active_hunk_index(&[], 0), None);
+        assert_eq!(next_hunk_scroll(&[], 0, 10), None);
+        assert_eq!(prev_hunk_scroll(&[], 0, 10), None);
     }
 }

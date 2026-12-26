@@ -20,8 +20,9 @@ use config::{
     PromptSnippet, QcinConfig, WALLPAPER_PRESETS,
 };
 use gitdiff::{
-    commit_staged_changes, inspect_git_changes, load_commit_diff, load_file_diff,
-    load_git_commit_log, stage_all_changes, toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
+    commit_staged_changes, git_diff_hunk_offsets, inspect_git_changes, load_commit_diff,
+    load_file_diff, load_git_commit_log, next_hunk_scroll, prev_hunk_scroll, stage_all_changes,
+    toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -4289,6 +4290,28 @@ impl App {
                         KeyCode::End => {
                             *diff_scroll = max_diff_scroll;
                         }
+                        KeyCode::Char('n') | KeyCode::Char(']') => {
+                            let hunks = git_diff_hunk_offsets(&self.git_diff_lines);
+                            if let Some(next) = next_hunk_scroll(&hunks, *diff_scroll, max_diff_scroll) {
+                                *diff_scroll = next;
+                            }
+                        }
+                        KeyCode::Char('p') | KeyCode::Char('[') => {
+                            let hunks = git_diff_hunk_offsets(&self.git_diff_lines);
+                            if let Some(prev) = prev_hunk_scroll(&hunks, *diff_scroll, max_diff_scroll) {
+                                *diff_scroll = prev;
+                            }
+                        }
+                        KeyCode::Char('A') if !is_log && !self.git_diff.files.is_empty() => {
+                            let all_rels: Vec<String> = self
+                                .git_diff
+                                .files
+                                .iter()
+                                .map(|f| f.path.clone())
+                                .collect();
+                            do_inject_rel_files = Some(all_rels);
+                            next_modal = Some(ModalState::None);
+                        }
                         KeyCode::Char('r') | KeyCode::Char('R') => {
                             do_refresh_git_diff = true;
                         }
@@ -6656,6 +6679,10 @@ impl App {
                         } else {
                             None
                         }
+                    } else if in_rect(gd.prev_hunk_btn, mouse.column, mouse.row) {
+                        Some(19)
+                    } else if in_rect(gd.next_hunk_btn, mouse.column, mouse.row) {
+                        Some(20)
                     } else if in_rect(gd.log_toggle_btn, mouse.column, mouse.row) {
                         Some(17)
                     } else if !log_mode && in_rect(gd.stage_btn, mouse.column, mouse.row) {
@@ -6789,6 +6816,26 @@ impl App {
                                 "已刷新 Git 变更 ({} 文件)",
                                 self.git_diff.files.len()
                             ));
+                        }
+                    } else if in_rect(gd.prev_hunk_btn, mouse.column, mouse.row) {
+                        let hunks = git_diff_hunk_offsets(&self.git_diff_lines);
+                        if let Some(prev) = prev_hunk_scroll(&hunks, diff_scroll, max_diff_scroll) {
+                            if let ModalState::GitDiff {
+                                diff_scroll: ds, ..
+                            } = &mut self.modal
+                            {
+                                *ds = prev;
+                            }
+                        }
+                    } else if in_rect(gd.next_hunk_btn, mouse.column, mouse.row) {
+                        let hunks = git_diff_hunk_offsets(&self.git_diff_lines);
+                        if let Some(next) = next_hunk_scroll(&hunks, diff_scroll, max_diff_scroll) {
+                            if let ModalState::GitDiff {
+                                diff_scroll: ds, ..
+                            } = &mut self.modal
+                            {
+                                *ds = next;
+                            }
                         }
                     } else if in_rect(gd.copy_btn, mouse.column, mouse.row) {
                         if log_mode {

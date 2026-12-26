@@ -2479,6 +2479,9 @@ pub fn media_modal_rects(frame: Rect) -> MediaModalRects {
 pub struct GitDiffModalRects {
     pub modal: Rect,
     pub list: Rect,
+    pub diff_header: Rect,
+    pub prev_hunk_btn: Rect,
+    pub next_hunk_btn: Rect,
     pub diff: Rect,
     pub log_toggle_btn: Rect,
     pub stage_btn: Rect,
@@ -2502,7 +2505,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     let inner_w = modal.width.saturating_sub(2);
     let inner_h = modal.height.saturating_sub(3);
     let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
-    let (list, diff) = if inner_w >= 64 {
+    let (list, raw_diff) = if inner_w >= 64 {
         let left_w = ((inner_w as u32 * 32) / 100) as u16;
         let left_w = left_w.clamp(20.min(inner_w), 36.min(inner_w));
         let list_r = Rect::new(inner_x, inner_y, left_w, inner_h);
@@ -2517,6 +2520,28 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         let bot_h = modal_bottom.saturating_sub(bot_y.saturating_add(2));
         let diff_r = Rect::new(inner_x, bot_y, inner_w, bot_h);
         (list_r, diff_r)
+    };
+    let (diff_header, prev_hunk_btn, next_hunk_btn, diff) = if raw_diff.height >= 3 && raw_diff.width > 0 {
+        let hdr_y = raw_diff.y;
+        let hdr_right = raw_diff.x.saturating_add(raw_diff.width);
+        let next_w = 10.min(raw_diff.width);
+        let next_x = hdr_right.saturating_sub(next_w).max(raw_diff.x);
+        let next_btn = Rect::new(next_x, hdr_y, next_w, if next_w >= 6 { 1 } else { 0 });
+        let prev_limit = next_x.saturating_sub(1).max(raw_diff.x);
+        let prev_w = 10.min(prev_limit.saturating_sub(raw_diff.x));
+        let prev_x = prev_limit.saturating_sub(prev_w).max(raw_diff.x);
+        let prev_btn = Rect::new(prev_x, hdr_y, prev_w, if prev_w >= 6 { 1 } else { 0 });
+        let hdr_w = prev_x.saturating_sub(raw_diff.x).saturating_sub(1);
+        let hdr = Rect::new(raw_diff.x, hdr_y, hdr_w, if hdr_w > 0 { 1 } else { 0 });
+        let body = Rect::new(
+            raw_diff.x,
+            raw_diff.y.saturating_add(1),
+            raw_diff.width,
+            raw_diff.height.saturating_sub(1),
+        );
+        (hdr, prev_btn, next_btn, body)
+    } else {
+        (Rect::default(), Rect::default(), Rect::default(), raw_diff)
     };
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
@@ -2567,6 +2592,9 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     GitDiffModalRects {
         modal,
         list,
+        diff_header,
+        prev_hunk_btn,
+        next_hunk_btn,
         diff,
         log_toggle_btn,
         stage_btn,
@@ -7637,6 +7665,73 @@ fn draw_git_diff_modal(
     }
     frame.render_widget(Paragraph::new(list_lines), list_rect);
 
+    // Right/Bottom header: Hunk counter + clickable [▲ 上块] / [▼ 下块] navigation
+    let hunks = crate::gitdiff::git_diff_hunk_offsets(diff_lines);
+    if r.diff_header.height > 0 && r.diff_header.width > 0 {
+        let hunk_info = match crate::gitdiff::active_hunk_index(&hunks, diff_scroll) {
+            Some((cur, total)) => format!(" Hunk {cur}/{total} · n/p 跳块 · A 全引变更"),
+            None => " n/p 跳块 · A 全引变更".to_string(),
+        };
+        let (hdr_trunc, _) = truncate_display_width(&hunk_info, r.diff_header.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                hdr_trunc,
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .bg(pal().bg_surface)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .style(Style::default().bg(pal().bg_surface)),
+            r.diff_header,
+        );
+    }
+    if r.prev_hunk_btn.height > 0 && r.prev_hunk_btn.width > 0 {
+        let prev_hover = hover_target == Some(19);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [▲ 上块] ",
+                Style::default()
+                    .fg(if prev_hover {
+                        pal().bg_panel
+                    } else if hunks.is_empty() {
+                        pal().text_muted
+                    } else {
+                        pal().text_main
+                    })
+                    .bg(if prev_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.prev_hunk_btn,
+        );
+    }
+    if r.next_hunk_btn.height > 0 && r.next_hunk_btn.width > 0 {
+        let next_hover = hover_target == Some(20);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [▼ 下块] ",
+                Style::default()
+                    .fg(if next_hover {
+                        pal().bg_panel
+                    } else if hunks.is_empty() {
+                        pal().text_muted
+                    } else {
+                        pal().text_main
+                    })
+                    .bg(if next_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.next_hunk_btn,
+        );
+    }
+
     // Right/Bottom: Syntax-colored unified diff viewer
     let diff_h = diff_rect.height as usize;
     let dw = diff_rect.width as usize;
@@ -10646,6 +10741,11 @@ mod tests {
             };
 
             let gd = git_diff_modal_rects(f);
+            check_row(
+                "git_diff_hunk_bar",
+                gd.modal,
+                &[gd.diff_header, gd.prev_hunk_btn, gd.next_hunk_btn, gd.diff],
+            );
             check_row(
                 "git_diff_btns",
                 gd.modal,
