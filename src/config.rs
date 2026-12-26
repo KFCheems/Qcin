@@ -637,6 +637,18 @@ impl QcinConfig {
         base.join("qcin").join("prompt_queues.json")
     }
 
+    pub fn layout_path() -> PathBuf {
+        let base = dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("state")
+            });
+        base.join("qcin").join("layout.json")
+    }
+
     pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
         let mut cfg = toml::from_str::<QcinConfig>(&text).map_err(|e| format!("parse toml: {e}"))?;
@@ -869,6 +881,79 @@ pub fn format_short_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiLayoutState {
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u16,
+    #[serde(default = "default_split_ratio_pct")]
+    pub split_ratio_pct: u8,
+}
+
+fn default_sidebar_width() -> u16 {
+    28
+}
+
+fn default_split_ratio_pct() -> u8 {
+    50
+}
+
+impl Default for UiLayoutState {
+    fn default() -> Self {
+        Self {
+            sidebar_visible: true,
+            sidebar_width: default_sidebar_width(),
+            split_ratio_pct: default_split_ratio_pct(),
+        }
+    }
+}
+
+impl UiLayoutState {
+    pub fn sanitized(self) -> Self {
+        Self {
+            sidebar_visible: self.sidebar_visible,
+            sidebar_width: self.sidebar_width.clamp(20, 52),
+            split_ratio_pct: self.split_ratio_pct.clamp(25, 75),
+        }
+    }
+
+    pub fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str::<Self>(&raw)
+            .map(Self::sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn save_to_path(self, path: &Path) -> Result<(), String> {
+        let clean = self.sanitized();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create layout state dir: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(&clean)
+            .map_err(|e| format!("serialize layout state: {e}"))?;
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("layout.json"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, json).map_err(|e| format!("write temp layout state: {e}"))?;
+        if let Err(rename_err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(path);
+            if let Err(retry_err) = fs::rename(&tmp_path, path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("replace layout state: {rename_err}; retry: {retry_err}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,5 +1111,46 @@ body = "检查所有外部输入校验与路径穿越风险。"
         let list = cfg.effective_snippets();
         assert_eq!(list[0].title, "安全审计");
         assert!(list.len() >= 7);
+    }
+
+    #[test]
+    fn ui_layout_state_roundtrip_clamps_extremes_and_handles_corrupt_json() {
+        let dir = std::env::temp_dir().join(format!("qcin_layout_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("layout.json");
+
+        // Missing file -> defaults
+        assert_eq!(UiLayoutState::load_from_path(&path), UiLayoutState::default());
+
+        // Roundtrip custom layout
+        let custom = UiLayoutState {
+            sidebar_visible: false,
+            sidebar_width: 36,
+            split_ratio_pct: 62,
+        };
+        custom.save_to_path(&path).expect("save layout");
+        assert_eq!(UiLayoutState::load_from_path(&path), custom);
+
+        // Out-of-range values in JSON are safely clamped on load
+        fs::write(
+            &path,
+            r#"{"sidebar_visible": true, "sidebar_width": 999, "split_ratio_pct": 5}"#,
+        )
+        .expect("write extreme json");
+        let clamped = UiLayoutState::load_from_path(&path);
+        assert_eq!(
+            clamped,
+            UiLayoutState {
+                sidebar_visible: true,
+                sidebar_width: 52,
+                split_ratio_pct: 25,
+            }
+        );
+
+        // Corrupt JSON -> graceful default fallback
+        fs::write(&path, "{broken json").expect("write corrupt");
+        assert_eq!(UiLayoutState::load_from_path(&path), UiLayoutState::default());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -483,6 +483,7 @@ pub enum PaletteAction {
     RenameActive,
     OpenActiveDir,
     ToggleSidebar,
+    ResetLayout,
     OpenSettings,
     OpenHelp,
     OpenChangelog,
@@ -949,6 +950,12 @@ pub fn filter_palette_entries(
             hint: "Alt+B".to_string(),
             category: "操作",
             action: PaletteAction::ToggleSidebar,
+        },
+        PaletteEntry {
+            label: "重置工作区布局 (Reset Layout: 侧栏/分屏比例)".to_string(),
+            hint: "28 / 50%".to_string(),
+            category: "操作",
+            action: PaletteAction::ResetLayout,
         },
         PaletteEntry {
             label: "打开设置浮层 (Settings)".to_string(),

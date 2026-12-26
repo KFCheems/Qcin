@@ -13,6 +13,7 @@ mod ui;
 mod updater;
 
 use config::{
+    UiLayoutState,
     create_diy_theme_template, cycle_theme_id, file_stamp, format_short_path, next_banner_preset,
     next_wallpaper_opacity, next_wallpaper_preset, normalize_theme_id, prev_banner_preset,
     prev_wallpaper_preset, themes_dir_stamp, CustomThemeConfig, FileStamp, NamingMode,
@@ -333,6 +334,7 @@ impl App {
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
         let draft_history = DraftHistory::load(&QcinConfig::history_path());
+        let layout = UiLayoutState::load_from_path(&QcinConfig::layout_path());
         let mut prompt_queues = PromptQueueManager::load_from_path(&QcinConfig::prompt_queues_path());
         let valid_slugs: std::collections::HashSet<String> =
             sessions.iter().map(|s| s.meta.name.clone()).collect();
@@ -365,8 +367,8 @@ impl App {
             active_view: ActiveView::Draft,
             last_active_session: None,
             focus: FocusPane::Main,
-            sidebar_visible: true,
-            sidebar_width: 28,
+            sidebar_visible: layout.sidebar_visible,
+            sidebar_width: layout.sidebar_width,
             dragging_sidebar: false,
             sidebar_scroll: 0,
             draft: DraftInput::default(),
@@ -387,7 +389,7 @@ impl App {
             dormant_wake_hovered: false,
             split_session: None,
             split_focus_secondary: false,
-            split_ratio_pct: 50,
+            split_ratio_pct: layout.split_ratio_pct,
             dragging_split_divider: false,
             split_close_hovered: false,
             split_dormant_wake_hovered: false,
@@ -1421,6 +1423,7 @@ impl App {
         let next = (self.split_ratio_pct as i16 + delta as i16).clamp(25, 75) as u8;
         if next != self.split_ratio_pct {
             self.split_ratio_pct = next;
+            self.persist_layout();
             self.set_toast(format!("分屏比例 {next}% / {}%", 100 - next));
         }
     }
@@ -1477,6 +1480,15 @@ impl App {
         let _ = self
             .prompt_queues
             .save_to_path(&QcinConfig::prompt_queues_path());
+    }
+
+    fn persist_layout(&self) {
+        let state = UiLayoutState {
+            sidebar_visible: self.sidebar_visible,
+            sidebar_width: self.sidebar_width,
+            split_ratio_pct: self.split_ratio_pct,
+        };
+        let _ = state.save_to_path(&QcinConfig::layout_path());
     }
 
     fn resize_active_pty(&mut self) {
@@ -2671,6 +2683,16 @@ impl App {
             }
             PaletteAction::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
+                self.persist_layout();
+            }
+            PaletteAction::ResetLayout => {
+                let d = UiLayoutState::default();
+                self.sidebar_visible = d.sidebar_visible;
+                self.sidebar_width = d.sidebar_width;
+                self.split_ratio_pct = d.split_ratio_pct;
+                self.persist_layout();
+                self.resize_active_pty();
+                self.set_toast("↺ 已重置工作区布局（侧栏 28 列 · 分屏 50/50）");
             }
             PaletteAction::OpenSettings => {
                 self.modal = ModalState::Settings(SettingsModal::from_config(&self.config));
@@ -2987,6 +3009,7 @@ impl App {
                 }
                 KeyCode::Char('b') | KeyCode::Char('B') => {
                     self.sidebar_visible = !self.sidebar_visible;
+                    self.persist_layout();
                     return;
                 }
                 KeyCode::Char('/') => {
@@ -6938,6 +6961,7 @@ impl App {
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     self.dragging_sidebar = false;
+                    self.persist_layout();
                     return;
                 }
                 _ => {
@@ -6958,6 +6982,7 @@ impl App {
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     self.dragging_split_divider = false;
+                    self.persist_layout();
                     self.resize_active_pty();
                     return;
                 }
@@ -7013,6 +7038,7 @@ impl App {
                 }
                 if in_rect(self.last_areas.header_toggle_btn, mouse.column, mouse.row) {
                     self.sidebar_visible = !self.sidebar_visible;
+                    self.persist_layout();
                     return;
                 }
                 if count_urgent_sessions(&self.sessions, self.active_view) > 0
