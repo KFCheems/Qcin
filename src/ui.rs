@@ -521,7 +521,8 @@ pub enum ModalState {
         query: String,
         selected: usize,
         scroll: usize,
-        hover_copy: bool,
+        /// Some(10) = copy btn, Some(11) = inject btn
+        hover_target: Option<u8>,
     },
     ImportConversation {
         query: String,
@@ -723,7 +724,16 @@ pub fn import_modal_rects(frame: Rect) -> (Rect, Rect, [Rect; 4], Rect, Rect, Re
     (modal, input_rect, tabs, list_rect, import_btn, cancel_btn)
 }
 
-pub fn scrollback_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect) {
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollbackModalRects {
+    pub modal: Rect,
+    pub input: Rect,
+    pub list: Rect,
+    pub inject_btn: Rect,
+    pub copy_btn: Rect,
+}
+
+pub fn scrollback_modal_rects(frame: Rect) -> ScrollbackModalRects {
     let w: u16 = 80.min(frame.width.saturating_sub(4)).max(42.min(frame.width));
     let h: u16 = 20.min(frame.height.saturating_sub(2)).max(9.min(frame.height));
     let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
@@ -733,18 +743,72 @@ pub fn scrollback_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect) {
     let modal_bottom = modal.y.saturating_add(modal.height);
     let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
     let input_y = modal.y.saturating_add(1).min(modal_bottom);
-    let input_h = if input_y < modal_bottom { 1 } else { 0 };
-    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+    let input_h = if input_y < modal_bottom && inner_w > 0 { 1 } else { 0 };
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
     let list_y = modal.y.saturating_add(3).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
-    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
-    let copy_w = 17u16.min(modal.width.saturating_sub(4));
-    let copy_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
-    let copy_h = if copy_y < modal_bottom && copy_w > 0 { 1 } else { 0 };
-    let copy_x = modal_right.saturating_sub(copy_w.saturating_add(1)).max(modal.x).min(modal_right);
-    let copy_btn = Rect::new(copy_x, copy_y, copy_w.min(modal_right.saturating_sub(copy_x)), copy_h);
-    (modal, input_rect, list_rect, copy_btn)
+    let list = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 { 1 } else { 0 };
+
+    let copy_w = 10u16.min(inner_w);
+    let copy_x = right_edge
+        .saturating_sub(copy_w.saturating_add(1))
+        .max(inner_x)
+        .min(right_edge);
+    let copy_w = copy_w.min(right_edge.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
+
+    let inj_limit = copy_x.saturating_sub(1);
+    let inj_avail = inj_limit.saturating_sub(inner_x);
+    let inj_w = 10u16.min(inj_avail);
+    let inj_x = inj_limit.saturating_sub(inj_w);
+    let inject_btn = Rect::new(inj_x, btn_y, inj_w, if inj_w > 0 { btn_h } else { 0 });
+
+    ScrollbackModalRects {
+        modal,
+        input,
+        list,
+        inject_btn,
+        copy_btn,
+    }
+}
+
+/// Split `text` into `(slice, is_match)` segments using ASCII case-insensitive matching
+/// (exact 1-to-1 semantics with `search_scrollback_lines`, preserving UTF-8 char boundaries).
+pub fn split_ascii_ci_highlights<'a>(text: &'a str, needle: &str) -> Vec<(&'a str, bool)> {
+    let q = needle.trim().to_ascii_lowercase();
+    if q.is_empty() || text.is_empty() {
+        return vec![(text, false)];
+    }
+    let hay = text.to_ascii_lowercase();
+    let q_len = q.len();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < hay.len() {
+        let Some(rel) = hay[cursor..].find(&q) else {
+            break;
+        };
+        let start = cursor + rel;
+        let end = start + q_len;
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            break;
+        }
+        if start > cursor {
+            out.push((&text[cursor..start], false));
+        }
+        out.push((&text[start..end], true));
+        cursor = end;
+    }
+    if cursor < text.len() {
+        out.push((&text[cursor..], false));
+    }
+    if out.is_empty() {
+        out.push((text, false));
+    }
+    out
 }
 
 pub fn palette_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
@@ -3332,7 +3396,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             query,
             selected,
             scroll,
-            hover_copy,
+            hover_target,
         } => {
             draw_scrollback_search(
                 frame,
@@ -3340,7 +3404,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 query,
                 *selected,
                 *scroll,
-                *hover_copy,
+                *hover_target,
             );
         }
         ModalState::ImportConversation {
@@ -6648,10 +6712,10 @@ fn draw_scrollback_search(
     query: &str,
     selected: usize,
     scroll: usize,
-    hover_copy: bool,
+    hover_target: Option<u8>,
 ) {
-    let (modal, input_rect, list_rect, copy_btn) = scrollback_modal_rects(frame.area());
-    frame.render_widget(Clear, modal);
+    let r = scrollback_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
 
     let matches = search_scrollback_lines(all_lines, query);
     let selected = selected.min(matches.len().saturating_sub(1));
@@ -6670,41 +6734,41 @@ fn draw_scrollback_search(
         ),
         pal().accent_cyan,
     );
-    frame.render_widget(block, modal);
+    frame.render_widget(block, r.modal);
 
     // Search input line
     let input_line = Line::from(vec![
         Span::styled(" ⌕ ", Style::default().fg(pal().accent_violet).add_modifier(Modifier::BOLD)),
         if query.is_empty() {
-            Span::styled("输入关键词搜索 2000 行终端输出...", Style::default().fg(pal().text_muted))
+            Span::styled("输入关键词搜索 2000 行终端输出（Ctrl+U 清空）...", Style::default().fg(pal().text_muted))
         } else {
             Span::styled(query, Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD))
         },
     ]);
     frame.render_widget(
         Paragraph::new(input_line).style(Style::default().bg(pal().bg_input())),
-        input_rect,
+        r.input,
     );
 
     // Cursor in search box
-    if input_rect.width > 4 {
+    if r.input.width > 4 {
         let q_w = unicode_width::UnicodeWidthStr::width(query) as u16;
-        let cx = (input_rect.x + 3 + q_w).min(input_rect.x + input_rect.width.saturating_sub(1));
-        frame.set_cursor_position((cx, input_rect.y));
+        let cx = (r.input.x + 3 + q_w).min(r.input.x + r.input.width.saturating_sub(1));
+        frame.set_cursor_position((cx, r.input.y));
     }
 
     // Divider
-    if modal.height > 4 {
-        let div = Rect::new(modal.x + 1, modal.y + 2, modal.width.saturating_sub(2), 1);
+    if r.modal.height > 4 {
+        let div = Rect::new(r.modal.x + 1, r.modal.y + 2, r.modal.width.saturating_sub(2), 1);
         frame.render_widget(
             Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(pal().border_dim)),
             div,
         );
     }
 
-    // Matched lines
-    let list_h = list_rect.height as usize;
-    let inner_w = list_rect.width as usize;
+    // Matched lines with inline query highlighting
+    let list_h = r.list.height as usize;
+    let inner_w = r.list.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     for (rel_idx, item) in matches.iter().skip(scroll).take(list_h).enumerate() {
         let abs_idx = scroll + rel_idx;
@@ -6718,25 +6782,33 @@ fn draw_scrollback_search(
         let ln_tag = format!("L{:>4} ", item.line_no);
         let text_max = inner_w.saturating_sub(10);
         let (preview, _) = truncate_display_width(&item.text, text_max);
-        lines.push(Line::from(vec![
+        let base_style = Style::default()
+            .fg(if is_sel {
+                pal().text_main
+            } else {
+                pal().text_secondary()
+            })
+            .bg(row_bg)
+            .add_modifier(if is_sel {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        let hit_style = Style::default()
+            .fg(pal().bg_panel)
+            .bg(pal().status_blocked)
+            .add_modifier(Modifier::BOLD);
+        let mut row_spans = vec![
             Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(row_bg)),
             Span::styled(ln_tag, Style::default().fg(pal().accent_violet).bg(row_bg)),
-            Span::styled(
-                preview,
-                Style::default()
-                    .fg(if is_sel {
-                        pal().text_main
-                    } else {
-                        pal().text_secondary()
-                    })
-                    .bg(row_bg)
-                    .add_modifier(if is_sel {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            ),
-        ]));
+        ];
+        for (seg, is_hit) in split_ascii_ci_highlights(&preview, query) {
+            row_spans.push(Span::styled(
+                seg.to_string(),
+                if is_hit { hit_style } else { base_style },
+            ));
+        }
+        lines.push(Line::from(row_spans));
     }
     if matches.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -6744,47 +6816,83 @@ fn draw_scrollback_search(
             Style::default().fg(pal().text_muted),
         )));
     }
-    frame.render_widget(Paragraph::new(lines), list_rect);
+    frame.render_widget(Paragraph::new(lines), r.list);
 
-    // Bottom hint + clickable Copy Match button
-    if modal.height > 5 {
-        let foot = Rect::new(
-            modal.x + 1,
-            modal.y + modal.height - 2,
-            modal.width.saturating_sub(copy_btn.width + 3),
-            1,
-        );
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                "  ↑/↓/滚轮 选择 · Enter/点击 定位回滚位置 · Alt+C 复制",
-                Style::default().fg(pal().text_muted),
-            )),
-            foot,
-        );
-        let copy_bg = if matches.is_empty() {
-            pal().bg_input()
-        } else if hover_copy {
-            pal().status_working
+    // Bottom hint + clickable Inject & Copy buttons
+    if r.modal.height > 5 {
+        let right_btns_start = if r.inject_btn.width > 0 {
+            r.inject_btn.x
         } else {
-            pal().bg_button()
+            r.copy_btn.x
         };
-        let copy_fg = if matches.is_empty() {
-            pal().text_muted
-        } else if hover_copy {
-            pal().fg_on_accent()
-        } else {
-            pal().accent_cyan
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                " [ ⎘ 复制选中行 ] ",
-                Style::default()
-                    .fg(copy_fg)
-                    .bg(copy_bg)
-                    .add_modifier(Modifier::BOLD),
-            ))),
-            copy_btn,
-        );
+        let foot_w = right_btns_start.saturating_sub(r.modal.x.saturating_add(2));
+        if foot_w > 0 {
+            let foot = Rect::new(
+                r.modal.x + 1,
+                r.modal.y + r.modal.height - 2,
+                foot_w,
+                1,
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "  ↑/↓ 选行 · Enter 定位 · Alt+I 注入 · Alt+C 复制",
+                    Style::default().fg(pal().text_muted),
+                )),
+                foot,
+            );
+        }
+        if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
+            let inj_hover = hover_target == Some(11);
+            let inj_bg = if matches.is_empty() {
+                pal().bg_input()
+            } else if inj_hover {
+                pal().accent_cyan
+            } else {
+                pal().status_working
+            };
+            let inj_fg = if matches.is_empty() {
+                pal().text_muted
+            } else {
+                pal().bg_panel
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [↵ 注入] ",
+                    Style::default()
+                        .fg(inj_fg)
+                        .bg(inj_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                r.inject_btn,
+            );
+        }
+        if r.copy_btn.width > 0 && r.copy_btn.height > 0 {
+            let hover_copy = hover_target == Some(10);
+            let copy_bg = if matches.is_empty() {
+                pal().bg_input()
+            } else if hover_copy {
+                pal().status_working
+            } else {
+                pal().bg_button()
+            };
+            let copy_fg = if matches.is_empty() {
+                pal().text_muted
+            } else if hover_copy {
+                pal().fg_on_accent()
+            } else {
+                pal().accent_cyan
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [⎘ 复制] ",
+                    Style::default()
+                        .fg(copy_fg)
+                        .bg(copy_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                r.copy_btn,
+            );
+        }
     }
 }
 
@@ -9802,7 +9910,7 @@ mod tests {
             assert!(im.x + im.width <= w && im.y + im.height <= h);
             let (pm, _, _) = palette_modal_rects(frame);
             assert!(pm.x + pm.width <= w && pm.y + pm.height <= h);
-            let (sb, _, _, _) = scrollback_modal_rects(frame);
+            let sb = scrollback_modal_rects(frame).modal;
             assert!(sb.x + sb.width <= w && sb.y + sb.height <= h);
             let (sub, _, _) = subshell_modal_rects(areas.main_pane);
             assert!(sub.x + sub.width <= w && sub.y + sub.height <= h);
@@ -9927,9 +10035,15 @@ mod tests {
     fn legacy_modal_rects_stay_within_zero_and_tiny_frames() {
         for (w, h) in [(0u16, 0u16), (1, 1), (6, 3), (20, 6), (120, 40)] {
             let f = Rect::new(0, 0, w, h);
-            let (sm, si, sl, sc) = scrollback_modal_rects(f);
-            for r in [sm, si, sl, sc] {
+            let sr = scrollback_modal_rects(f);
+            for r in [sr.modal, sr.input, sr.list, sr.inject_btn, sr.copy_btn] {
                 assert!(r.x + r.width <= w && r.y + r.height <= h, "scrollback overflow at {w}x{h}: {r:?}");
+            }
+            if sr.inject_btn.width > 0 && sr.copy_btn.width > 0 {
+                assert!(
+                    sr.inject_btn.x + sr.inject_btn.width <= sr.copy_btn.x,
+                    "scrollback inject/copy overlap at {w}x{h}"
+                );
             }
             let (pm, pi, pl) = palette_modal_rects(f);
             for r in [pm, pi, pl] {
@@ -10373,5 +10487,23 @@ mod tests {
                 &[cb.copy_btn, cb.shell_btn, cb.inject_btn, cb.save_btn, cb.close_btn],
             );
         }
+    }
+
+    #[test]
+    fn split_ascii_ci_highlights_handles_cjk_emoji_and_multi_match() {
+        let segs = split_ascii_ci_highlights("🔥 Error: 编译 error 失败 ERR", "ERROR");
+        assert_eq!(
+            segs,
+            vec![
+                ("🔥 ", false),
+                ("Error", true),
+                (": 编译 ", false),
+                ("error", true),
+                (" 失败 ERR", false),
+            ]
+        );
+        assert_eq!(split_ascii_ci_highlights("中文测试", "   "), vec![("中文测试", false)]);
+        assert_eq!(split_ascii_ci_highlights("中文测试", "不存在"), vec![("中文测试", false)]);
+        assert_eq!(split_ascii_ci_highlights("修复中文Bug", "中文"), vec![("修复", false), ("中文", true), ("Bug", false)]);
     }
 }

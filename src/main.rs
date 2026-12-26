@@ -1578,7 +1578,7 @@ impl App {
             query: String::new(),
             selected: 0,
             scroll: 0,
-            hover_copy: false,
+            hover_target: None,
         };
     }
 
@@ -3527,6 +3527,7 @@ impl App {
         let mut exec_ctx: Option<(usize, usize)> = None;
         let mut exec_palette: Option<PaletteAction> = None;
         let mut jump_sb: Option<ScrollbackLine> = None;
+        let mut do_inject_sb: Option<(usize, String)> = None;
         let mut do_import_conv: Option<ImportableConversation> = None;
         let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
         let mut do_delete: Option<usize> = None;
@@ -3575,7 +3576,7 @@ impl App {
         let mut do_copy_changelog: Option<(String, String)> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
-        let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let sb_list_h = scrollback_modal_rects(self.last_frame).list.height.max(1) as usize;
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
         let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
         let media_list_h = media_modal_rects(self.last_frame).list.height.max(1) as usize;
@@ -3861,6 +3862,17 @@ impl App {
                             copy_to_clipboard_osc52(&line.text);
                             toast_msg = Some(format!("已复制第 {} 行输出", line.line_no));
                         }
+                    }
+                    KeyCode::Char('i') | KeyCode::Char('I') if alt => {
+                        if let Some(line) = matches.get(*selected) {
+                            do_inject_sb = Some((line.line_no, line.text.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        query.clear();
+                        *selected = 0;
+                        *scroll = 0;
                     }
                     KeyCode::Up => {
                         if len > 0 {
@@ -5038,6 +5050,9 @@ impl App {
         }
         if let Some(line) = jump_sb {
             self.jump_scrollback_match(&line);
+        }
+        if let Some((line_no, text)) = do_inject_sb {
+            self.inject_text_to_active(&text, &format!("第 {line_no} 行回滚输出"));
         }
         if let Some(conv) = do_import_conv {
             self.import_conversation(conv);
@@ -6959,54 +6974,67 @@ impl App {
             return;
         }
 
-        // -2. ScrollbackSearch mouse hover, click, copy button, scroll
+        // -2. ScrollbackSearch mouse hover, click, inject/copy button, scroll
         if let ModalState::ScrollbackSearch {
             ref query,
             selected,
             scroll,
-            hover_copy,
+            hover_target,
         } = self.modal
         {
             let query_owned = query.clone();
-            let (modal, _, list_rect, copy_btn) = scrollback_modal_rects(self.last_frame);
+            let r = scrollback_modal_rects(self.last_frame);
             let matches: Vec<ScrollbackLine> =
                 search_scrollback_lines(&self.scrollback_cache, &query_owned)
                     .into_iter()
                     .cloned()
                     .collect();
             let len = matches.len();
-            let list_h = (list_rect.height as usize).max(1);
+            let list_h = (r.list.height as usize).max(1);
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    let next_hover = in_rect(copy_btn, mouse.column, mouse.row);
+                    let next_hover = if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else {
+                        None
+                    };
                     let mut next_sel = selected;
-                    if in_rect(list_rect, mouse.column, mouse.row) {
-                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                    if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
                         if idx < len {
                             next_sel = idx;
                         }
                     }
-                    if next_sel != selected || next_hover != hover_copy {
+                    if next_sel != selected || next_hover != hover_target {
                         self.modal = ModalState::ScrollbackSearch {
                             query: query_owned,
                             selected: next_sel,
                             scroll,
-                            hover_copy: next_hover,
+                            hover_target: next_hover,
                         };
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(copy_btn, mouse.column, mouse.row) {
+                    if in_rect(r.copy_btn, mouse.column, mouse.row) {
                         if let Some(line) = matches.get(selected.min(len.saturating_sub(1))) {
                             copy_to_clipboard_osc52(&line.text);
                             self.set_toast(format!("已复制第 {} 行输出", line.line_no));
                         }
-                    } else if in_rect(list_rect, mouse.column, mouse.row) {
-                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                    } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                        if let Some(line) = matches.get(selected.min(len.saturating_sub(1))) {
+                            let label = format!("第 {} 行回滚输出", line.line_no);
+                            let body = line.text.clone();
+                            self.modal = ModalState::None;
+                            self.inject_text_to_active(&body, &label);
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
                         if let Some(line) = matches.get(idx) {
                             self.jump_scrollback_match(line);
                         }
-                    } else if !in_rect(modal, mouse.column, mouse.row) {
+                    } else if !in_rect(r.modal, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
                     }
                 }
@@ -7017,7 +7045,7 @@ impl App {
                             query: query_owned,
                             selected: selected.min(ns + list_h - 1),
                             scroll: ns,
-                            hover_copy,
+                            hover_target,
                         };
                     }
                 }
@@ -7027,7 +7055,7 @@ impl App {
                         query: query_owned,
                         selected: selected.max(ns),
                         scroll: ns,
-                        hover_copy,
+                        hover_target,
                     };
                 }
                 _ => {}
