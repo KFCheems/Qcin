@@ -602,6 +602,18 @@ impl QcinConfig {
         base.join("qcin").join("history.json")
     }
 
+    pub fn prompt_queues_path() -> PathBuf {
+        let base = dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("state")
+            });
+        base.join("qcin").join("prompt_queues.json")
+    }
+
     pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
         let mut cfg = toml::from_str::<QcinConfig>(&text).map_err(|e| format!("parse toml: {e}"))?;

@@ -331,6 +331,12 @@ impl App {
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
         let draft_history = DraftHistory::load(&QcinConfig::history_path());
+        let mut prompt_queues = PromptQueueManager::load_from_path(&QcinConfig::prompt_queues_path());
+        let valid_slugs: std::collections::HashSet<String> =
+            sessions.iter().map(|s| s.meta.name.clone()).collect();
+        if prompt_queues.prune_unknown_sessions(&valid_slugs) {
+            let _ = prompt_queues.save_to_path(&QcinConfig::prompt_queues_path());
+        }
         let draft_harness = harness_override
             .filter(|h| config.harnesses.contains_key(h))
             .unwrap_or_else(|| config.default_harness.clone());
@@ -383,7 +389,7 @@ impl App {
             dragging_split_divider: false,
             split_close_hovered: false,
             split_dormant_wake_hovered: false,
-            prompt_queues: PromptQueueManager::default(),
+            prompt_queues,
             working_since: HashMap::new(),
             last_run_secs: HashMap::new(),
             notify_gate: NotificationGate::new(4),
@@ -1440,11 +1446,19 @@ impl App {
             self.sessions[idx].meta.last_active_at = now_secs();
             self.sessions[idx].cached_status = SessionStatus::Working;
             self.working_since.insert(session_name.to_string(), Instant::now());
+            self.persist_prompt_queues();
             self.set_toast(format!("▶ 已立即派发至 {title}"));
         } else {
-            self.prompt_queues.enqueue(session_name, &item.text, item.created_at);
-            self.set_toast("会话未运行，无法发送");
+            self.prompt_queues.requeue_front(session_name, item);
+            self.persist_prompt_queues();
+            self.set_toast("会话未运行，已保留在队首");
         }
+    }
+
+    fn persist_prompt_queues(&self) {
+        let _ = self
+            .prompt_queues
+            .save_to_path(&QcinConfig::prompt_queues_path());
     }
 
     fn resize_active_pty(&mut self) {
@@ -1680,6 +1694,7 @@ impl App {
         let mut item = self.sessions.remove(target_idx);
         let slug = item.meta.name.clone();
         self.prompt_queues.remove_session(&slug);
+        self.persist_prompt_queues();
         self.working_since.remove(&slug);
         self.last_run_secs.remove(&slug);
         if self.split_session.as_deref() == Some(slug.as_str()) {
@@ -4484,11 +4499,13 @@ impl App {
                 let list_h = prompt_queue_modal_rects(self.last_frame).list.height.max(1) as usize;
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let mut queue_mutated = false;
                 match key.code {
                     KeyCode::Esc => next_modal = Some(ModalState::None),
                     KeyCode::Char(';') if alt => next_modal = Some(ModalState::None),
                     KeyCode::Up if alt && len > 1 => {
                         if self.prompt_queues.move_up(session_name, *selected) {
+                            queue_mutated = true;
                             *selected = selected.saturating_sub(1);
                             if *selected < *scroll {
                                 *scroll = *selected;
@@ -4497,6 +4514,7 @@ impl App {
                     }
                     KeyCode::Down if alt && len > 1 => {
                         if self.prompt_queues.move_down(session_name, *selected) {
+                            queue_mutated = true;
                             *selected = (*selected + 1).min(len - 1);
                             if *selected >= *scroll + list_h {
                                 *scroll = *selected + 1 - list_h;
@@ -4521,6 +4539,7 @@ impl App {
                     }
                     KeyCode::Char('p') | KeyCode::Char('P') if ctrl => {
                         let paused = self.prompt_queues.toggle_pause(session_name);
+                        queue_mutated = true;
                         toast_msg = Some(if paused {
                             "⏸ 已暂停该会话自动排队派发".to_string()
                         } else {
@@ -4532,6 +4551,7 @@ impl App {
                     }
                     KeyCode::Char('d') | KeyCode::Char('D') if ctrl => {
                         if len > 0 && self.prompt_queues.remove(session_name, *selected).is_some() {
+                            queue_mutated = true;
                             let new_len = self.prompt_queues.pending_count(session_name);
                             *selected = (*selected).min(new_len.saturating_sub(1));
                             toast_msg = Some("已从队列移除".to_string());
@@ -4543,6 +4563,7 @@ impl App {
                     KeyCode::Backspace => {
                         if input.is_empty() && len > 0 {
                             if self.prompt_queues.remove(session_name, *selected).is_some() {
+                                queue_mutated = true;
                                 let new_len = self.prompt_queues.pending_count(session_name);
                                 *selected = (*selected).min(new_len.saturating_sub(1));
                             }
@@ -4554,6 +4575,7 @@ impl App {
                         if !input.trim().is_empty() {
                             let text = std::mem::take(input);
                             if self.prompt_queues.enqueue(session_name, &text, now_secs()) {
+                                queue_mutated = true;
                                 let cnt = self.prompt_queues.pending_count(session_name);
                                 toast_msg = Some(format!("⏳ 已加入队列（共 {cnt} 条）"));
                             } else {
@@ -4567,6 +4589,11 @@ impl App {
                         input.push(c);
                     }
                     _ => {}
+                }
+                if queue_mutated {
+                    let _ = self
+                        .prompt_queues
+                        .save_to_path(&QcinConfig::prompt_queues_path());
                 }
             }
             ModalState::CodeBlocks {
@@ -5393,6 +5420,7 @@ impl App {
                         let mut next_input = input;
                         if !next_input.trim().is_empty() {
                             if self.prompt_queues.enqueue(&session_name, &next_input, now_secs()) {
+                                self.persist_prompt_queues();
                                 let cnt = self.prompt_queues.pending_count(&session_name);
                                 self.set_toast(format!("⏳ 已加入队列（共 {cnt} 条）"));
                                 next_input.clear();
@@ -5411,6 +5439,7 @@ impl App {
                         self.dispatch_queued_prompt_now(&session_name);
                     } else if in_rect(r.pause_btn, mouse.column, mouse.row) {
                         let paused = self.prompt_queues.toggle_pause(&session_name);
+                        self.persist_prompt_queues();
                         self.set_toast(if paused {
                             "⏸ 已暂停该会话自动排队派发"
                         } else {
@@ -5418,7 +5447,9 @@ impl App {
                         });
                     } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
                         if len > 0 {
-                            let _ = self.prompt_queues.remove(&session_name, selected);
+                            if self.prompt_queues.remove(&session_name, selected).is_some() {
+                                self.persist_prompt_queues();
+                            }
                             let nl = self.prompt_queues.pending_count(&session_name);
                             self.modal = ModalState::PromptQueue {
                                 session_name,
@@ -8136,12 +8167,14 @@ fn main() -> io::Result<()> {
                     send_desktop_notification("Qcin", &msg, became_urgent_blocked);
                 }
             }
+            let mut poll_queue_dirty = false;
             match app
                 .prompt_queues
                 .poll_ready_dispatch(item.meta.name.as_str(), next, now_inst, 1200)
             {
                 QueuePollOutcome::Idle => {}
                 QueuePollOutcome::AutoPaused(reason) => {
+                    poll_queue_dirty = true;
                     notify_toast = Some(format!(
                         "⏸ 队列已自动暂停 ({}): {reason}",
                         item.meta.display_title()
@@ -8149,6 +8182,7 @@ fn main() -> io::Result<()> {
                     scheduler.mark_dirty();
                 }
                 QueuePollOutcome::Dispatch(qitem) => {
+                    poll_queue_dirty = true;
                     if let Some(ref rt) = item.runtime {
                         let mut payload = Vec::with_capacity(qitem.text.len() + 16);
                         payload.extend_from_slice(b"\x1b[200~");
@@ -8165,8 +8199,25 @@ fn main() -> io::Result<()> {
                             item.meta.display_title()
                         ));
                         scheduler.mark_dirty();
+                    } else {
+                        app.prompt_queues
+                            .requeue_front(item.meta.name.as_str(), qitem);
+                        app.prompt_queues.pause_with_reason(
+                            item.meta.name.as_str(),
+                            "会话未运行，已暂停并保留在队首",
+                        );
+                        notify_toast = Some(format!(
+                            "⏸ 队列已暂停 ({}): 会话未运行，指令已保留在队首",
+                            item.meta.display_title()
+                        ));
+                        scheduler.mark_dirty();
                     }
                 }
+            }
+            if poll_queue_dirty {
+                let _ = app
+                    .prompt_queues
+                    .save_to_path(&QcinConfig::prompt_queues_path());
             }
         }
         if let Some(msg) = notify_toast {

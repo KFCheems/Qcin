@@ -1,14 +1,38 @@
 use crate::session::SessionStatus;
-use std::collections::{HashMap, VecDeque};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MAX_QUEUE_LEN_PER_SESSION: usize = 32;
+const PERSIST_SCHEMA_VERSION: u32 = 1;
+const RESTART_PAUSE_REASON: &str = "重启后已自动暂停（Ctrl+P / 点击恢复）";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedPrompt {
     pub id: u64,
     pub text: String,
     pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSessionQueue {
+    items: Vec<QueuedPrompt>,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    pause_reason: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedPromptQueues {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    next_id: u64,
+    #[serde(default)]
+    queues: HashMap<String, PersistedSessionQueue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +162,148 @@ impl PromptQueueManager {
         let q = self.queues.get_mut(session_name)?;
         q.idle_since = None;
         q.items.pop_front()
+    }
+
+    /// Put a popped prompt back at the head of the queue so failed dispatches never scramble FIFO order.
+    pub fn requeue_front(&mut self, session_name: &str, mut item: QueuedPrompt) -> bool {
+        let trimmed = item.text.trim();
+        if trimmed.is_empty() || session_name.trim().is_empty() {
+            return false;
+        }
+        let q = self.queues.entry(session_name.to_string()).or_default();
+        if q.items.len() >= MAX_QUEUE_LEN_PER_SESSION {
+            return false;
+        }
+        if item.id == 0 {
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+            item.id = self.next_id;
+        } else {
+            self.next_id = self.next_id.max(item.id);
+        }
+        item.text = trimmed.to_string();
+        q.idle_since = None;
+        q.items.push_front(item);
+        true
+    }
+
+    pub fn pause_with_reason(&mut self, session_name: &str, reason: impl Into<String>) {
+        let q = self.queues.entry(session_name.to_string()).or_default();
+        q.paused = true;
+        q.idle_since = None;
+        q.pause_reason = Some(reason.into());
+    }
+
+    /// Remove queues belonging to deleted or unknown sessions. Returns `true` if any were pruned.
+    pub fn prune_unknown_sessions(&mut self, valid_sessions: &HashSet<String>) -> bool {
+        let before = self.queues.len();
+        self.queues.retain(|slug, q| !q.items.is_empty() && valid_sessions.contains(slug));
+        self.queues.len() != before
+    }
+
+    /// Load persisted queues from disk. Restored non-empty queues are auto-paused for safety so
+    /// Qcin never fires stale prompts into freshly launched or dormant sessions unexpectedly.
+    pub fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(persisted) = serde_json::from_str::<PersistedPromptQueues>(&raw) else {
+            return Self::default();
+        };
+        let mut mgr = Self {
+            queues: HashMap::new(),
+            next_id: persisted.next_id,
+        };
+        for (session_name, pq) in persisted.queues {
+            if session_name.trim().is_empty() {
+                continue;
+            }
+            let mut items = VecDeque::new();
+            for mut item in pq.items {
+                let trimmed = item.text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if items.len() >= MAX_QUEUE_LEN_PER_SESSION {
+                    break;
+                }
+                item.text = trimmed.to_string();
+                if item.id == 0 {
+                    mgr.next_id = mgr.next_id.wrapping_add(1).max(1);
+                    item.id = mgr.next_id;
+                } else {
+                    mgr.next_id = mgr.next_id.max(item.id);
+                }
+                items.push_back(item);
+            }
+            if items.is_empty() {
+                continue;
+            }
+            let pause_reason = pq
+                .pause_reason
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some(RESTART_PAUSE_REASON.to_string()));
+            mgr.queues.insert(
+                session_name,
+                SessionQueue {
+                    items,
+                    paused: true,
+                    pause_reason,
+                    idle_since: None,
+                },
+            );
+        }
+        mgr
+    }
+
+    /// Atomically persist non-empty queues to disk (or clean up the file if all queues are empty).
+    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let mut persisted_queues = HashMap::new();
+        for (session_name, q) in &self.queues {
+            if q.items.is_empty() || session_name.trim().is_empty() {
+                continue;
+            }
+            persisted_queues.insert(
+                session_name.clone(),
+                PersistedSessionQueue {
+                    items: q.items.iter().cloned().collect(),
+                    paused: q.paused,
+                    pause_reason: q.pause_reason.clone(),
+                },
+            );
+        }
+        if persisted_queues.is_empty() {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create queue state dir: {e}"))?;
+        }
+        let payload = PersistedPromptQueues {
+            version: PERSIST_SCHEMA_VERSION,
+            next_id: self.next_id,
+            queues: persisted_queues,
+        };
+        let json = serde_json::to_string_pretty(&payload)
+            .map_err(|e| format!("serialize prompt queues: {e}"))?;
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("prompt_queues.json"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, json).map_err(|e| format!("write temp prompt queues: {e}"))?;
+        if let Err(rename_err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(path);
+            if let Err(retry_err) = fs::rename(&tmp_path, path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("replace prompt queues: {rename_err}; retry: {retry_err}"));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -357,5 +523,87 @@ mod tests {
         mgr.remove_session("s-rt");
         assert!(mgr.badge_map().is_empty());
         assert!(!mgr.has_any_active_idle_wait());
+    }
+
+    #[test]
+    fn persist_roundtrip_auto_pauses_restored_queues_and_cleans_when_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "qcin_queue_persist_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("prompt_queues.json");
+
+        let mut mgr = PromptQueueManager::default();
+        assert!(mgr.enqueue("sess-a", "第一步：运行 cargo test 🚀", 100));
+        assert!(mgr.enqueue("sess-a", "第二步：修复边界问题", 101));
+        assert!(mgr.enqueue("sess-b", "keep custom pause", 102));
+        mgr.pause_with_reason("sess-b", "等待人工确认");
+
+        mgr.save_to_path(&path).expect("save queues");
+        assert!(path.exists());
+
+        let mut restored = PromptQueueManager::load_from_path(&path);
+        assert_eq!(restored.pending_count("sess-a"), 2);
+        assert!(restored.is_paused("sess-a"));
+        assert_eq!(restored.pause_reason("sess-a"), Some(RESTART_PAUSE_REASON));
+        assert_eq!(restored.items("sess-a")[0].text, "第一步：运行 cargo test 🚀");
+
+        assert_eq!(restored.pending_count("sess-b"), 1);
+        assert!(restored.is_paused("sess-b"));
+        assert_eq!(restored.pause_reason("sess-b"), Some("等待人工确认"));
+
+        // New enqueue after restore must produce strictly greater IDs
+        let max_old_id = restored
+            .items("sess-a")
+            .iter()
+            .chain(restored.items("sess-b").iter())
+            .map(|i| i.id)
+            .max()
+            .unwrap_or(0);
+        assert!(restored.enqueue("sess-a", "第三步", 103));
+        assert!(restored.items("sess-a").last().unwrap().id > max_old_id);
+
+        // Emptying all queues removes the state file cleanly
+        restored.remove_session("sess-a");
+        restored.remove_session("sess-b");
+        restored.save_to_path(&path).expect("clean empty queues");
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn requeue_front_preserves_fifo_order_and_prune_unknown_sessions_works() {
+        let mut mgr = PromptQueueManager::default();
+        assert!(mgr.enqueue("s1", "first", 10));
+        assert!(mgr.enqueue("s1", "second", 20));
+        assert!(mgr.enqueue("orphan", "stale", 30));
+
+        let head = mgr.pop_now("s1").expect("pop first");
+        assert_eq!(head.text, "first");
+        assert!(mgr.requeue_front("s1", head.clone()));
+        let items = mgr.items("s1");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, head.id);
+        assert_eq!(items[0].text, "first");
+        assert_eq!(items[1].text, "second");
+
+        let mut valid = HashSet::new();
+        valid.insert("s1".to_string());
+        assert!(mgr.prune_unknown_sessions(&valid));
+        assert_eq!(mgr.pending_count("orphan"), 0);
+        assert_eq!(mgr.pending_count("s1"), 2);
+        assert!(!mgr.prune_unknown_sessions(&valid));
+
+        // Corrupt JSON gracefully falls back to empty manager
+        let bad_path = std::env::temp_dir().join(format!(
+            "qcin_queue_corrupt_{}.json",
+            std::process::id()
+        ));
+        fs::write(&bad_path, "{not valid json!!!").expect("write bad json");
+        let fallback = PromptQueueManager::load_from_path(&bad_path);
+        assert!(fallback.badge_map().is_empty());
+        let _ = fs::remove_file(&bad_path);
     }
 }
