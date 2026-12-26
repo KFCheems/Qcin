@@ -2910,6 +2910,8 @@ pub struct CodeBlocksModalRects {
     pub preview: Rect,
     pub copy_btn: Rect,
     pub shell_btn: Rect,
+    pub inject_btn: Rect,
+    pub save_btn: Rect,
     pub close_btn: Rect,
 }
 
@@ -2940,23 +2942,32 @@ pub fn code_blocks_modal_rects(frame: Rect) -> CodeBlocksModalRects {
     };
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom && modal.height >= 4 { 1 } else { 0 };
-    let close_w = 12.min(inner_w);
+    let close_w = 10.min(inner_w);
     let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
     let close_w = close_w.min(right_edge.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
     let left_limit = close_x.saturating_sub(1);
-    let copy_x = inner_x.saturating_add(1).min(left_limit);
-    let copy_w = 18.min(left_limit.saturating_sub(copy_x));
-    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
-    let shell_x = copy_x.saturating_add(copy_w.saturating_add(2)).min(left_limit);
-    let shell_w = 21.min(left_limit.saturating_sub(shell_x));
-    let shell_btn = Rect::new(shell_x, btn_y, shell_w, if shell_w > 0 { btn_h } else { 0 });
+    let mut cx = inner_x.saturating_add(1).min(left_limit);
+    let mut next_btn = |want: u16| -> Rect {
+        let avail = left_limit.saturating_sub(cx);
+        let w = want.min(avail);
+        let r = Rect::new(cx, btn_y, w, if w > 0 { btn_h } else { 0 });
+        cx = cx.saturating_add(w.saturating_add(1)).min(left_limit);
+        r
+    };
+    let copy_btn = next_btn(10);
+    let shell_btn = next_btn(10);
+    let inject_btn = next_btn(10);
+    let save_btn = next_btn(12);
     CodeBlocksModalRects {
         modal,
         list,
         preview,
         copy_btn,
         shell_btn,
+        inject_btn,
+        save_btn,
         close_btn,
     }
 }
@@ -9256,7 +9267,7 @@ fn draw_code_blocks_modal(
         .style(Style::default().bg(pal().bg_modal()))
         .title(Span::styled(
             format!(
-                " </> 终端代码块提取 ({}) · Enter/双击 复制 · T 发到临时终端 · Esc 关闭 ",
+                " </> 终端代码块提取 ({}) · Enter 复制 · T 终端 · I 注入 · S 存模板 · Esc 关闭 ",
                 blocks.len()
             ),
             Style::default()
@@ -9332,56 +9343,102 @@ fn draw_code_blocks_modal(
     );
 
     let has_sel = blocks.get(selected).is_some();
-    let copy_hover = hover_target == Some(10);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ⎘ 复制代码块 ] ",
-            Style::default()
-                .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
-                .bg(if !has_sel {
-                    pal().bg_panel
-                } else if copy_hover {
-                    pal().accent_cyan
-                } else {
-                    pal().status_working
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        r.copy_btn,
-    );
+    if r.copy_btn.width > 0 && r.copy_btn.height > 0 {
+        let copy_hover = hover_target == Some(10);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⎘ 复制] ",
+                Style::default()
+                    .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if copy_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.copy_btn,
+        );
+    }
 
-    let shell_hover = hover_target == Some(11);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ >_ 发到临时终端 ] ",
-            Style::default()
-                .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
-                .bg(if !has_sel {
-                    pal().bg_panel
-                } else if shell_hover {
-                    pal().accent_cyan
-                } else {
-                    pal().accent_violet
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        r.shell_btn,
-    );
+    if r.shell_btn.width > 0 && r.shell_btn.height > 0 {
+        let shell_hover = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [>_ 终端] ",
+                Style::default()
+                    .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if shell_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().accent_violet
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.shell_btn,
+        );
+    }
 
-    let close_hover = hover_target == Some(12);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ✕ 关闭 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if close_hover {
-                    pal().accent_pink
-                } else {
-                    pal().bg_selected
-                }),
-        ))),
-        r.close_btn,
-    );
+    if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
+        let inj_hover = hover_target == Some(13);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [↵ 注入] ",
+                Style::default()
+                    .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if inj_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_blocked
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.inject_btn,
+        );
+    }
+
+    if r.save_btn.width > 0 && r.save_btn.height > 0 {
+        let save_hover = hover_target == Some(14);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [★ 存模板] ",
+                Style::default()
+                    .fg(if has_sel { pal().text_main } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if save_hover {
+                        pal().accent_violet
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.save_btn,
+        );
+    }
+
+    if r.close_btn.width > 0 && r.close_btn.height > 0 {
+        let close_hover = hover_target == Some(12);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [✕ 关闭] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if close_hover {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.close_btn,
+        );
+    }
 }
 
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
@@ -10309,7 +10366,12 @@ mod tests {
             let cb = code_blocks_modal_rects(f);
             assert_row_no_overlap("code_blocks_modal", w, h, &[cb.modal]);
             assert_row_no_overlap("code_blocks_body", w, h, &[cb.list, cb.preview]);
-            assert_row_no_overlap("code_blocks_btns", w, h, &[cb.copy_btn, cb.shell_btn, cb.close_btn]);
+            assert_row_no_overlap(
+                "code_blocks_btns",
+                w,
+                h,
+                &[cb.copy_btn, cb.shell_btn, cb.inject_btn, cb.save_btn, cb.close_btn],
+            );
         }
     }
 }

@@ -3569,6 +3569,8 @@ impl App {
         let mut do_prune_worktrees: Option<usize> = None;
         let mut do_copy_code_block: Option<(String, String)> = None;
         let mut do_shell_code_block: Option<String> = None;
+        let mut do_inject_code_block: Option<(String, String)> = None;
+        let mut do_save_code_block: Option<(String, String)> = None;
         let mut do_open_changelog = false;
         let mut do_copy_changelog: Option<(String, String)> = None;
         let active_session = self.active_session_index();
@@ -4937,6 +4939,17 @@ impl App {
                             next_modal = Some(ModalState::None);
                         }
                     }
+                    KeyCode::Char('i') | KeyCode::Char('I') => {
+                        if let Some(b) = self.code_blocks.get(*selected) {
+                            do_inject_code_block = Some((b.lang.clone(), b.body.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Char('s') | KeyCode::Char('S') => {
+                        if let Some(b) = self.code_blocks.get(*selected) {
+                            do_save_code_block = Some((b.lang.clone(), b.body.clone()));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -5233,6 +5246,13 @@ impl App {
         if let Some(body) = do_shell_code_block {
             self.send_code_to_subshell(&body);
         }
+        if let Some((lang, body)) = do_inject_code_block {
+            self.inject_text_to_active(&body, &format!("[{lang}] 代码块"));
+        }
+        if let Some((lang, body)) = do_save_code_block {
+            let title = code_block_snippet_title(&lang, &body);
+            self.save_custom_snippet(&title, &body);
+        }
         if do_open_changelog {
             self.open_changelog_modal();
         }
@@ -5483,6 +5503,10 @@ impl App {
                         Some(10)
                     } else if in_rect(r.shell_btn, mouse.column, mouse.row) {
                         Some(11)
+                    } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(r.save_btn, mouse.column, mouse.row) {
+                        Some(14)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
                         Some(12)
                     } else {
@@ -5515,6 +5539,19 @@ impl App {
                             let body = b.body.clone();
                             self.modal = ModalState::None;
                             self.send_code_to_subshell(&body);
+                        }
+                    } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                        if let Some(b) = self.code_blocks.get(selected) {
+                            let lang = b.lang.clone();
+                            let body = b.body.clone();
+                            self.modal = ModalState::None;
+                            self.inject_text_to_active(&body, &format!("[{lang}] 代码块"));
+                        }
+                    } else if in_rect(r.save_btn, mouse.column, mouse.row) {
+                        if let Some(b) = self.code_blocks.get(selected) {
+                            let title = code_block_snippet_title(&b.lang, &b.body);
+                            let body = b.body.clone();
+                            self.save_custom_snippet(&title, &body);
                         }
                     } else if in_rect(r.list, mouse.column, mouse.row) {
                         let idx = scroll + (mouse.row - r.list.y) as usize;
@@ -9527,6 +9564,28 @@ fn should_queue_broadcast_for_status(status: SessionStatus, queue_if_busy: bool)
     queue_if_busy && matches!(status, SessionStatus::Working | SessionStatus::Blocked)
 }
 
+fn code_block_snippet_title(lang: &str, body: &str) -> String {
+    let tag = if lang.trim().is_empty() {
+        "code"
+    } else {
+        lang.trim()
+    };
+    let first = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("代码片段");
+    let mut short = String::new();
+    for (i, ch) in first.chars().enumerate() {
+        if i >= 26 {
+            short.push('…');
+            break;
+        }
+        short.push(ch);
+    }
+    format!("[{tag}] {short}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9819,5 +9878,18 @@ mod tests {
                 assert!(r.queue_toggle.x + r.queue_toggle.width <= r.submit_toggle.x);
             }
         }
+    }
+
+    #[test]
+    fn code_block_snippet_title_handles_cjk_and_blank_lines() {
+        assert_eq!(
+            code_block_snippet_title("rust", "\n  fn main() {\n    println!(\"hi\");\n}"),
+            "[rust] fn main() {"
+        );
+        assert_eq!(code_block_snippet_title("", "   \n  "), "[code] 代码片段");
+        let long_cjk = "这是一段非常非常长的中文自动化部署脚本说明标题用于验证截断逻辑";
+        let titled = code_block_snippet_title("sh", long_cjk);
+        assert!(titled.starts_with("[sh] "));
+        assert!(titled.chars().count() <= 36);
     }
 }
