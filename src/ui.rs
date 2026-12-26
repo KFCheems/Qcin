@@ -321,7 +321,9 @@ pub enum ModalState {
         selected: usize,
         file_scroll: usize,
         diff_scroll: usize,
-        /// Some(10) = refresh btn, Some(11) = copy path btn, Some(12) = close btn, Some(14) = stage/unstage btn
+        /// Some(draft_msg) when inline commit message bar is active
+        commit_input: Option<String>,
+        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel_commit
         hover_target: Option<u8>,
     },
     AttachFolder {
@@ -1514,10 +1516,14 @@ pub struct GitDiffModalRects {
     pub list: Rect,
     pub diff: Rect,
     pub stage_btn: Rect,
+    pub commit_btn: Rect,
     pub inject_btn: Rect,
     pub refresh_btn: Rect,
     pub copy_btn: Rect,
     pub close_btn: Rect,
+    pub commit_input_bar: Rect,
+    pub commit_confirm_btn: Rect,
+    pub commit_cancel_btn: Rect,
 }
 
 pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
@@ -1548,30 +1554,53 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
     let stage_x = inner_x.saturating_add(1).min(right_edge);
-    let stage_w = 18.min(right_edge.saturating_sub(stage_x));
+    let stage_w = 16.min(right_edge.saturating_sub(stage_x));
     let stage_btn = Rect::new(stage_x, btn_y, stage_w, if stage_w > 0 { btn_h } else { 0 });
-    let inject_x = stage_x.saturating_add(stage_w + 1).min(right_edge);
-    let inject_w = 18.min(right_edge.saturating_sub(inject_x));
+    let commit_x = stage_x.saturating_add(stage_w + 1).min(right_edge);
+    let commit_w = 15.min(right_edge.saturating_sub(commit_x));
+    let commit_btn = Rect::new(commit_x, btn_y, commit_w, if commit_w > 0 { btn_h } else { 0 });
+    let inject_x = commit_x.saturating_add(commit_w + 1).min(right_edge);
+    let inject_w = 13.min(right_edge.saturating_sub(inject_x));
     let inject_btn = Rect::new(inject_x, btn_y, inject_w, if inject_w > 0 { btn_h } else { 0 });
     let refresh_x = inject_x.saturating_add(inject_w + 1).min(right_edge);
     let refresh_w = 12.min(right_edge.saturating_sub(refresh_x));
     let refresh_btn = Rect::new(refresh_x, btn_y, refresh_w, if refresh_w > 0 { btn_h } else { 0 });
     let copy_x = refresh_x.saturating_add(refresh_w + 1).min(right_edge);
-    let copy_w = 16.min(right_edge.saturating_sub(copy_x));
+    let copy_w = 12.min(right_edge.saturating_sub(copy_x));
     let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
     let close_w = 12.min(inner_w);
     let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
     let close_w = close_w.min(right_edge.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    // Inline commit bar layout (occupies the same footer row when commit_input is active)
+    let cancel_w = 14.min(inner_w);
+    let cancel_x = right_edge.saturating_sub(cancel_w + 1).max(inner_x).min(right_edge);
+    let cancel_w = cancel_w.min(right_edge.saturating_sub(cancel_x));
+    let commit_cancel_btn = Rect::new(cancel_x, btn_y, cancel_w, if cancel_w > 0 { btn_h } else { 0 });
+
+    let confirm_w = 16.min(cancel_x.saturating_sub(inner_x.saturating_add(1)));
+    let confirm_x = cancel_x.saturating_sub(confirm_w + 1).max(inner_x).min(cancel_x);
+    let confirm_w = confirm_w.min(cancel_x.saturating_sub(confirm_x));
+    let commit_confirm_btn = Rect::new(confirm_x, btn_y, confirm_w, if confirm_w > 0 { btn_h } else { 0 });
+
+    let input_x = inner_x.saturating_add(1).min(confirm_x);
+    let input_w = confirm_x.saturating_sub(input_x.saturating_add(1));
+    let commit_input_bar = Rect::new(input_x, btn_y, input_w, if input_w > 0 { btn_h } else { 0 });
+
     GitDiffModalRects {
         modal,
         list,
         diff,
         stage_btn,
+        commit_btn,
         inject_btn,
         refresh_btn,
         copy_btn,
         close_btn,
+        commit_input_bar,
+        commit_confirm_btn,
+        commit_cancel_btn,
     }
 }
 
@@ -2076,6 +2105,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             selected,
             file_scroll,
             diff_scroll,
+            commit_input,
             hover_target,
         } => {
             draw_git_diff_modal(
@@ -2083,8 +2113,8 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.git_diff,
                 state.git_diff_lines,
                 *selected,
-                *file_scroll,
-                *diff_scroll,
+                (*file_scroll, *diff_scroll),
+                commit_input.as_deref(),
                 *hover_target,
             );
         }
@@ -4672,30 +4702,23 @@ fn draw_git_diff_modal(
     snap: &GitDiffSnapshot,
     diff_lines: &[String],
     selected: usize,
-    file_scroll: usize,
-    diff_scroll: usize,
+    (file_scroll, diff_scroll): (usize, usize),
+    commit_input: Option<&str>,
     hover_target: Option<u8>,
 ) {
     let r = git_diff_modal_rects(frame.area());
-    let (modal, list_rect, diff_rect, stage_btn, inject_btn, refresh_btn, copy_btn, close_btn) = (
-        r.modal,
-        r.list,
-        r.diff,
-        r.stage_btn,
-        r.inject_btn,
-        r.refresh_btn,
-        r.copy_btn,
-        r.close_btn,
-    );
+    let (modal, list_rect, diff_rect) = (r.modal, r.list, r.diff);
     frame.render_widget(Clear, modal);
 
+    let staged_count = snap.files.iter().filter(|f| f.staged && !f.untracked).count();
     let title_str = if let Some(err) = &snap.error {
         format!(" ± Git 变更审查 · {err} (Esc 关闭) ")
     } else {
         format!(
-            " ± Git 变更审查 · ⎇ {} · {} 文件 (+{} -{}) · s 暂存/撤销 · S 全暂存 · Enter 引用 ",
+            " ± Git 变更审查 · ⎇ {} · {} 文件 (已暂存 {}) (+{} -{}) · s 暂存 · S 全暂存 · m 提交 ",
             snap.branch,
             snap.files.len(),
+            staged_count,
             snap.total_added,
             snap.total_deleted
         )
@@ -4823,96 +4846,200 @@ fn draw_git_diff_modal(
         diff_rect,
     );
 
-    let sel_file = snap.files.get(selected);
-    let is_staged = sel_file.map(|f| f.staged && !f.untracked).unwrap_or(false);
-    let stage_label = if is_staged {
-        " [ - 取消暂存(s) ] "
+    if let Some(draft) = commit_input {
+        let prefix = format!("✓ 提交({staged_count}文件): ");
+        let bar_w = r.commit_input_bar.width as usize;
+        let prefix_w = unicode_width::UnicodeWidthStr::width(prefix.as_str());
+        let avail_w = bar_w.saturating_sub(prefix_w + 2);
+        let shown_draft = if unicode_width::UnicodeWidthStr::width(draft) > avail_w && avail_w > 0 {
+            let mut acc = 0usize;
+            let mut start_byte = draft.len();
+            for (bi, ch) in draft.char_indices().rev() {
+                let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+                if acc + cw > avail_w {
+                    break;
+                }
+                acc += cw;
+                start_byte = bi;
+            }
+            &draft[start_byte..]
+        } else {
+            draft
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(pal().accent_cyan)
+                        .bg(pal().bg_selected)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    shown_draft,
+                    Style::default().fg(pal().text_main).bg(pal().bg_selected),
+                ),
+                Span::styled(
+                    "▌",
+                    Style::default()
+                        .fg(pal().accent_cyan)
+                        .bg(pal().bg_selected)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]))
+            .style(Style::default().bg(pal().bg_selected)),
+            r.commit_input_bar,
+        );
+        let cf_hover = hover_target == Some(15);
+        let can_commit = !draft.trim().is_empty() && staged_count > 0;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↵ 确认提交 ] ",
+                Style::default()
+                    .fg(if can_commit {
+                        pal().bg_panel
+                    } else {
+                        pal().text_muted
+                    })
+                    .bg(if !can_commit {
+                        pal().bg_panel
+                    } else if cf_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.commit_confirm_btn,
+        );
+        let cc_hover = hover_target == Some(16);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ Esc 取消 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cc_hover {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.commit_cancel_btn,
+        );
     } else {
-        " [ + 暂存 (s) ] "
-    };
-    let st_hover = hover_target == Some(14);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            stage_label,
-            Style::default()
-                .fg(if sel_file.is_some() {
-                    pal().bg_panel
-                } else {
-                    pal().text_muted
-                })
-                .bg(if sel_file.is_none() {
-                    pal().bg_panel
-                } else if st_hover {
-                    pal().accent_cyan
-                } else if is_staged {
-                    pal().status_blocked
-                } else {
-                    pal().status_working
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        stage_btn,
-    );
+        let sel_file = snap.files.get(selected);
+        let is_staged = sel_file.map(|f| f.staged && !f.untracked).unwrap_or(false);
+        let stage_label = if is_staged {
+            " [ - 撤暂存(s) ] "
+        } else {
+            " [ + 暂存(s) ] "
+        };
+        let st_hover = hover_target == Some(14);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                stage_label,
+                Style::default()
+                    .fg(if sel_file.is_some() {
+                        pal().bg_panel
+                    } else {
+                        pal().text_muted
+                    })
+                    .bg(if sel_file.is_none() {
+                        pal().bg_panel
+                    } else if st_hover {
+                        pal().accent_cyan
+                    } else if is_staged {
+                        pal().status_blocked
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.stage_btn,
+        );
 
-    let inj_hover = hover_target == Some(13);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↵ 引用到对话 ] ",
-            Style::default()
-                .fg(pal().bg_panel)
-                .bg(if inj_hover {
-                    pal().accent_cyan
-                } else {
-                    pal().status_working
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        inject_btn,
-    );
-    let rf_hover = hover_target == Some(10);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↻ 刷新 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if rf_hover {
-                    pal().accent_violet
-                } else {
-                    pal().bg_selected
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        refresh_btn,
-    );
-    let cp_hover = hover_target == Some(11);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ⎘ 复制路径 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cp_hover {
-                    pal().accent_cyan
-                } else {
-                    pal().bg_selected
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        copy_btn,
-    );
-    let cl_hover = hover_target == Some(12);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ✕ 关闭 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cl_hover {
-                    pal().accent_pink
-                } else {
-                    pal().bg_selected
-                }),
-        ))),
-        close_btn,
-    );
+        let cm_hover = hover_target == Some(15);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ✓ 提交(m) ] ",
+                Style::default()
+                    .fg(if staged_count > 0 {
+                        pal().bg_panel
+                    } else {
+                        pal().text_muted
+                    })
+                    .bg(if staged_count == 0 {
+                        pal().bg_panel
+                    } else if cm_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().accent_violet
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.commit_btn,
+        );
+
+        let inj_hover = hover_target == Some(13);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↵ 引用 ] ",
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(if inj_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.inject_btn,
+        );
+        let rf_hover = hover_target == Some(10);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↻ 刷新 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if rf_hover {
+                        pal().accent_violet
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.refresh_btn,
+        );
+        let cp_hover = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ⎘ 复制 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cp_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.copy_btn,
+        );
+        let cl_hover = hover_target == Some(12);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ✕ 关闭 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cl_hover {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.close_btn,
+        );
+    }
 }
 
 fn draw_attach_folder_modal(
@@ -6212,7 +6339,19 @@ mod tests {
             assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
             let gd = git_diff_modal_rects(f);
             assert!(gd.modal.x + gd.modal.width <= w && gd.modal.y + gd.modal.height <= h);
-            assert!(gd.stage_btn.x + gd.stage_btn.width <= w && gd.close_btn.x + gd.close_btn.width <= w);
+            for r in [
+                gd.stage_btn,
+                gd.commit_btn,
+                gd.inject_btn,
+                gd.refresh_btn,
+                gd.copy_btn,
+                gd.close_btn,
+                gd.commit_input_bar,
+                gd.commit_confirm_btn,
+                gd.commit_cancel_btn,
+            ] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h);
+            }
             let br = broadcast_modal_rects(f);
             assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
             assert!(br.input.x + br.input.width <= w && br.input.y + br.input.height <= h);

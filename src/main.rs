@@ -14,7 +14,8 @@ use config::{
     NamingMode, PromptSnippet, QcinConfig,
 };
 use gitdiff::{
-    inspect_git_changes, load_file_diff, stage_all_changes, toggle_stage_file, GitDiffSnapshot,
+    commit_staged_changes, inspect_git_changes, load_file_diff, stage_all_changes,
+    toggle_stage_file, GitDiffSnapshot,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -1335,6 +1336,7 @@ impl App {
             selected: sel,
             file_scroll: 0,
             diff_scroll: 0,
+            commit_input: None,
             hover_target: None,
         };
     }
@@ -1431,6 +1433,45 @@ impl App {
                 ));
             }
             Err(e) => self.set_toast(format!("全部暂存失败: {e}")),
+        }
+    }
+
+    fn execute_git_diff_commit(&mut self, message: &str) {
+        if self.git_diff.repo_root.is_empty() {
+            return;
+        }
+        let staged_count = self
+            .git_diff
+            .files
+            .iter()
+            .filter(|f| f.staged && !f.untracked)
+            .count();
+        if staged_count == 0 {
+            self.set_toast("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
+            return;
+        }
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        match commit_staged_changes(&root, message) {
+            Ok(sha) => {
+                let next_sel = self.refresh_git_diff(0);
+                if let ModalState::GitDiff {
+                    selected,
+                    file_scroll,
+                    diff_scroll,
+                    commit_input,
+                    hover_target,
+                } = &mut self.modal
+                {
+                    *selected = next_sel;
+                    *file_scroll = 0;
+                    *diff_scroll = 0;
+                    *commit_input = None;
+                    *hover_target = None;
+                }
+                let preview: String = message.trim().chars().take(36).collect();
+                self.set_toast(format!("✓ 已提交 {sha}: {preview}"));
+            }
+            Err(e) => self.set_toast(format!("提交失败: {e}")),
         }
     }
 
@@ -2393,6 +2434,8 @@ impl App {
         let mut do_inject_git_diff_idx: Option<usize> = None;
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
+        let mut do_commit_git_diff: Option<String> = None;
+        let mut do_git_diff_toast: Option<&'static str> = None;
         let mut do_refresh_dir_input: Option<String> = None;
         let mut do_attach_dir: Option<PathBuf> = None;
         let mut do_inject_rel_file: Option<String> = None;
@@ -2870,6 +2913,7 @@ impl App {
                 selected,
                 file_scroll,
                 diff_scroll,
+                commit_input,
                 ..
             } => {
                 let len = self.git_diff.files.len();
@@ -2879,66 +2923,97 @@ impl App {
                     *selected = len.saturating_sub(1);
                 }
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
-                match key.code {
-                    KeyCode::Esc => next_modal = Some(ModalState::None),
-                    KeyCode::Char('d') | KeyCode::Char('D') if alt => {
-                        next_modal = Some(ModalState::None);
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if len > 0 {
-                            *selected = (*selected + len - 1) % len;
-                            if *selected < *file_scroll {
-                                *file_scroll = *selected;
-                            } else if *selected >= *file_scroll + gd_list_h {
-                                *file_scroll = *selected + 1 - gd_list_h;
-                            }
-                            *diff_scroll = 0;
-                            do_load_git_diff_idx = Some(*selected);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                if let Some(msg) = commit_input.as_mut() {
+                    match key.code {
+                        KeyCode::Esc => *commit_input = None,
+                        KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                            next_modal = Some(ModalState::None);
                         }
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if len > 0 {
-                            *selected = (*selected + 1) % len;
-                            if *selected < *file_scroll {
-                                *file_scroll = *selected;
-                            } else if *selected >= *file_scroll + gd_list_h {
-                                *file_scroll = *selected + 1 - gd_list_h;
+                        KeyCode::Enter => {
+                            if msg.trim().is_empty() {
+                                do_git_diff_toast = Some("提交说明不能为空");
+                            } else {
+                                do_commit_git_diff = Some(msg.clone());
                             }
-                            *diff_scroll = 0;
-                            do_load_git_diff_idx = Some(*selected);
                         }
+                        KeyCode::Backspace => {
+                            msg.pop();
+                        }
+                        KeyCode::Char(c) if !alt && !ctrl => {
+                            msg.push(c);
+                        }
+                        _ => {}
                     }
-                    KeyCode::PageUp | KeyCode::Char('K') => {
-                        let step = (gd_diff_h / 2).max(3);
-                        *diff_scroll = diff_scroll.saturating_sub(step);
+                } else {
+                    match key.code {
+                        KeyCode::Esc => next_modal = Some(ModalState::None),
+                        KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                            next_modal = Some(ModalState::None);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            if len > 0 {
+                                *selected = (*selected + len - 1) % len;
+                                if *selected < *file_scroll {
+                                    *file_scroll = *selected;
+                                } else if *selected >= *file_scroll + gd_list_h {
+                                    *file_scroll = *selected + 1 - gd_list_h;
+                                }
+                                *diff_scroll = 0;
+                                do_load_git_diff_idx = Some(*selected);
+                            }
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            if len > 0 {
+                                *selected = (*selected + 1) % len;
+                                if *selected < *file_scroll {
+                                    *file_scroll = *selected;
+                                } else if *selected >= *file_scroll + gd_list_h {
+                                    *file_scroll = *selected + 1 - gd_list_h;
+                                }
+                                *diff_scroll = 0;
+                                do_load_git_diff_idx = Some(*selected);
+                            }
+                        }
+                        KeyCode::PageUp | KeyCode::Char('K') => {
+                            let step = (gd_diff_h / 2).max(3);
+                            *diff_scroll = diff_scroll.saturating_sub(step);
+                        }
+                        KeyCode::PageDown | KeyCode::Char('J') | KeyCode::Char(' ') => {
+                            let step = (gd_diff_h / 2).max(3);
+                            *diff_scroll = (*diff_scroll + step).min(max_diff_scroll);
+                        }
+                        KeyCode::Home => {
+                            *diff_scroll = 0;
+                        }
+                        KeyCode::End => {
+                            *diff_scroll = max_diff_scroll;
+                        }
+                        KeyCode::Char('r') | KeyCode::Char('R') => {
+                            do_refresh_git_diff = true;
+                        }
+                        KeyCode::Char('s') if len > 0 => {
+                            do_stage_git_diff_idx = Some(*selected);
+                        }
+                        KeyCode::Char('S') if len > 0 => {
+                            do_stage_all_git_diff = true;
+                        }
+                        KeyCode::Char('m') | KeyCode::Char('M') => {
+                            if self.git_diff.files.iter().any(|f| f.staged && !f.untracked) {
+                                *commit_input = Some(String::new());
+                            } else {
+                                do_git_diff_toast = Some("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
+                            }
+                        }
+                        KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
+                            do_copy_git_diff_idx = Some(*selected);
+                        }
+                        KeyCode::Enter if len > 0 => {
+                            do_inject_git_diff_idx = Some(*selected);
+                            next_modal = Some(ModalState::None);
+                        }
+                        _ => {}
                     }
-                    KeyCode::PageDown | KeyCode::Char('J') | KeyCode::Char(' ') => {
-                        let step = (gd_diff_h / 2).max(3);
-                        *diff_scroll = (*diff_scroll + step).min(max_diff_scroll);
-                    }
-                    KeyCode::Home => {
-                        *diff_scroll = 0;
-                    }
-                    KeyCode::End => {
-                        *diff_scroll = max_diff_scroll;
-                    }
-                    KeyCode::Char('r') | KeyCode::Char('R') => {
-                        do_refresh_git_diff = true;
-                    }
-                    KeyCode::Char('s') if len > 0 => {
-                        do_stage_git_diff_idx = Some(*selected);
-                    }
-                    KeyCode::Char('S') if len > 0 => {
-                        do_stage_all_git_diff = true;
-                    }
-                    KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
-                        do_copy_git_diff_idx = Some(*selected);
-                    }
-                    KeyCode::Enter if len > 0 => {
-                        do_inject_git_diff_idx = Some(*selected);
-                        next_modal = Some(ModalState::None);
-                    }
-                    _ => {}
                 }
             }
             ModalState::AttachFolder {
@@ -3414,6 +3489,12 @@ impl App {
                 _ => 0,
             };
             self.stage_all_git_diff_files(cur_sel);
+        }
+        if let Some(msg) = do_commit_git_diff {
+            self.execute_git_diff_commit(&msg);
+        }
+        if let Some(tip) = do_git_diff_toast {
+            self.set_toast(tip);
         }
         if let Some(inp) = do_refresh_dir_input {
             self.refresh_dir_candidates(&inp);
@@ -4157,127 +4238,171 @@ impl App {
             return;
         }
 
-        // -5. GitDiff modal mouse hover, click select, refresh, copy path, dual-pane wheel scroll
+        // -5. GitDiff modal mouse hover, click select, stage, commit, refresh, copy path, wheel scroll
         if let ModalState::GitDiff {
             selected,
             file_scroll,
             diff_scroll,
+            ref commit_input,
             hover_target,
         } = self.modal
         {
+            let is_committing = commit_input.is_some();
+            let commit_draft_snapshot = commit_input.clone();
             let gd = git_diff_modal_rects(self.last_frame);
-            let (modal, list_rect, diff_rect, stage_btn, inject_btn, refresh_btn, copy_btn, close_btn) = (
-                gd.modal,
-                gd.list,
-                gd.diff,
-                gd.stage_btn,
-                gd.inject_btn,
-                gd.refresh_btn,
-                gd.copy_btn,
-                gd.close_btn,
-            );
             let len = self.git_diff.files.len();
-            let list_h = (list_rect.height as usize).max(1);
-            let diff_h = (diff_rect.height as usize).max(1);
+            let list_h = (gd.list.height as usize).max(1);
+            let diff_h = (gd.diff.height as usize).max(1);
             let max_diff_scroll = self.git_diff_lines.len().saturating_sub(diff_h);
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    let next_hover = if in_rect(stage_btn, mouse.column, mouse.row) {
+                    let next_hover = if is_committing {
+                        if in_rect(gd.commit_confirm_btn, mouse.column, mouse.row) {
+                            Some(15)
+                        } else if in_rect(gd.commit_cancel_btn, mouse.column, mouse.row) {
+                            Some(16)
+                        } else {
+                            None
+                        }
+                    } else if in_rect(gd.stage_btn, mouse.column, mouse.row) {
                         Some(14)
-                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.commit_btn, mouse.column, mouse.row) {
+                        Some(15)
+                    } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         Some(13)
-                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.refresh_btn, mouse.column, mouse.row) {
                         Some(10)
-                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.copy_btn, mouse.column, mouse.row) {
                         Some(11)
-                    } else if in_rect(close_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.close_btn, mouse.column, mouse.row) {
                         Some(12)
                     } else {
                         None
                     };
                     if next_hover != hover_target {
-                        self.modal = ModalState::GitDiff {
-                            selected,
-                            file_scroll,
-                            diff_scroll,
-                            hover_target: next_hover,
-                        };
+                        if let ModalState::GitDiff {
+                            hover_target: ht, ..
+                        } = &mut self.modal
+                        {
+                            *ht = next_hover;
+                        }
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(close_btn, mouse.column, mouse.row)
-                        || !in_rect(modal, mouse.column, mouse.row)
-                    {
+                    if !in_rect(gd.modal, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
-                    } else if in_rect(stage_btn, mouse.column, mouse.row) {
+                    } else if is_committing {
+                        if in_rect(gd.commit_cancel_btn, mouse.column, mouse.row) {
+                            if let ModalState::GitDiff {
+                                commit_input: ci,
+                                hover_target: ht,
+                                ..
+                            } = &mut self.modal
+                            {
+                                *ci = None;
+                                *ht = None;
+                            }
+                        } else if in_rect(gd.commit_confirm_btn, mouse.column, mouse.row) {
+                            if let Some(msg) = commit_draft_snapshot {
+                                if msg.trim().is_empty() {
+                                    self.set_toast("提交说明不能为空");
+                                } else {
+                                    self.execute_git_diff_commit(&msg);
+                                }
+                            }
+                        }
+                    } else if in_rect(gd.close_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                    } else if in_rect(gd.stage_btn, mouse.column, mouse.row) {
                         self.toggle_stage_git_diff_file(selected);
-                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.commit_btn, mouse.column, mouse.row) {
+                        if self.git_diff.files.iter().any(|f| f.staged && !f.untracked) {
+                            if let ModalState::GitDiff {
+                                commit_input: ci,
+                                hover_target: ht,
+                                ..
+                            } = &mut self.modal
+                            {
+                                *ci = Some(String::new());
+                                *ht = None;
+                            }
+                        } else {
+                            self.set_toast("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
+                        }
+                    } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
                         self.inject_git_diff_file_ref(selected);
-                    } else if in_rect(refresh_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.refresh_btn, mouse.column, mouse.row) {
                         let sel = self.refresh_git_diff(selected);
-                        self.modal = ModalState::GitDiff {
-                            selected: sel,
-                            file_scroll: file_scroll.min(sel),
-                            diff_scroll: 0,
-                            hover_target,
-                        };
+                        if let ModalState::GitDiff {
+                            selected: s,
+                            file_scroll: fs,
+                            diff_scroll: ds,
+                            ..
+                        } = &mut self.modal
+                        {
+                            *s = sel;
+                            *fs = (*fs).min(sel);
+                            *ds = 0;
+                        }
                         self.set_toast(format!(
                             "已刷新 Git 变更 ({} 文件)",
                             self.git_diff.files.len()
                         ));
-                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.copy_btn, mouse.column, mouse.row) {
                         self.copy_selected_git_diff_path(selected);
-                    } else if in_rect(list_rect, mouse.column, mouse.row) {
-                        let idx = file_scroll + (mouse.row - list_rect.y) as usize;
+                    } else if in_rect(gd.list, mouse.column, mouse.row) {
+                        let idx = file_scroll + (mouse.row - gd.list.y) as usize;
                         if idx < len && idx != selected {
                             self.load_selected_git_diff_lines(idx);
-                            self.modal = ModalState::GitDiff {
-                                selected: idx,
-                                file_scroll,
-                                diff_scroll: 0,
-                                hover_target,
-                            };
+                            if let ModalState::GitDiff {
+                                selected: s,
+                                diff_scroll: ds,
+                                ..
+                            } = &mut self.modal
+                            {
+                                *s = idx;
+                                *ds = 0;
+                            }
                         }
                     }
                 }
                 MouseEventKind::ScrollUp => {
-                    if in_rect(list_rect, mouse.column, mouse.row) {
+                    if in_rect(gd.list, mouse.column, mouse.row) {
                         if file_scroll > 0 {
-                            let ns = file_scroll - 1;
-                            self.modal = ModalState::GitDiff {
-                                selected,
-                                file_scroll: ns,
-                                diff_scroll,
-                                hover_target,
-                            };
+                            if let ModalState::GitDiff {
+                                file_scroll: fs, ..
+                            } = &mut self.modal
+                            {
+                                *fs = file_scroll - 1;
+                            }
                         }
                     } else if diff_scroll > 0 {
-                        self.modal = ModalState::GitDiff {
-                            selected,
-                            file_scroll,
-                            diff_scroll: diff_scroll.saturating_sub(3),
-                            hover_target,
-                        };
+                        if let ModalState::GitDiff {
+                            diff_scroll: ds, ..
+                        } = &mut self.modal
+                        {
+                            *ds = diff_scroll.saturating_sub(3);
+                        }
                     }
                 }
                 MouseEventKind::ScrollDown => {
-                    if in_rect(list_rect, mouse.column, mouse.row) {
+                    if in_rect(gd.list, mouse.column, mouse.row) {
                         if file_scroll + list_h < len {
-                            self.modal = ModalState::GitDiff {
-                                selected,
-                                file_scroll: file_scroll + 1,
-                                diff_scroll,
-                                hover_target,
-                            };
+                            if let ModalState::GitDiff {
+                                file_scroll: fs, ..
+                            } = &mut self.modal
+                            {
+                                *fs = file_scroll + 1;
+                            }
                         }
                     } else if diff_scroll < max_diff_scroll {
-                        self.modal = ModalState::GitDiff {
-                            selected,
-                            file_scroll,
-                            diff_scroll: (diff_scroll + 3).min(max_diff_scroll),
-                            hover_target,
-                        };
+                        if let ModalState::GitDiff {
+                            diff_scroll: ds, ..
+                        } = &mut self.modal
+                        {
+                            *ds = (diff_scroll + 3).min(max_diff_scroll);
+                        }
                     }
                 }
                 _ => {}
@@ -5393,6 +5518,13 @@ impl App {
             }
             ModalState::Broadcast { prompt, .. } => {
                 prompt.push_str(&clean_single);
+                return;
+            }
+            ModalState::GitDiff {
+                commit_input: Some(msg),
+                ..
+            } => {
+                msg.push_str(&clean_single);
                 return;
             }
             ModalState::None => {}

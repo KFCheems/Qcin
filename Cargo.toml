@@ -1,6 +1,6 @@
 [package]
 name = "qcin"
-version = "0.5.9"
+version = "0.5.10"
 edition = "2021"
 description = "Qcin — instant-capture, harness-agnostic dual-pane TUI for coding agents"
 license = "MIT"

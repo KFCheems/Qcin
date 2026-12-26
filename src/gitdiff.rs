@@ -356,6 +356,37 @@ pub fn stage_all_changes(repo_root: &Path) -> Result<(), String> {
     }
 }
 
+/// Non-destructively commit currently staged index changes with `message`.
+/// Returns the new short commit SHA on success.
+pub fn commit_staged_changes(repo_root: &Path, message: &str) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("提交说明不能为空".to_string());
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["commit", "-m", trimmed])
+        .output()
+        .map_err(|e| format!("git commit 失败: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "git commit 执行失败".to_string()
+        };
+        return Err(detail.lines().next().unwrap_or(&detail).to_string());
+    }
+    let sha = run_git_stdout(repo_root, &["rev-parse", "--short", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "HEAD".to_string());
+    Ok(if sha.is_empty() { "HEAD".to_string() } else { sha })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +558,47 @@ mod tests {
         let lines = preview_untracked_file(&path, "大文件_🚀.txt");
         assert!(lines.len() <= MAX_UNTRACKED_LINES + 3);
         assert!(lines.last().unwrap().contains("预览已上限截断"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn commit_staged_changes_commits_and_rejects_empty_or_unstaged() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("qcin_gitdiff_commit_{nonce}"));
+        let _ = fs::create_dir_all(&tmp);
+        let init = Command::new("git").arg("-C").arg(&tmp).arg("init").output();
+        if init.is_err() || !init.unwrap().status.success() {
+            let _ = fs::remove_dir_all(&tmp);
+            return;
+        }
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(&tmp)
+            .args(["config", "user.name", "Qcin Test"])
+            .output();
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(&tmp)
+            .args(["config", "user.email", "qcin@example.com"])
+            .output();
+        fs::write(tmp.join("hello.txt"), "hi\n").unwrap();
+
+        // Empty message rejected
+        assert!(commit_staged_changes(&tmp, "   ").is_err());
+        // Nothing staged yet -> rejected
+        assert!(commit_staged_changes(&tmp, "feat: initial").is_err());
+
+        // Stage and commit with CJK + Emoji message
+        stage_all_changes(&tmp).unwrap();
+        let sha = commit_staged_changes(&tmp, "feat: 初始提交 🚀").unwrap();
+        assert!(sha.len() >= 4);
+
+        let snap = inspect_git_changes(&tmp);
+        assert!(snap.files.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }
