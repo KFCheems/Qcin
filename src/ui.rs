@@ -9579,4 +9579,57 @@ mod tests {
             assert!(!sm.is_field_modified(i), "field {i} should clear after reset");
         }
     }
+
+    #[test]
+    fn redteam_settings_modal_all_modified_reset_and_browse_no_overlap() {
+        let modified = [true; 11];
+        for &(w, h) in &[
+            (0u16, 0u16),
+            (1, 1),
+            (10, 5),
+            (30, 10),
+            (45, 14),
+            (60, 18),
+            (80, 24),
+            (160, 50),
+            (240, 80),
+        ] {
+            let frame = Rect::new(0, 0, w, h);
+            for tab in 0..3 {
+                let s = settings_modal_rects_ex(frame, tab, modified);
+                let inside_frame = |r: Rect| {
+                    r.x.saturating_add(r.width) <= w && r.y.saturating_add(r.height) <= h
+                };
+                assert!(inside_frame(s.modal), "modal overflow at {w}x{h} tab {tab}");
+                for r in s
+                    .tabs
+                    .into_iter()
+                    .chain(s.fields)
+                    .chain(s.reset_btns)
+                    .chain([
+                        s.preview_bar,
+                        s.banner_browse_btn,
+                        s.wallpaper_browse_btn,
+                        s.save_btn,
+                        s.cancel_btn,
+                    ])
+                {
+                    assert!(inside_frame(r), "settings rect overflow at {w}x{h} tab {tab}: {r:?}");
+                }
+                // Browse buttons must never overlap per-field reset buttons on tab 1
+                if s.banner_browse_btn.width > 0 && s.reset_btns[7].width > 0 {
+                    assert!(
+                        s.banner_browse_btn.x + s.banner_browse_btn.width <= s.reset_btns[7].x,
+                        "banner browse overlaps reset at {w}x{h}"
+                    );
+                }
+                if s.wallpaper_browse_btn.width > 0 && s.reset_btns[8].width > 0 {
+                    assert!(
+                        s.wallpaper_browse_btn.x + s.wallpaper_browse_btn.width <= s.reset_btns[8].x,
+                        "wallpaper browse overlaps reset at {w}x{h}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -220,8 +220,8 @@ fn rgba_to_alpha_halfblock(img: &image::RgbaImage) -> HalfBlockGrid {
     }
 }
 
-fn fast_two_stage_resize(
-    img: &image::RgbaImage,
+fn fast_two_stage_resize<I: image::GenericImageView<Pixel = image::Rgba<u8>>>(
+    img: &I,
     tw: u32,
     th: u32,
 ) -> image::RgbaImage {
@@ -556,19 +556,19 @@ pub fn decode_image_to_wallpaper(
 
     let target_aspect = (cols as f64) / ((rows as f64) * 2.0);
     let src_aspect = (sw as f64) / (sh as f64);
-    let cropped = if src_aspect > target_aspect {
+    let tw = (cols as u32).max(1);
+    let th = ((rows as u32) * 2).max(1);
+    let resized = if src_aspect > target_aspect {
         let cw = ((sh as f64 * target_aspect).round() as u32).clamp(1, sw);
         let cx = (sw - cw) / 2;
-        image::imageops::crop_imm(&rgba, cx, 0, cw, sh).to_image()
+        let sub = image::imageops::crop_imm(&rgba, cx, 0, cw, sh);
+        fast_two_stage_resize(&*sub, tw, th)
     } else {
         let ch = ((sw as f64 / target_aspect).round() as u32).clamp(1, sh);
         let cy = (sh - ch) / 2;
-        image::imageops::crop_imm(&rgba, 0, cy, sw, ch).to_image()
+        let sub = image::imageops::crop_imm(&rgba, 0, cy, sw, ch);
+        fast_two_stage_resize(&*sub, tw, th)
     };
-
-    let tw = (cols as u32).max(1);
-    let th = ((rows as u32) * 2).max(1);
-    let resized = fast_two_stage_resize(&cropped, tw, th);
     let crisp = apply_micro_contrast(&resized, 0.28);
     Ok(blend_wallpaper_rgba_to_halfblock(&crisp, cols, rows, opacity, bg_rgb))
 }
@@ -1013,8 +1013,8 @@ pub fn load_kitty_banner_sequence(
     if meta.len() > MAX_PNG_BYTES {
         return Err("启动图超过 16 MB 限制".to_string());
     }
-    let raw = fs::read(path).map_err(|e| format!("读取启动图失败: {e}"))?;
-    let mut rgba = ImageReader::new(Cursor::new(&raw))
+    let mut rgba = ImageReader::open(path)
+        .map_err(|e| format!("打开启动图失败: {e}"))?
         .with_guessed_format()
         .map_err(|e| format!("识别启动图格式失败: {e}"))?
         .decode()
@@ -2377,5 +2377,50 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn redteam_v0516_alpha_banner_and_focus_halo_wallpaper_extreme_dims() {
+        let theme = ThemeAccents::default();
+        // Extreme dims & opacity boundaries on presets must never panic
+        for preset in ["aurora", "cybergrid", "sakura", "none", ""] {
+            for &(cols, rows) in &[(0u16, 0u16), (1, 1), (7, 3), (8, 4), (40, 12)] {
+                for opacity in [0u8, 15, 75, 100, 255] {
+                    if let Some(grid) = load_wallpaper(preset, cols, rows, opacity, theme) {
+                        assert_eq!(grid.width, cols);
+                        assert_eq!(grid.height, rows);
+                        assert_eq!(grid.cells.len(), (cols as usize) * (rows as usize));
+                    }
+                }
+            }
+        }
+
+        // Extreme aspect ratios (1x1, 160x1, 1x160) with semi-transparent RGBA PNGs
+        let dir = std::env::temp_dir().join(format!("qcin_rt_media_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        for &(w, h) in &[(1u32, 1u32), (160, 1), (1, 160)] {
+            let img_path = dir.join(format!("img_{w}x{h}.png"));
+            let mut img = image::RgbaImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    img.put_pixel(x, y, image::Rgba([80, 180, 240, 180]));
+                }
+            }
+            img.save(&img_path).expect("save png");
+
+            assert!(decode_image_to_wallpaper(&img_path, 0, 10, 75, theme.bg).is_err());
+            assert!(decode_image_to_wallpaper(&img_path, 10, 0, 75, theme.bg).is_err());
+            let wp = decode_image_to_wallpaper(&img_path, 16, 6, 75, theme.bg)
+                .expect("decode wallpaper");
+            assert_eq!(wp.cells.len(), 16 * 6);
+
+            let banner = decode_banner_to_halfblock(&img_path, 16, 6).expect("decode banner");
+            assert_eq!(banner.cells.len(), (banner.width as usize) * (banner.height as usize));
+            assert_eq!(banner.alphas.len(), banner.cells.len());
+
+            let kitty = load_kitty_banner_sequence(&img_path, 9099, 16, 6).expect("kitty banner");
+            assert!(kitty.starts_with("\x1b_G"));
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
