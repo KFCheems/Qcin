@@ -69,6 +69,11 @@ pub enum RenderedBanner {
         cols: u16,
         rows: u16,
     },
+    KittyPreset {
+        spec: String,
+        cols: u16,
+        rows: u16,
+    },
     TextArt(Vec<String>),
 }
 
@@ -1087,7 +1092,7 @@ pub fn build_kitty_png_sequence_z(
         let payload = std::str::from_utf8(chunk).unwrap_or("");
         if idx == 0 {
             out.push_str(&format!(
-                "\x1b_Ga=T,f=100,i={image_id},c={cols},r={rows},{z_part}q=2,m={more};{payload}\x1b\\"
+                "\x1b_Ga=T,f=100,i={image_id},c={cols},r={rows},C=1,{z_part}q=2,m={more};{payload}\x1b\\"
             ));
         } else {
             out.push_str(&format!("\x1b_Gm={more};{payload}\x1b\\"));
@@ -1458,31 +1463,343 @@ fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 
     ((px - proj_x).powi(2) + (py - proj_y).powi(2)).sqrt()
 }
 
+fn preset_banner_dims(preset: &str) -> Option<(u16, u16)> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "preset:qcin" => Some((48, 7)),
+        "preset:portal" => Some((34, 7)),
+        "preset:bolt" => Some((28, 7)),
+        "preset:crab" => Some((32, 7)),
+        "preset:cat" => Some((30, 7)),
+        _ => None,
+    }
+}
+
+fn composite_sprite_with_glow(
+    fg: &image::RgbaImage,
+    glow_src: &image::RgbaImage,
+    blur_rx: u32,
+    blur_ry: u32,
+) -> image::RgbaImage {
+    let glow = blur_rgba_box_3pass(glow_src, blur_rx, blur_ry);
+    let (w, h) = fg.dimensions();
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let f = fg.get_pixel(x, y);
+        let b = glow.get_pixel(x, y);
+        let sa = f[3] as f32 / 255.0;
+        let da = b[3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.015 {
+            image::Rgba([0, 0, 0, 0])
+        } else {
+            let r = (f[0] as f32 * sa + b[0] as f32 * da * (1.0 - sa)) / out_a;
+            let g = (f[1] as f32 * sa + b[1] as f32 * da * (1.0 - sa)) / out_a;
+            let bl = (f[2] as f32 * sa + b[2] as f32 * da * (1.0 - sa)) / out_a;
+            image::Rgba([
+                r.round().clamp(0.0, 255.0) as u8,
+                g.round().clamp(0.0, 255.0) as u8,
+                bl.round().clamp(0.0, 255.0) as u8,
+                (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+            ])
+        }
+    })
+}
+
+const QCIN_BANNER_ART: &[&str] = &[
+    "................................................",
+    "....######......######.....######...##....##....",
+    "...##....##....##....##......##.....###...##....",
+    "...##....##....##............##.....####..##....",
+    "...##....##....##............##.....##.##.##....",
+    "...##..#.##....##............##.....##..####....",
+    "...##...###....##....##......##.....##...###....",
+    "....#######.....######.....######...##....##....",
+    ".........##.....................................",
+    "................................................",
+    "...==========================================...",
+    "................................................",
+    "................................................",
+    "................................................",
+];
+
+const CRAB_BANNER_SPRITE: &[&str] = &[
+    "................................",
+    ".....CCC................CCC.....",
+    "....CCCCC....OOOOOO....CCCCC....",
+    "....CC..CC.OOOOOOOOOO.CC..CC....",
+    "....CC...OOOOOOOOOOOOOO...CC....",
+    ".....OOOOOOOOOOOOOOOOOOOOOO.....",
+    ".....OOOOHHHHHHHHHHHHHHOOOO.....",
+    ".....OOOCCCCCBBBBBBCCCCCOOO.....",
+    ".....OOOOWBOOOOOOOOBWOOOOOO.....",
+    "......OOOOOOOOOOOOOOOOOOOO......",
+    "....OOO...OOOOOOOOOOOO...OOO....",
+    "...OOO....OOO......OOO....OOO...",
+    "..OO......OO........OO......OO..",
+    "................................",
+];
+
+const CAT_BANNER_SPRITE: &[&str] = &[
+    "..............................",
+    "....BB..................BB....",
+    "...BPBB................BBPB...",
+    "...BPPBBBBBBBBBBBBBBBBBBPPB...",
+    "...BBBBBBBBBBBBBBBBBBBBBBBB...",
+    "..BBBBBBCCCBBBBBBBBCCCBBBBBB..",
+    "..BBBBBBCWCBBBBBBBBCWCBBBBBB..",
+    ".WBBBBBBBBBBBBPPBBBBBBBBBBBBW.",
+    "..BBBBBBBBBBBBBBBBBBBBBBBBBB..",
+    ".W..BBBBBBBBWWBBWWBBBBBBBB..W.",
+    "....BBBBBBBBBBBBBBBBBBBBBB....",
+    ".....BBBBBBBBBBBBBBBBBBBB.....",
+    "......BBBBBBBBBBBBBBBBBB......",
+    "..............................",
+];
+
+/// Render a built-in preset banner at 8x HD resolution with true alpha transparency
+/// so it floats cleanly over Kitty/Ghostty HD wallpapers with zero dark rectangular box.
+fn generate_kitty_preset_banner_rgba(
+    preset: &str,
+    theme: ThemeAccents,
+) -> Option<image::RgbaImage> {
+    const S: u32 = 8;
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "preset:qcin" => {
+            let lw = 48u32;
+            let lh = 14u32;
+            let w = lw * S;
+            let h = lh * S;
+            let mut fg = image::RgbaImage::new(w, h);
+            let mut glow = image::RgbaImage::new(w, h);
+            for y in 0..h {
+                let ly = y / S;
+                let fy = (y % S) as f32 / S as f32;
+                for x in 0..w {
+                    let lx = x / S;
+                    let ch = QCIN_BANNER_ART
+                        .get(ly as usize)
+                        .and_then(|r| r.as_bytes().get(lx as usize))
+                        .copied()
+                        .unwrap_or(b'.');
+                    let u = x as f32 / (w - 1) as f32;
+                    let grad = if u < 0.5 {
+                        lerp_rgb(theme.cyan, theme.violet, u * 2.0)
+                    } else {
+                        lerp_rgb(theme.violet, theme.pink, (u - 0.5) * 2.0)
+                    };
+                    match ch {
+                        b'#' => {
+                            let sheen = if ly <= 2 {
+                                0.36 - fy * 0.08
+                            } else if ly >= 7 {
+                                -0.10 - fy * 0.04
+                            } else {
+                                0.08
+                            };
+                            let col = if sheen >= 0.0 {
+                                lerp_rgb(grad, (250, 252, 255), sheen)
+                            } else {
+                                lerp_rgb(grad, theme.bg, -sheen)
+                            };
+                            fg.put_pixel(x, y, image::Rgba([col.0, col.1, col.2, 255]));
+                            glow.put_pixel(x, y, image::Rgba([grad.0, grad.1, grad.2, 165]));
+                        }
+                        b'=' => {
+                            let edge = 1.0 - ((u - 0.5).abs() * 2.0).powi(2);
+                            let v_soft = 1.0 - ((fy - 0.5).abs() * 2.0).powi(2);
+                            let a = (edge.clamp(0.18, 1.0) * v_soft.clamp(0.2, 1.0) * 235.0) as u8;
+                            fg.put_pixel(x, y, image::Rgba([grad.0, grad.1, grad.2, a]));
+                            glow.put_pixel(
+                                x,
+                                y,
+                                image::Rgba([grad.0, grad.1, grad.2, (edge.clamp(0.0, 1.0) * 145.0) as u8]),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(composite_sprite_with_glow(&fg, &glow, 5, 5))
+        }
+        "preset:portal" => {
+            let w = 34 * S;
+            let h = 14 * S;
+            Some(image::RgbaImage::from_fn(w, h, |x, y| {
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let dx = (u - 0.5) * 2.25;
+                let dy = (v - 0.5) * 2.15;
+                let r = (dx * dx + dy * dy).sqrt();
+                let ang = dy.atan2(dx);
+                let ring = (-((r - 0.56) * 7.8).powi(2)).exp();
+                let swirl = ((ang * 2.0 + r * 5.2).cos() * 0.5 + 0.5).powf(2.0);
+                let inner_core = if r < 0.34 { 1.0 - (r / 0.34).powi(2) } else { 0.0 };
+                let disk = (-((dy * 3.8).powi(2) + (dx * 0.72).powi(2))).exp()
+                    * (if r > 0.30 { 1.0 } else { 0.35 });
+                let col_ring = lerp_rgb(theme.cyan, theme.violet, swirl);
+                let col_disk = lerp_rgb(theme.pink, theme.cyan, u.clamp(0.0, 1.0));
+                let cr = col_ring.0 as f32 * ring
+                    + col_disk.0 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let cg = col_ring.1 as f32 * ring
+                    + col_disk.1 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let cb = col_ring.2 as f32 * ring
+                    + col_disk.2 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let alpha = (ring * 0.95 + disk * 0.82 + inner_core * 0.70).clamp(0.0, 1.0);
+                let a8 = (alpha * 255.0).round() as u8;
+                if a8 < 4 {
+                    image::Rgba([0, 0, 0, 0])
+                } else if inner_core > 0.6 && ring < 0.25 {
+                    let core_c = lerp_rgb(theme.bg, theme.violet, 0.14);
+                    image::Rgba([core_c.0, core_c.1, core_c.2, (alpha * 240.0) as u8])
+                } else {
+                    image::Rgba([
+                        cr.clamp(0.0, 255.0) as u8,
+                        cg.clamp(0.0, 255.0) as u8,
+                        cb.clamp(0.0, 255.0) as u8,
+                        a8,
+                    ])
+                }
+            }))
+        }
+        "preset:bolt" => {
+            let w = 28 * S;
+            let h = 14 * S;
+            Some(image::RgbaImage::from_fn(w, h, |x, y| {
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let d1 = dist_to_segment(u, v, 0.58, 0.08, 0.30, 0.50);
+                let d2 = dist_to_segment(u, v, 0.30, 0.50, 0.66, 0.50);
+                let d3 = dist_to_segment(u, v, 0.66, 0.50, 0.40, 0.92);
+                let d = d1.min(d2).min(d3);
+                let core = (-(d * 19.0).powi(2)).exp();
+                let corona = (-(d * 6.5).powi(2)).exp();
+                let grad = lerp_rgb(theme.cyan, theme.violet, v.clamp(0.0, 1.0));
+                let col = lerp_rgb(grad, (248, 252, 255), core * 0.85);
+                let s1 = (((u - 4.5 / 28.0).powi(2) + (v - 4.5 / 14.0).powi(2)).sqrt() * 24.0).powi(2);
+                let s2 = (((u - 23.5 / 28.0).powi(2) + (v - 9.5 / 14.0).powi(2)).sqrt() * 24.0).powi(2);
+                let s3 = (((u - 21.5 / 28.0).powi(2) + (v - 2.5 / 14.0).powi(2)).sqrt() * 24.0).powi(2);
+                let spark = ((-s1).exp()).max((-s2).exp()).max((-s3).exp()) * 0.9;
+                let a = (core * 0.95 + corona * 0.68 + spark).clamp(0.0, 1.0);
+                let a8 = (a * 255.0).round() as u8;
+                if a8 < 4 {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    let sc = if spark > core && spark > corona {
+                        theme.pink
+                    } else {
+                        col
+                    };
+                    image::Rgba([sc.0, sc.1, sc.2, a8])
+                }
+            }))
+        }
+        "preset:crab" => {
+            let lw = 32u32;
+            let lh = 14u32;
+            let w = lw * S;
+            let h = lh * S;
+            let mut fg = image::RgbaImage::new(w, h);
+            let mut glow = image::RgbaImage::new(w, h);
+            for y in 0..h {
+                let ly = y / S;
+                for x in 0..w {
+                    let lx = x / S;
+                    let ch = CRAB_BANNER_SPRITE[ly as usize].as_bytes()[lx as usize];
+                    let p = match ch {
+                        b'O' => {
+                            let c = lerp_rgb((250, 118, 52), (214, 68, 26), y as f32 / (h - 1) as f32);
+                            Some(image::Rgba([c.0, c.1, c.2, 255]))
+                        }
+                        b'C' => Some(image::Rgba([theme.cyan.0, theme.cyan.1, theme.cyan.2, 255])),
+                        b'H' => Some(image::Rgba([255, 178, 116, 255])),
+                        b'W' => Some(image::Rgba([248, 250, 255, 255])),
+                        b'B' => Some(image::Rgba([18, 20, 30, 255])),
+                        _ => None,
+                    };
+                    if let Some(px) = p {
+                        fg.put_pixel(x, y, px);
+                        glow.put_pixel(x, y, image::Rgba([250, 108, 48, 145]));
+                    }
+                }
+            }
+            Some(composite_sprite_with_glow(&fg, &glow, 5, 5))
+        }
+        "preset:cat" => {
+            let lw = 30u32;
+            let lh = 14u32;
+            let w = lw * S;
+            let h = lh * S;
+            let mut fg = image::RgbaImage::new(w, h);
+            let mut glow = image::RgbaImage::new(w, h);
+            for y in 0..h {
+                let ly = y / S;
+                for x in 0..w {
+                    let lx = x / S;
+                    let ch = CAT_BANNER_SPRITE[ly as usize].as_bytes()[lx as usize];
+                    let p = match ch {
+                        b'B' => {
+                            let rim = if lx <= 4 || lx >= 25 || ly <= 3 {
+                                0.28
+                            } else {
+                                0.08
+                            };
+                            let c = lerp_rgb((28, 30, 48), theme.violet, rim);
+                            Some(image::Rgba([c.0, c.1, c.2, 255]))
+                        }
+                        b'P' => Some(image::Rgba([theme.pink.0, theme.pink.1, theme.pink.2, 255])),
+                        b'C' => Some(image::Rgba([theme.cyan.0, theme.cyan.1, theme.cyan.2, 255])),
+                        b'W' => Some(image::Rgba([242, 248, 255, 255])),
+                        _ => None,
+                    };
+                    if let Some(px) = p {
+                        let gc = lerp_rgb(theme.violet, theme.cyan, x as f32 / (w - 1) as f32);
+                        fg.put_pixel(x, y, px);
+                        glow.put_pixel(x, y, image::Rgba([gc.0, gc.1, gc.2, 160]));
+                    }
+                }
+            }
+            Some(composite_sprite_with_glow(&fg, &glow, 5, 5))
+        }
+        _ => None,
+    }
+}
+
+/// Encode a built-in preset banner as a true-transparent HD Kitty Graphics APC sequence (`z=0`, `C=1`).
+pub fn load_kitty_preset_banner_sequence(
+    spec: &str,
+    image_id: u32,
+    cols: u16,
+    rows: u16,
+    theme: ThemeAccents,
+) -> Option<String> {
+    let rgba = generate_kitty_preset_banner_rgba(spec, theme)?;
+    let (w, h) = rgba.dimensions();
+    use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut png_buf: Vec<u8> = Vec::with_capacity((w * h) as usize);
+    let enc = PngEncoder::new_with_quality(&mut png_buf, CompressionType::Fast, PngFilterType::Sub);
+    enc.write_image(rgba.as_raw(), w, h, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(build_kitty_png_sequence_z(
+        &png_buf,
+        image_id,
+        cols.max(4),
+        rows.max(2),
+        Some(0),
+    ))
+}
+
 /// Built-in theme-adaptive alpha-composited start-screen banners:
 /// `preset:qcin` | `preset:portal` | `preset:bolt` | `preset:crab` | `preset:cat`.
 pub fn preset_banner_grid(preset: &str, theme: ThemeAccents) -> Option<HalfBlockGrid> {
     match preset.trim().to_ascii_lowercase().as_str() {
         "preset:qcin" => {
-            const ART: &[&str] = &[
-                "................................................",
-                "....######......######.....######...##....##....",
-                "...##....##....##....##......##.....###...##....",
-                "...##....##....##............##.....####..##....",
-                "...##....##....##............##.....##.##.##....",
-                "...##..#.##....##............##.....##..####....",
-                "...##...###....##....##......##.....##...###....",
-                "....#######.....######.....######...##....##....",
-                ".........##.....................................",
-                "................................................",
-                "...==========================================...",
-                "................................................",
-                "................................................",
-                "................................................",
-            ];
             let w = 48u32;
             let h = 14u32;
             let base = image::RgbaImage::from_fn(w, h, |x, y| {
-                let ch = ART
+                let ch = QCIN_BANNER_ART
                     .get(y as usize)
                     .and_then(|r| r.as_bytes().get(x as usize))
                     .copied()
@@ -1589,24 +1906,8 @@ pub fn preset_banner_grid(preset: &str, theme: ThemeAccents) -> Option<HalfBlock
             Some(rgba_to_alpha_halfblock(&img))
         }
         "preset:crab" => {
-            const SPRITE: &[&str] = &[
-                "................................",
-                ".....CCC................CCC.....",
-                "....CCCCC....OOOOOO....CCCCC....",
-                "....CC..CC.OOOOOOOOOO.CC..CC....",
-                "....CC...OOOOOOOOOOOOOO...CC....",
-                ".....OOOOOOOOOOOOOOOOOOOOOO.....",
-                ".....OOOOHHHHHHHHHHHHHHOOOO.....",
-                ".....OOOCCCCCBBBBBBCCCCCOOO.....",
-                ".....OOOOWBOOOOOOOOBWOOOOOO.....",
-                "......OOOOOOOOOOOOOOOOOOOO......",
-                "....OOO...OOOOOOOOOOOO...OOO....",
-                "...OOO....OOO......OOO....OOO...",
-                "..OO......OO........OO......OO..",
-                "................................",
-            ];
             let base = image::RgbaImage::from_fn(32, 14, |x, y| {
-                let ch = SPRITE[y as usize].as_bytes()[x as usize];
+                let ch = CRAB_BANNER_SPRITE[y as usize].as_bytes()[x as usize];
                 match ch {
                     b'O' => {
                         let c = lerp_rgb((250, 118, 52), (214, 68, 26), y as f32 / 13.0);
@@ -1623,24 +1924,8 @@ pub fn preset_banner_grid(preset: &str, theme: ThemeAccents) -> Option<HalfBlock
             Some(rgba_to_alpha_halfblock(&haloed))
         }
         "preset:cat" => {
-            const SPRITE: &[&str] = &[
-                "..............................",
-                "....BB..................BB....",
-                "...BPBB................BBPB...",
-                "...BPPBBBBBBBBBBBBBBBBBBPPB...",
-                "...BBBBBBBBBBBBBBBBBBBBBBBB...",
-                "..BBBBBBCCCBBBBBBBBCCCBBBBBB..",
-                "..BBBBBBCWCBBBBBBBBCWCBBBBBB..",
-                ".WBBBBBBBBBBBBPPBBBBBBBBBBBBW.",
-                "..BBBBBBBBBBBBBBBBBBBBBBBBBB..",
-                ".W..BBBBBBBBWWBBWWBBBBBBBB..W.",
-                "....BBBBBBBBBBBBBBBBBBBBBB....",
-                ".....BBBBBBBBBBBBBBBBBBBB.....",
-                "......BBBBBBBBBBBBBBBBBB......",
-                "..............................",
-            ];
             let base = image::RgbaImage::from_fn(30, 14, |x, y| {
-                let ch = SPRITE[y as usize].as_bytes()[x as usize];
+                let ch = CAT_BANNER_SPRITE[y as usize].as_bytes()[x as usize];
                 match ch {
                     b'B' => {
                         let rim = if x <= 4 || x >= 25 || y <= 3 { 0.28 } else { 0.08 };
@@ -1680,6 +1965,21 @@ pub fn load_banner(
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return RenderedBanner::None;
+    }
+    if kitty_supported {
+        if let Some((pw, ph)) = preset_banner_dims(trimmed) {
+            let (cols, rows) = fit_kitty_dims(
+                pw as u32,
+                (ph as u32) * 2,
+                max_cols.max(4),
+                max_rows.max(2),
+            );
+            return RenderedBanner::KittyPreset {
+                spec: trimmed.to_ascii_lowercase(),
+                cols,
+                rows,
+            };
+        }
     }
     if let Some(grid) = preset_banner_grid(trimmed, theme) {
         return RenderedBanner::HalfBlock(grid);
@@ -2387,7 +2687,7 @@ mod tests {
         assert_eq!(parse_png_dimensions(b"not a png"), None);
 
         let seq = build_kitty_png_sequence(&png, 9042, 60, 20);
-        assert!(seq.starts_with("\x1b_Ga=T,f=100,i=9042,c=60,r=20,q=2,m=0;"));
+        assert!(seq.starts_with("\x1b_Ga=T,f=100,i=9042,c=60,r=20,C=1,q=2,m=0;"));
         assert!(seq.ends_with("\x1b\\"));
 
         let big = vec![0xABu8; 5000];
@@ -2736,7 +3036,7 @@ mod tests {
         let preset_seq =
             load_kitty_wallpaper_sequence("preset:aurora", KITTY_WALLPAPER_IMAGE_ID, 60, 20, 75, theme)
                 .expect("preset kitty wp");
-        assert!(preset_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,z=-1073741825,q=2,"));
+        assert!(preset_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,C=1,z=-1073741825,q=2,"));
         assert!(preset_seq.ends_with("\x1b\\"));
 
         let dir = std::env::temp_dir().join(format!("qcin_kitty_wp_{}", std::process::id()));
@@ -2756,9 +3056,44 @@ mod tests {
             theme,
         )
         .expect("file kitty wp");
-        assert!(file_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,z=-1073741825,q=2,"));
+        assert!(file_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,C=1,z=-1073741825,q=2,"));
         assert!(file_seq.ends_with("\x1b\\"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kitty_preset_banners_emit_transparent_hd_png_with_no_cursor_move() {
+        let theme = ThemeAccents::default();
+        for p in [
+            "preset:qcin",
+            "preset:portal",
+            "preset:bolt",
+            "preset:crab",
+            "preset:cat",
+        ] {
+            assert!(
+                matches!(
+                    load_banner(p, 48, 8, true, theme),
+                    RenderedBanner::KittyPreset { .. }
+                ),
+                "{p} must return KittyPreset when kitty_supported=true"
+            );
+            let rgba = generate_kitty_preset_banner_rgba(p, theme).expect("hd preset rgba");
+            assert_eq!(rgba.get_pixel(0, 0)[3], 0, "{p} corner must be transparent");
+            assert!(
+                rgba.pixels().any(|px| px[3] > 200),
+                "{p} must contain opaque interior artwork"
+            );
+            let seq =
+                load_kitty_preset_banner_sequence(p, KITTY_BANNER_IMAGE_ID, 48, 7, theme)
+                    .expect("kitty preset seq");
+            assert!(
+                seq.starts_with("\x1b_Ga=T,f=100,i=9043,c=48,r=7,C=1,z=0,q=2,"),
+                "{p} bad header: {}",
+                &seq[..seq.len().min(64)]
+            );
+            assert!(seq.ends_with("\x1b\\"));
+        }
     }
 
     #[test]

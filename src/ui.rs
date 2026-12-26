@@ -4083,7 +4083,9 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     let banner_rows = match state.draft_banner {
         RenderedBanner::None => 0,
         RenderedBanner::HalfBlock(g) => g.height.min(10),
-        RenderedBanner::KittyFile { rows, .. } => (*rows).clamp(3, 10),
+        RenderedBanner::KittyFile { rows, .. } | RenderedBanner::KittyPreset { rows, .. } => {
+            (*rows).clamp(3, 10)
+        }
         RenderedBanner::TextArt(lines) => (lines.len() as u16).clamp(1, 10),
     };
 
@@ -4183,7 +4185,8 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
                     .collect();
                 frame.render_widget(Paragraph::new(text_lines), ba);
             }
-            RenderedBanner::KittyFile { cols, rows, .. } => {
+            RenderedBanner::KittyFile { cols, rows, .. }
+            | RenderedBanner::KittyPreset { cols, rows, .. } => {
                 let (fc, fr) = fit_kitty_dims(
                     *cols as u32,
                     (*rows as u32) * 2,

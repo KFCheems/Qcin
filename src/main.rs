@@ -40,7 +40,8 @@ use media::{
     attachments_staging_dir, build_kitty_delete_sequence, capture_desktop_screenshot,
     compose_harness_launch_args_and_prompt, decode_image_to_halfblock, discover_media_candidates,
     extract_pasted_file_paths, load_banner, load_kitty_banner_sequence,
-    load_kitty_image_sequence, load_kitty_wallpaper_sequence, load_wallpaper, make_draft_attachment,
+    load_kitty_image_sequence, load_kitty_preset_banner_sequence, load_kitty_wallpaper_sequence,
+    load_wallpaper, make_draft_attachment,
     read_system_clipboard, spawn_system_image_picker, supports_kitty_graphics,
     supports_kitty_wallpaper, ClipboardContent, DraftAttachment, HalfBlockGrid, ImagePickerTarget,
     MediaCandidate, RenderedBanner, ThemeAccents, KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
@@ -245,6 +246,7 @@ struct PendingTitleUpdate {
 
 type WallpaperCacheKey = (String, Option<FileStamp>, u8, ThemeAccents, u16, u16);
 type KittyWallpaperCacheKey = (String, Option<FileStamp>, u8, ThemeAccents, Rect);
+type KittyBannerCacheKey = (String, Option<FileStamp>, ThemeAccents, Rect);
 type BannerCacheKey = (String, Option<FileStamp>, u16, u16, bool, ThemeAccents);
 type PendingImagePicker = (ImagePickerTarget, Receiver<Result<Option<PathBuf>, String>>);
 
@@ -311,7 +313,7 @@ struct App {
     code_blocks: Vec<ExtractedCodeBlock>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
-    active_kitty_banner: Option<(PathBuf, Rect)>,
+    active_kitty_banner: Option<KittyBannerCacheKey>,
     active_kitty_wallpaper: Option<KittyWallpaperCacheKey>,
     wallpaper_grid: Option<HalfBlockGrid>,
     wallpaper_key: WallpaperCacheKey,
@@ -8683,12 +8685,17 @@ fn main() -> io::Result<()> {
                 wp_target,
             );
             let banner_target = match &app.draft_banner {
-                RenderedBanner::KittyFile { path, .. } => Some(path.clone()),
+                RenderedBanner::KittyFile { path, .. } => {
+                    let s = path.to_string_lossy().to_string();
+                    Some((s, file_stamp(path), wp_accents))
+                }
+                RenderedBanner::KittyPreset { spec, .. } => {
+                    Some((spec.clone(), None, wp_accents))
+                }
                 _ => None,
             };
-            let _ = sync_kitty_overlay(
+            sync_kitty_banner(
                 &mut app.active_kitty_banner,
-                KITTY_BANNER_IMAGE_ID,
                 kitty_banner_rect,
                 banner_target,
             );
@@ -8844,8 +8851,9 @@ fn sync_kitty_wallpaper(
                 key.2,
                 key.3,
             ) {
+                let _ = write!(stdout, "\x1b7");
                 let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
-                let _ = write!(stdout, "{seq}");
+                let _ = write!(stdout, "{seq}\x1b8");
                 let _ = stdout.flush();
                 *slot = Some(key);
             } else {
@@ -8856,6 +8864,57 @@ fn sync_kitty_wallpaper(
         _ if slot.is_some() => {
             let mut stdout = io::stdout();
             let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_WALLPAPER_IMAGE_ID));
+            let _ = stdout.flush();
+            *slot = None;
+        }
+        _ => {}
+    }
+}
+
+fn sync_kitty_banner(
+    slot: &mut Option<KittyBannerCacheKey>,
+    vp: Option<Rect>,
+    target: Option<(String, Option<FileStamp>, ThemeAccents)>,
+) {
+    match (vp, target) {
+        (Some(rect), Some((spec, stamp, accents))) => {
+            let key = (spec, stamp, accents, rect);
+            if slot.as_ref() == Some(&key) {
+                return;
+            }
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID));
+            let seq_opt = if key.0.starts_with("preset:") {
+                load_kitty_preset_banner_sequence(
+                    &key.0,
+                    KITTY_BANNER_IMAGE_ID,
+                    rect.width,
+                    rect.height,
+                    key.2,
+                )
+            } else {
+                load_kitty_banner_sequence(
+                    Path::new(&key.0),
+                    KITTY_BANNER_IMAGE_ID,
+                    rect.width,
+                    rect.height,
+                )
+                .ok()
+            };
+            if let Some(seq) = seq_opt {
+                let _ = write!(stdout, "\x1b7");
+                let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
+                let _ = write!(stdout, "{seq}\x1b8");
+                let _ = stdout.flush();
+                *slot = Some(key);
+            } else {
+                let _ = stdout.flush();
+                *slot = None;
+            }
+        }
+        _ if slot.is_some() => {
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID));
             let _ = stdout.flush();
             *slot = None;
         }
@@ -8876,15 +8935,12 @@ fn sync_kitty_overlay(
             }
             let mut stdout = io::stdout();
             let _ = write!(stdout, "{}", build_kitty_delete_sequence(image_id));
-            let seq_res = if image_id == KITTY_BANNER_IMAGE_ID {
-                load_kitty_banner_sequence(&path, image_id, rect.width, rect.height)
-            } else {
-                load_kitty_image_sequence(&path, image_id, rect.width, rect.height)
-            };
+            let seq_res = load_kitty_image_sequence(&path, image_id, rect.width, rect.height);
             match seq_res {
                 Ok(seq) => {
+                    let _ = write!(stdout, "\x1b7");
                     let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
-                    let _ = write!(stdout, "{seq}");
+                    let _ = write!(stdout, "{seq}\x1b8");
                     let _ = stdout.flush();
                     *slot = Some((path, rect));
                     None
