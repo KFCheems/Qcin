@@ -573,6 +573,42 @@ impl QcinConfig {
         out.extend(builtin_snippets());
         out
     }
+
+    /// Insert or update (by exact trimmed title) a custom prompt snippet.
+    pub fn add_custom_snippet(&mut self, title: &str, body: &str) -> bool {
+        let t = title.trim();
+        let b = body.trim();
+        if t.is_empty() || b.is_empty() {
+            return false;
+        }
+        if let Some(existing) = self.snippets.iter_mut().find(|s| s.title.trim() == t) {
+            existing.title = t.to_string();
+            existing.body = b.to_string();
+        } else {
+            self.snippets.insert(
+                0,
+                PromptSnippet {
+                    title: t.to_string(),
+                    body: b.to_string(),
+                },
+            );
+        }
+        true
+    }
+
+    /// Remove a user-defined custom snippet (never removes built-in templates).
+    pub fn remove_custom_snippet(&mut self, title: &str, body: &str) -> bool {
+        if let Some(pos) = self
+            .snippets
+            .iter()
+            .position(|s| s.title == title && s.body == body)
+        {
+            self.snippets.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
     pub fn config_path() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| {
             dirs::home_dir()
@@ -1152,5 +1188,35 @@ body = "检查所有外部输入校验与路径穿越风险。"
         assert_eq!(UiLayoutState::load_from_path(&path), UiLayoutState::default());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_snippet_crud_and_toml_roundtrip() {
+        let mut cfg = QcinConfig::default();
+        assert!(!cfg.add_custom_snippet("   ", "body"));
+        assert!(!cfg.add_custom_snippet("title", "  \n "));
+        assert!(cfg.add_custom_snippet("代码审查清单", "1. 检查并发安全\n2. 检查边界测试"));
+        assert!(cfg.add_custom_snippet("发布前检查", "运行 cargo clippy 与 cargo test"));
+        assert_eq!(cfg.snippets.len(), 2);
+        // Newly added appears at index 0
+        assert_eq!(cfg.snippets[0].title, "发布前检查");
+        assert_eq!(cfg.snippets[0].body, "运行 cargo clippy 与 cargo test");
+
+        // Upsert existing title updates body in place
+        assert!(cfg.add_custom_snippet("代码审查清单", "更新后的多行清单\n第二行"));
+        assert_eq!(cfg.snippets.len(), 2);
+        assert_eq!(cfg.snippets[1].body, "更新后的多行清单\n第二行");
+
+        // TOML round-trip preserves CJK & multiline custom snippets
+        let raw = toml::to_string_pretty(&cfg).expect("serialize toml");
+        let parsed: QcinConfig = toml::from_str(&raw).expect("parse toml");
+        assert_eq!(parsed.snippets, cfg.snippets);
+        assert_eq!(parsed.effective_snippets()[0].title, "发布前检查");
+
+        // Built-in snippet cannot be removed
+        let bi = &builtin_snippets()[0];
+        assert!(!cfg.remove_custom_snippet(&bi.title, &bi.body));
+        assert!(cfg.remove_custom_snippet("发布前检查", "运行 cargo clippy 与 cargo test"));
+        assert_eq!(cfg.snippets.len(), 1);
     }
 }

@@ -2184,8 +2184,40 @@ impl App {
             query: String::new(),
             selected: 0,
             scroll: 0,
+            creating: false,
+            draft_title: String::new(),
+            draft_body: String::new(),
+            draft_focus: 0,
             hover_target: None,
         };
+    }
+
+    fn save_custom_snippet(&mut self, title: &str, body: &str) -> bool {
+        if !self.config.add_custom_snippet(title, body) {
+            self.set_toast("标题与内容均不能为空");
+            return false;
+        }
+        if let Err(err) = self.config.save() {
+            self.set_toast(format!("保存模板失败: {err}"));
+            return false;
+        }
+        self.snippets = self.config.effective_snippets();
+        self.set_toast(format!("★ 已保存自定义模板: {}", title.trim()));
+        true
+    }
+
+    fn delete_custom_snippet(&mut self, title: &str, body: &str) -> bool {
+        if !self.config.remove_custom_snippet(title, body) {
+            self.set_toast("内置模板不可删除（按 Alt+N 可新建自定义模板）");
+            return false;
+        }
+        if let Err(err) = self.config.save() {
+            self.set_toast(format!("保存配置失败: {err}"));
+            return false;
+        }
+        self.snippets = self.config.effective_snippets();
+        self.set_toast(format!("已删除自定义模板: {title}"));
+        true
     }
 
     fn open_broadcast_modal(&mut self) {
@@ -3528,6 +3560,8 @@ impl App {
         let mut do_queue_snippet: Option<(String, String)> = None;
         let mut do_broadcast_snippet: Option<String> = None;
         let mut do_copy_snippet: Option<(String, String)> = None;
+        let mut do_save_custom_snippet: Option<(String, String)> = None;
+        let mut do_delete_custom_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool, bool)> = None;
         let mut do_fork_session: Option<(usize, String, bool, bool, bool)> = None;
@@ -4389,78 +4423,146 @@ impl App {
                 query,
                 selected,
                 scroll,
+                creating,
+                draft_title,
+                draft_body,
+                draft_focus,
                 ..
             } => {
-                let filtered = filter_snippets(&self.snippets, query);
-                let len = filtered.len();
-                if *selected >= len {
-                    *selected = len.saturating_sub(1);
-                }
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match key.code {
-                    KeyCode::Esc => next_modal = Some(ModalState::None),
-                    KeyCode::Char('s') | KeyCode::Char('S') if alt => {
-                        next_modal = Some(ModalState::None);
-                    }
-                    KeyCode::Char('c') | KeyCode::Char('C') if alt => {
-                        if let Some(s) = filtered.get(*selected) {
-                            do_copy_snippet = Some((s.title.clone(), s.body.clone()));
+                if *creating {
+                    match key.code {
+                        KeyCode::Esc => {
+                            *creating = false;
+                            draft_title.clear();
+                            draft_body.clear();
+                            *draft_focus = 0;
                         }
-                    }
-                    KeyCode::Char('q') | KeyCode::Char('Q') if alt => {
-                        if let Some(s) = filtered.get(*selected) {
-                            do_queue_snippet = Some((s.title.clone(), s.body.clone()));
-                            next_modal = Some(ModalState::None);
+                        KeyCode::Tab | KeyCode::BackTab => {
+                            *draft_focus = if *draft_focus == 0 { 1 } else { 0 };
                         }
-                    }
-                    KeyCode::Char('b') | KeyCode::Char('B') if alt => {
-                        if let Some(s) = filtered.get(*selected) {
-                            do_broadcast_snippet = Some(s.body.clone());
+                        KeyCode::Char('s') | KeyCode::Char('S') if ctrl => {
+                            do_save_custom_snippet =
+                                Some((draft_title.clone(), draft_body.clone()));
                         }
-                    }
-                    KeyCode::Up => {
-                        if len > 0 {
-                            *selected = (*selected + len - 1) % len;
-                            if *selected < *scroll {
-                                *scroll = *selected;
-                            } else if *selected >= *scroll + sp_list_h {
-                                *scroll = *selected + 1 - sp_list_h;
+                        KeyCode::Enter if alt || ctrl => {
+                            do_save_custom_snippet =
+                                Some((draft_title.clone(), draft_body.clone()));
+                        }
+                        KeyCode::Enter => {
+                            if *draft_focus == 0 {
+                                *draft_focus = 1;
+                            } else {
+                                draft_body.push('\n');
                             }
                         }
-                    }
-                    KeyCode::Down => {
-                        if len > 0 {
-                            *selected = (*selected + 1) % len;
-                            if *selected < *scroll {
-                                *scroll = *selected;
-                            } else if *selected >= *scroll + sp_list_h {
-                                *scroll = *selected + 1 - sp_list_h;
+                        KeyCode::Backspace => {
+                            if *draft_focus == 0 {
+                                draft_title.pop();
+                            } else {
+                                draft_body.pop();
                             }
                         }
+                        KeyCode::Char('u') if ctrl => {
+                            if *draft_focus == 0 {
+                                draft_title.clear();
+                            } else {
+                                draft_body.clear();
+                            }
+                        }
+                        KeyCode::Char(c) if !ctrl && !alt => {
+                            if *draft_focus == 0 {
+                                if !c.is_control() {
+                                    draft_title.push(c);
+                                }
+                            } else if !c.is_control() || c == '\n' {
+                                draft_body.push(c);
+                            }
+                        }
+                        _ => {}
                     }
-                    KeyCode::Enter => {
-                        if let Some(s) = filtered.get(*selected) {
-                            do_inject_snippet = Some((s.title.clone(), s.body.clone()));
+                } else {
+                    let filtered = filter_snippets(&self.snippets, query);
+                    let len = filtered.len();
+                    if *selected >= len {
+                        *selected = len.saturating_sub(1);
+                    }
+                    match key.code {
+                        KeyCode::Esc => next_modal = Some(ModalState::None),
+                        KeyCode::Char('s') | KeyCode::Char('S') if alt => {
                             next_modal = Some(ModalState::None);
                         }
+                        KeyCode::Char('n') | KeyCode::Char('N') if alt => {
+                            *creating = true;
+                            draft_title.clear();
+                            draft_body.clear();
+                            *draft_focus = 0;
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                            if let Some(s) = filtered.get(*selected) {
+                                do_delete_custom_snippet = Some((s.title.clone(), s.body.clone()));
+                            }
+                        }
+                        KeyCode::Char('c') | KeyCode::Char('C') if alt => {
+                            if let Some(s) = filtered.get(*selected) {
+                                do_copy_snippet = Some((s.title.clone(), s.body.clone()));
+                            }
+                        }
+                        KeyCode::Char('q') | KeyCode::Char('Q') if alt => {
+                            if let Some(s) = filtered.get(*selected) {
+                                do_queue_snippet = Some((s.title.clone(), s.body.clone()));
+                                next_modal = Some(ModalState::None);
+                            }
+                        }
+                        KeyCode::Char('b') | KeyCode::Char('B') if alt => {
+                            if let Some(s) = filtered.get(*selected) {
+                                do_broadcast_snippet = Some(s.body.clone());
+                            }
+                        }
+                        KeyCode::Up => {
+                            if len > 0 {
+                                *selected = (*selected + len - 1) % len;
+                                if *selected < *scroll {
+                                    *scroll = *selected;
+                                } else if *selected >= *scroll + sp_list_h {
+                                    *scroll = *selected + 1 - sp_list_h;
+                                }
+                            }
+                        }
+                        KeyCode::Down => {
+                            if len > 0 {
+                                *selected = (*selected + 1) % len;
+                                if *selected < *scroll {
+                                    *scroll = *selected;
+                                } else if *selected >= *scroll + sp_list_h {
+                                    *scroll = *selected + 1 - sp_list_h;
+                                }
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if let Some(s) = filtered.get(*selected) {
+                                do_inject_snippet = Some((s.title.clone(), s.body.clone()));
+                                next_modal = Some(ModalState::None);
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            query.pop();
+                            *selected = 0;
+                            *scroll = 0;
+                        }
+                        KeyCode::Char('u') if ctrl => {
+                            query.clear();
+                            *selected = 0;
+                            *scroll = 0;
+                        }
+                        KeyCode::Char(c) if !ctrl && !alt => {
+                            query.push(c);
+                            *selected = 0;
+                            *scroll = 0;
+                        }
+                        _ => {}
                     }
-                    KeyCode::Backspace => {
-                        query.pop();
-                        *selected = 0;
-                        *scroll = 0;
-                    }
-                    KeyCode::Char('u') if ctrl => {
-                        query.clear();
-                        *selected = 0;
-                        *scroll = 0;
-                    }
-                    KeyCode::Char(c) if !ctrl && !alt => {
-                        query.push(c);
-                        *selected = 0;
-                        *scroll = 0;
-                    }
-                    _ => {}
                 }
             }
             ModalState::Broadcast {
@@ -5066,6 +5168,48 @@ impl App {
         if let Some((title, body)) = do_copy_snippet {
             copy_to_clipboard_osc52(&body);
             self.set_toast(format!("已复制模板: {title}"));
+        }
+        if let Some((title, body)) = do_save_custom_snippet {
+            if self.save_custom_snippet(&title, &body) {
+                if let ModalState::SnippetPicker {
+                    query,
+                    selected,
+                    scroll,
+                    creating,
+                    draft_title,
+                    draft_body,
+                    draft_focus,
+                    ..
+                } = &mut self.modal
+                {
+                    query.clear();
+                    *selected = 0;
+                    *scroll = 0;
+                    *creating = false;
+                    draft_title.clear();
+                    draft_body.clear();
+                    *draft_focus = 0;
+                }
+            }
+        }
+        if let Some((title, body)) = do_delete_custom_snippet {
+            if self.delete_custom_snippet(&title, &body) {
+                if let ModalState::SnippetPicker {
+                    query,
+                    selected,
+                    scroll,
+                    ..
+                } = &mut self.modal
+                {
+                    let len = filter_snippets(&self.snippets, query).len();
+                    if *selected >= len {
+                        *selected = len.saturating_sub(1);
+                    }
+                    if *scroll > *selected {
+                        *scroll = *selected;
+                    }
+                }
+            }
         }
         if let Some(idx) = do_toggle_broadcast_idx {
             self.toggle_broadcast_target(idx);
@@ -5906,15 +6050,89 @@ impl App {
             return;
         }
 
-        // -8. SnippetPicker modal mouse hover, click select/inject, copy, wheel scroll
+        // -8. SnippetPicker modal mouse hover, click select/inject/queue/broadcast/new/delete, wheel scroll
         if let ModalState::SnippetPicker {
             query,
             selected,
             scroll,
+            creating,
+            draft_title,
+            draft_body,
+            draft_focus,
             hover_target,
         } = self.modal.clone()
         {
             let r = snippet_modal_rects(self.last_frame);
+            if creating {
+                match mouse.kind {
+                    MouseEventKind::Moved => {
+                        let next_hover = if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                            Some(10)
+                        } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                            Some(12)
+                        } else {
+                            None
+                        };
+                        if next_hover != hover_target {
+                            self.modal = ModalState::SnippetPicker {
+                                query,
+                                selected,
+                                scroll,
+                                creating,
+                                draft_title,
+                                draft_body,
+                                draft_focus,
+                                hover_target: next_hover,
+                            };
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        if in_rect(r.close_btn, mouse.column, mouse.row) {
+                            self.modal = ModalState::SnippetPicker {
+                                query,
+                                selected,
+                                scroll,
+                                creating: false,
+                                draft_title: String::new(),
+                                draft_body: String::new(),
+                                draft_focus: 0,
+                                hover_target: None,
+                            };
+                        } else if !in_rect(r.modal, mouse.column, mouse.row) {
+                            self.modal = ModalState::None;
+                        } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
+                            if self.save_custom_snippet(&draft_title, &draft_body) {
+                                self.modal = ModalState::SnippetPicker {
+                                    query: String::new(),
+                                    selected: 0,
+                                    scroll: 0,
+                                    creating: false,
+                                    draft_title: String::new(),
+                                    draft_body: String::new(),
+                                    draft_focus: 0,
+                                    hover_target: None,
+                                };
+                            }
+                        } else if in_rect(r.preview, mouse.column, mouse.row) {
+                            let rel_y = mouse.row.saturating_sub(r.preview.y);
+                            let next_focus = if rel_y <= 3 { 0 } else { 1 };
+                            self.modal = ModalState::SnippetPicker {
+                                query,
+                                selected,
+                                scroll,
+                                creating,
+                                draft_title,
+                                draft_body,
+                                draft_focus: next_focus,
+                                hover_target,
+                            };
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
             let filtered: Vec<PromptSnippet> = filter_snippets(&self.snippets, &query)
                 .into_iter()
                 .cloned()
@@ -5933,6 +6151,10 @@ impl App {
                         Some(11)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
                         Some(12)
+                    } else if in_rect(r.new_btn, mouse.column, mouse.row) {
+                        Some(15)
+                    } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        Some(16)
                     } else {
                         None
                     };
@@ -5941,6 +6163,10 @@ impl App {
                             query,
                             selected,
                             scroll,
+                            creating,
+                            draft_title,
+                            draft_body,
+                            draft_focus,
                             hover_target: next_hover,
                         };
                     }
@@ -5950,6 +6176,35 @@ impl App {
                         || !in_rect(r.modal, mouse.column, mouse.row)
                     {
                         self.modal = ModalState::None;
+                    } else if in_rect(r.new_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::SnippetPicker {
+                            query,
+                            selected,
+                            scroll,
+                            creating: true,
+                            draft_title: String::new(),
+                            draft_body: String::new(),
+                            draft_focus: 0,
+                            hover_target: None,
+                        };
+                    } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        if let Some(s) = filtered.get(selected) {
+                            if self.delete_custom_snippet(&s.title, &s.body) {
+                                let new_len = filter_snippets(&self.snippets, &query).len();
+                                let new_sel = selected.min(new_len.saturating_sub(1));
+                                let new_scroll = scroll.min(new_sel);
+                                self.modal = ModalState::SnippetPicker {
+                                    query,
+                                    selected: new_sel,
+                                    scroll: new_scroll,
+                                    creating: false,
+                                    draft_title,
+                                    draft_body,
+                                    draft_focus,
+                                    hover_target,
+                                };
+                            }
+                        }
                     } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
                         if let Some(s) = filtered.get(selected) {
                             self.modal = ModalState::None;
@@ -5980,6 +6235,10 @@ impl App {
                                     query,
                                     selected: idx,
                                     scroll,
+                                    creating,
+                                    draft_title,
+                                    draft_body,
+                                    draft_focus,
                                     hover_target,
                                 };
                             }
@@ -5993,6 +6252,10 @@ impl App {
                             query,
                             selected: selected.min(ns + list_h - 1),
                             scroll: ns,
+                            creating,
+                            draft_title,
+                            draft_body,
+                            draft_focus,
                             hover_target,
                         };
                     }
@@ -6003,6 +6266,10 @@ impl App {
                         query,
                         selected: selected.max(ns),
                         scroll: ns,
+                        creating,
+                        draft_title,
+                        draft_body,
+                        draft_focus,
                         hover_target,
                     };
                 }
@@ -7766,16 +8033,34 @@ impl App {
                 selected,
                 scroll,
                 ..
-            }
-            | ModalState::SnippetPicker {
-                query,
-                selected,
-                scroll,
-                ..
             } => {
                 query.push_str(&clean_single);
                 *selected = 0;
                 *scroll = 0;
+                return;
+            }
+            ModalState::SnippetPicker {
+                query,
+                selected,
+                scroll,
+                creating,
+                draft_title,
+                draft_body,
+                draft_focus,
+                ..
+            } => {
+                if *creating {
+                    if *draft_focus == 0 {
+                        draft_title.push_str(&clean_single);
+                    } else {
+                        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                        draft_body.push_str(&normalized);
+                    }
+                } else {
+                    query.push_str(&clean_single);
+                    *selected = 0;
+                    *scroll = 0;
+                }
                 return;
             }
             ModalState::Broadcast { prompt, .. } => {
@@ -8777,6 +9062,7 @@ fn main() -> io::Result<()> {
                     dir_candidates: &app.dir_candidates,
                     project_files: &app.project_files,
                     snippets: &app.snippets,
+                    custom_snippets: &app.config.snippets,
                     code_blocks: &app.code_blocks,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,

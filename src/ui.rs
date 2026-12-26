@@ -578,7 +578,13 @@ pub enum ModalState {
         query: String,
         selected: usize,
         scroll: usize,
-        /// Some(10) = inject btn, Some(11) = copy btn, Some(12) = close btn
+        creating: bool,
+        draft_title: String,
+        draft_body: String,
+        /// 0 = title field, 1 = body field
+        draft_focus: u8,
+        /// Some(10) = inject/save, Some(11) = copy, Some(12) = close/cancel,
+        /// Some(13) = queue, Some(14) = broadcast, Some(15) = new, Some(16) = delete
         hover_target: Option<u8>,
     },
     Broadcast {
@@ -1750,6 +1756,7 @@ pub struct RenderState<'a> {
     pub dir_candidates: &'a [DirCandidate],
     pub project_files: &'a [String],
     pub snippets: &'a [PromptSnippet],
+    pub custom_snippets: &'a [PromptSnippet],
     pub code_blocks: &'a [ExtractedCodeBlock],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
@@ -2579,6 +2586,8 @@ pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Re
 pub struct SnippetModalRects {
     pub modal: Rect,
     pub input: Rect,
+    pub new_btn: Rect,
+    pub delete_btn: Rect,
     pub list: Rect,
     pub preview: Rect,
     pub inject_btn: Rect,
@@ -2601,7 +2610,24 @@ pub fn snippet_modal_rects(frame: Rect) -> SnippetModalRects {
     } else {
         0
     };
-    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let (input, new_btn, delete_btn) = if input_h > 0 && inner_w >= 34 {
+        let del_w = 8u16;
+        let del_x = right_edge.saturating_sub(del_w + 1).max(inner_x);
+        let new_w = 10u16;
+        let new_x = del_x.saturating_sub(new_w + 1).max(inner_x);
+        let in_w = new_x.saturating_sub(inner_x.saturating_add(1));
+        (
+            Rect::new(inner_x, input_y, in_w, input_h),
+            Rect::new(new_x, input_y, new_w, input_h),
+            Rect::new(del_x, input_y, del_w, input_h),
+        )
+    } else {
+        (
+            Rect::new(inner_x, input_y, inner_w, input_h),
+            Rect::default(),
+            Rect::default(),
+        )
+    };
     let body_y = modal.y.saturating_add(3).min(modal_bottom);
     let body_h = modal_bottom.saturating_sub(body_y.saturating_add(3));
     let (list, preview) = if inner_w >= 62 {
@@ -2654,6 +2680,8 @@ pub fn snippet_modal_rects(frame: Rect) -> SnippetModalRects {
     SnippetModalRects {
         modal,
         input,
+        new_btn,
+        delete_btn,
         list,
         preview,
         inject_btn,
@@ -3405,14 +3433,23 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             query,
             selected,
             scroll,
+            creating,
+            draft_title,
+            draft_body,
+            draft_focus,
             hover_target,
         } => {
             draw_snippet_modal(
                 frame,
                 query,
                 state.snippets,
+                state.custom_snippets,
                 *selected,
                 *scroll,
+                *creating,
+                draft_title,
+                draft_body,
+                *draft_focus,
                 *hover_target,
             );
         }
@@ -8050,29 +8087,40 @@ fn draw_file_picker_modal(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_snippet_modal(
     frame: &mut Frame,
     query: &str,
     snippets: &[PromptSnippet],
+    custom_snippets: &[PromptSnippet],
     selected: usize,
     scroll: usize,
+    creating: bool,
+    draft_title: &str,
+    draft_body: &str,
+    draft_focus: u8,
     hover_target: Option<u8>,
 ) {
     let r = snippet_modal_rects(frame.area());
     frame.render_widget(Clear, r.modal);
 
     let filtered = filter_snippets(snippets, query);
+    let title_str = if creating {
+        " ✦ 新建自定义 Prompt 模板 · Tab 切栏 · Alt+Enter/Ctrl+S 保存 · Esc 取消 ".to_string()
+    } else {
+        format!(
+            " ✦ 快捷 Prompt 模板库 ({}/{}) · Enter 注入 · Alt+Q 入队 · Alt+B 广播 · Alt+N 新建 · Esc 关闭 ",
+            filtered.len(),
+            snippets.len()
+        )
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(pal().accent_violet))
         .style(Style::default().bg(pal().bg_modal()))
         .title(Span::styled(
-            format!(
-                " ✦ 快捷 Prompt 模板库 ({}/{}) · Enter 注入 · Alt+Q 入队 · Alt+B 广播 · Alt+C 复制 · Esc 关闭 ",
-                filtered.len(),
-                snippets.len()
-            ),
+            title_str,
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -8090,55 +8138,195 @@ fn draw_snippet_modal(
                     .fg(pal().text_main)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+            Span::styled(
+                if creating { "" } else { "▏" },
+                Style::default().fg(pal().accent_cyan),
+            ),
         ]))
         .style(Style::default().bg(pal().bg_surface)),
         r.input,
     );
+
+    let sel_is_custom = filtered
+        .get(selected)
+        .is_some_and(|s| custom_snippets.iter().any(|c| c.title == s.title && c.body == s.body));
+
+    if !creating && r.new_btn.width > 0 && r.new_btn.height > 0 {
+        let nh = hover_target == Some(15);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [+ 新建] ",
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(if nh {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.new_btn,
+        );
+    }
+    if !creating && r.delete_btn.width > 0 && r.delete_btn.height > 0 {
+        let dh = hover_target == Some(16);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [✕ 删] ",
+                Style::default()
+                    .fg(if sel_is_custom {
+                        pal().text_main
+                    } else {
+                        pal().text_muted
+                    })
+                    .bg(if !sel_is_custom {
+                        pal().bg_panel
+                    } else if dh {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.delete_btn,
+        );
+    }
 
     let list_h = r.list.height as usize;
     let lw = r.list.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     if filtered.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  (无匹配模板)",
+            "  (无匹配模板，按 Alt+N 新建)",
             Style::default().fg(pal().text_muted),
         )));
     } else {
         for (idx, s) in filtered.iter().enumerate().skip(scroll).take(list_h) {
             let is_sel = idx == selected;
+            let is_custom = custom_snippets
+                .iter()
+                .any(|c| c.title == s.title && c.body == s.body);
             let bg = if is_sel {
                 pal().bg_selected
             } else {
                 pal().bg_header
             };
-            let (t_s, _) = truncate_display_width(&s.title, lw.saturating_sub(5));
-            lines.push(Line::from(vec![
-                Span::styled(
-                    if is_sel { " ▶ " } else { "   " },
-                    Style::default().fg(pal().accent_cyan).bg(bg),
-                ),
-                Span::styled(
-                    t_s,
-                    Style::default()
-                        .fg(pal().text_main)
-                        .bg(bg)
-                        .add_modifier(if is_sel {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                ),
-            ]));
+            let prefix_w = if is_custom { 7 } else { 5 };
+            let (t_s, _) = truncate_display_width(&s.title, lw.saturating_sub(prefix_w));
+            let mut spans = vec![Span::styled(
+                if is_sel { " ▶ " } else { "   " },
+                Style::default().fg(pal().accent_cyan).bg(bg),
+            )];
+            if is_custom {
+                spans.push(Span::styled(
+                    "★ ",
+                    Style::default().fg(pal().status_blocked).bg(bg),
+                ));
+            }
+            spans.push(Span::styled(
+                t_s,
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ));
+            lines.push(Line::from(spans));
         }
     }
     frame.render_widget(Paragraph::new(lines), r.list);
 
-    // Right/Bottom preview of full snippet body
-    let preview_lines = if let Some(s) = filtered.get(selected) {
+    // Right/Bottom preview or inline custom snippet editor
+    let preview_lines = if creating {
+        let mut out = vec![
+            Line::from(Span::styled(
+                " ★ 新建自定义模板（保存后写入 config.toml） ",
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    if draft_focus == 0 { " ▶ 标题: " } else { "   标题: " },
+                    Style::default()
+                        .fg(if draft_focus == 0 {
+                            pal().accent_cyan
+                        } else {
+                            pal().text_muted
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    draft_title,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    if draft_focus == 0 { "▏" } else { "" },
+                    Style::default().fg(pal().accent_cyan),
+                ),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                if draft_focus == 1 {
+                    " ▶ 内容（支持多行粘贴 / Enter 换行）:"
+                } else {
+                    "   内容（Tab 或点击切入编辑）:"
+                },
+                Style::default()
+                    .fg(if draft_focus == 1 {
+                        pal().accent_cyan
+                    } else {
+                        pal().text_muted
+                    })
+                    .add_modifier(Modifier::BOLD),
+            )),
+        ];
+        if draft_body.is_empty() {
+            out.push(Line::from(vec![
+                Span::styled("   ", Style::default()),
+                Span::styled(
+                    if draft_focus == 1 {
+                        "▏"
+                    } else {
+                        "(在此输入或粘贴 Prompt 内容)"
+                    },
+                    Style::default().fg(if draft_focus == 1 {
+                        pal().accent_cyan
+                    } else {
+                        pal().text_muted
+                    }),
+                ),
+            ]));
+        } else {
+            let body_lines: Vec<&str> = draft_body.split('\n').collect();
+            let last_idx = body_lines.len().saturating_sub(1);
+            for (bi, bl) in body_lines.into_iter().enumerate() {
+                let mut sp = vec![Span::styled(
+                    format!("   {bl}"),
+                    Style::default().fg(pal().text_main),
+                )];
+                if draft_focus == 1 && bi == last_idx {
+                    sp.push(Span::styled("▏", Style::default().fg(pal().accent_cyan)));
+                }
+                out.push(Line::from(sp));
+            }
+        }
+        out.push(Line::from(""));
+        out.push(Line::from(Span::styled(
+            " 提示：Tab 切换标题/内容 · Alt+Enter 或 Ctrl+S 保存 · 同名标题自动覆盖更新",
+            Style::default().fg(pal().text_muted),
+        )));
+        out
+    } else if let Some(s) = filtered.get(selected) {
+        let badge = if sel_is_custom { " ★ 自定义" } else { "" };
         vec![
             Line::from(Span::styled(
-                format!(" {} ", s.title),
+                format!(" {}{} ", s.title, badge),
                 Style::default()
                     .fg(pal().accent_cyan)
                     .add_modifier(Modifier::BOLD),
@@ -8150,13 +8338,13 @@ fn draw_snippet_modal(
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "提示：Enter 立即注入 · Alt+Q 加入当前会话队列 · Alt+B 多会话广播 · config.toml [[snippets]] 热加载。",
+                "提示：Enter 注入 · Alt+Q 入队 · Alt+B 广播 · Alt+N 新建 · Alt+D 删自定义模板。",
                 Style::default().fg(pal().text_muted),
             )),
         ]
     } else {
         vec![Line::from(Span::styled(
-            "  请选择左侧模板预览内容。",
+            "  请选择左侧模板预览，或按 Alt+N 新建自定义模板。",
             Style::default().fg(pal().text_muted),
         ))]
     };
@@ -8166,6 +8354,46 @@ fn draw_snippet_modal(
             .style(Style::default().bg(pal().bg_surface)),
         r.preview,
     );
+
+    if creating {
+        let can_save = !draft_title.trim().is_empty() && !draft_body.trim().is_empty();
+        if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
+            let sh = hover_target == Some(10);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [✓ 保存] ",
+                    Style::default()
+                        .fg(if can_save { pal().bg_panel } else { pal().text_muted })
+                        .bg(if !can_save {
+                            pal().bg_panel
+                        } else if sh {
+                            pal().accent_cyan
+                        } else {
+                            pal().status_working
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                r.inject_btn,
+            );
+        }
+        if r.close_btn.width > 0 && r.close_btn.height > 0 {
+            let cl_hover = hover_target == Some(12);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [✕ 取消] ",
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(if cl_hover {
+                            pal().accent_pink
+                        } else {
+                            pal().bg_selected
+                        }),
+                ))),
+                r.close_btn,
+            );
+        }
+        return;
+    }
 
     let has_sel = filtered.get(selected).is_some();
     if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
@@ -9979,8 +10207,25 @@ mod tests {
                 r.copy_btn,
                 r.close_btn,
             ];
-            for rect in [r.modal, r.input, r.list, r.preview].into_iter().chain(btns) {
+            let top_row = [r.input, r.new_btn, r.delete_btn];
+            for rect in [r.modal, r.list, r.preview]
+                .into_iter()
+                .chain(top_row)
+                .chain(btns)
+            {
                 assert!(inside(rect), "snippet rect overflow at {w}x{h}: {rect:?}");
+            }
+            for i in 0..top_row.len() {
+                for j in (i + 1)..top_row.len() {
+                    let a = top_row[i];
+                    let b = top_row[j];
+                    if a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.y == b.y {
+                        assert!(
+                            a.x + a.width <= b.x || b.x + b.width <= a.x,
+                            "snippet top bar {i} and {j} overlap at {w}x{h}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
             }
             for i in 0..btns.len() {
                 for j in (i + 1)..btns.len() {
