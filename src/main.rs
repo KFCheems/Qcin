@@ -67,9 +67,34 @@ use ui::{
     CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
 
+const DEC_SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const DEC_SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// RAII guard wrapping each TUI frame in DEC Mode 2026 Synchronized Output
+/// (`\x1b[?2026h` .. `\x1b[?2026l`) to eliminate tearing and cursor flicker
+/// during high-frequency Agent streaming. Safely ignored by legacy terminals.
+struct SyncFrameGuard;
+
+impl SyncFrameGuard {
+    fn begin() -> Self {
+        let mut stdout = io::stdout();
+        let _ = stdout.write_all(DEC_SYNC_BEGIN);
+        Self
+    }
+}
+
+impl Drop for SyncFrameGuard {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = stdout.write_all(DEC_SYNC_END);
+        let _ = stdout.flush();
+    }
+}
+
 fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
+    let _ = stdout.write_all(DEC_SYNC_END);
     let _ = execute!(
         stdout,
         crossterm::cursor::Show,
@@ -5893,19 +5918,29 @@ fn main() -> io::Result<()> {
             if next == SessionStatus::Working {
                 any_working = true;
             }
+            let became_urgent_blocked =
+                prev != SessionStatus::Blocked && next == SessionStatus::Blocked;
             if active_idx != Some(idx)
-                && prev == SessionStatus::Working
-                && matches!(
-                    next,
-                    SessionStatus::Blocked | SessionStatus::Idle | SessionStatus::Exited
-                )
+                && (became_urgent_blocked
+                    || (prev == SessionStatus::Working
+                        && matches!(next, SessionStatus::Idle | SessionStatus::Exited)))
             {
                 item.has_unread = true;
+                let nz_exit = item
+                    .runtime
+                    .as_ref()
+                    .and_then(session::SessionRuntime::last_nonzero_exit_code);
                 let tag = match next {
-                    SessionStatus::Blocked => "🔔 待确认",
-                    SessionStatus::Idle => "✓ 已完成",
-                    SessionStatus::Exited => "× 已退出",
-                    _ => "",
+                    SessionStatus::Blocked => {
+                        if let Some(code) = nz_exit {
+                            format!("🔔 异常退出({code})")
+                        } else {
+                            "🔔 待确认".to_string()
+                        }
+                    }
+                    SessionStatus::Idle => "✓ 已完成".to_string(),
+                    SessionStatus::Exited => "× 已退出".to_string(),
+                    _ => String::new(),
                 };
                 notify_toast = Some(format!("{tag}: {}", item.meta.display_title()));
                 let _ = write!(io::stdout(), "\x07");
@@ -5989,6 +6024,7 @@ fn main() -> io::Result<()> {
             let mut ime_anchor: Option<(u16, u16)> = None;
             let mut kitty_rect: Option<Rect> = None;
             let mut drawn_areas = app.last_areas;
+            let _sync_guard = SyncFrameGuard::begin();
             terminal.draw(|frame| {
                 let rs = RenderState {
                     config: &app.config,
@@ -6570,6 +6606,12 @@ mod tests {
         let f2 = build_forked_session_item(&existing[0], "codex", &existing, 30);
         assert_eq!(f2.meta.name, "qcin-codex-2");
         assert!(f2.meta.custom_path.is_some());
+    }
+
+    #[test]
+    fn sync_frame_sequences_match_dec_mode_2026_spec() {
+        assert_eq!(DEC_SYNC_BEGIN, b"\x1b[?2026h");
+        assert_eq!(DEC_SYNC_END, b"\x1b[?2026l");
     }
 }
 

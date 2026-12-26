@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -61,6 +61,148 @@ struct PersistedState {
     sessions: HashMap<String, SessionMeta>,
 }
 
+const OSC133_NONE: u8 = 0;
+const OSC133_EXECUTING: u8 = 1;
+const OSC133_READY: u8 = 2;
+const OSC133_FAILED: u8 = 3;
+const OSC133_NO_EXIT: i32 = i32::MIN;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Osc133Event {
+    PromptStart,
+    InputStart,
+    CommandStart,
+    CommandDone(Option<i32>),
+}
+
+/// Streaming zero-dependency OSC 133 (`A/B/C/D[;exit_code]`) semantic shell marker scanner.
+/// Handles split chunks, both `BEL` (`\x07`) and `ST` (`\x1b\\`) terminators, and bounded tail memory.
+#[derive(Debug, Default)]
+pub struct Osc133Scanner {
+    tail: Vec<u8>,
+}
+
+impl Osc133Scanner {
+    const MAX_TAIL: usize = 64;
+
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<Osc133Event> {
+        let mut out = Vec::new();
+        let combined: Vec<u8> = if self.tail.is_empty() {
+            chunk.to_vec()
+        } else {
+            let mut v = Vec::with_capacity(self.tail.len() + chunk.len());
+            v.extend_from_slice(&self.tail);
+            v.extend_from_slice(chunk);
+            self.tail.clear();
+            v
+        };
+
+        let mut i = 0;
+        while i < combined.len() {
+            if combined[i] != 0x1b {
+                i += 1;
+                continue;
+            }
+            // Need at least `\x1b]133;` (6 bytes) to identify OSC 133
+            if i + 6 > combined.len() {
+                if b"\x1b]133;".starts_with(&combined[i..]) {
+                    self.tail.extend_from_slice(&combined[i..]);
+                }
+                break;
+            }
+            if &combined[i..i + 6] != b"\x1b]133;" {
+                i += 1;
+                continue;
+            }
+            // Scan for terminator: BEL (0x07) or ST (0x1b 0x5c)
+            let payload_start = i + 6;
+            let mut j = payload_start;
+            let mut found: Option<(usize, usize)> = None;
+            while j < combined.len() && j.saturating_sub(payload_start) < Self::MAX_TAIL {
+                if combined[j] == 0x07 {
+                    found = Some((j, j + 1));
+                    break;
+                }
+                if combined[j] == 0x1b {
+                    if j + 1 < combined.len() {
+                        if combined[j + 1] == b'\\' {
+                            found = Some((j, j + 2));
+                            break;
+                        }
+                    } else {
+                        // Trailing ESC might be start of ST split across chunks
+                        self.tail.extend_from_slice(&combined[i..]);
+                        return out;
+                    }
+                }
+                j += 1;
+            }
+            if let Some((payload_end, next_i)) = found {
+                if let Ok(payload) = std::str::from_utf8(&combined[payload_start..payload_end]) {
+                    if let Some(ev) = parse_osc133_payload(payload) {
+                        out.push(ev);
+                    }
+                }
+                i = next_i;
+            } else if j == combined.len() && combined.len().saturating_sub(i) <= Self::MAX_TAIL {
+                // Incomplete OSC 133 sequence at end of chunk: keep tail for next chunk
+                self.tail.extend_from_slice(&combined[i..]);
+                break;
+            } else {
+                // Malformed/overlong unterminated OSC: skip prefix and continue
+                i += 6;
+            }
+        }
+        out
+    }
+}
+
+fn parse_osc133_payload(payload: &str) -> Option<Osc133Event> {
+    let mut parts = payload.split(';');
+    let kind = parts.next()?.trim();
+    match kind {
+        "A" => Some(Osc133Event::PromptStart),
+        "B" => Some(Osc133Event::InputStart),
+        "C" => Some(Osc133Event::CommandStart),
+        "D" => {
+            let exit_code = parts
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| s.parse::<i32>().ok());
+            Some(Osc133Event::CommandDone(exit_code))
+        }
+        _ => None,
+    }
+}
+
+pub fn resolve_status_with_osc133(
+    osc_state: u8,
+    idle_ms: u64,
+    screen_tail: &[&str],
+) -> SessionStatus {
+    match osc_state {
+        OSC133_FAILED => SessionStatus::Blocked,
+        OSC133_EXECUTING => SessionStatus::Working,
+        OSC133_READY => {
+            if classify_screen_status(screen_tail, idle_ms) == SessionStatus::Blocked {
+                SessionStatus::Blocked
+            } else if idle_ms < 150 {
+                SessionStatus::Working
+            } else {
+                SessionStatus::Idle
+            }
+        }
+        _ => {
+            if idle_ms < 1200 {
+                SessionStatus::Working
+            } else {
+                classify_screen_status(screen_tail, idle_ms)
+            }
+        }
+    }
+}
+
 pub struct SessionRuntime {
     pub parser: Arc<Mutex<vt100::Parser>>,
     pub writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -70,6 +212,8 @@ pub struct SessionRuntime {
     pub last_output_ms: Arc<AtomicU64>,
     pub dirty_gen: Arc<AtomicU64>,
     pub output_log: Arc<Mutex<VecDeque<String>>>,
+    pub osc133_state: Arc<AtomicU8>,
+    pub osc133_last_exit: Arc<AtomicI32>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -80,10 +224,27 @@ impl SessionRuntime {
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {
+        // User input acknowledges any prior OSC 133 non-zero exit alert
+        let _ = self.osc133_state.compare_exchange(
+            OSC133_FAILED,
+            OSC133_NONE,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
         if let Ok(mut w) = self.writer.lock() {
             let _ = w.write_all(bytes);
             let _ = w.flush();
         }
+    }
+
+    pub fn last_nonzero_exit_code(&self) -> Option<i32> {
+        if self.osc133_state.load(Ordering::Acquire) == OSC133_FAILED {
+            let code = self.osc133_last_exit.load(Ordering::Acquire);
+            if code != OSC133_NO_EXIT && code != 0 {
+                return Some(code);
+            }
+        }
+        None
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -117,7 +278,14 @@ impl SessionRuntime {
         let now = now_millis();
         let last = self.last_output_ms.load(Ordering::Relaxed);
         let idle_ms = now.saturating_sub(last);
-        if idle_ms < 1200 {
+        let osc_state = self.osc133_state.load(Ordering::Acquire);
+        if osc_state == OSC133_FAILED {
+            return SessionStatus::Blocked;
+        }
+        if osc_state == OSC133_EXECUTING {
+            return SessionStatus::Working;
+        }
+        if osc_state == OSC133_NONE && idle_ms < 1200 {
             return SessionStatus::Working;
         }
 
@@ -131,7 +299,7 @@ impl SessionRuntime {
                 .take(8)
                 .collect();
             tail.reverse();
-            return classify_screen_status(&tail, idle_ms);
+            return resolve_status_with_osc133(osc_state, idle_ms, &tail);
         }
         SessionStatus::Idle
     }
@@ -700,6 +868,8 @@ fn spawn_pty_command(
     let last_output_ms = Arc::new(AtomicU64::new(now_millis()));
     let dirty_gen = Arc::new(AtomicU64::new(1));
     let output_log = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
+    let osc133_state = Arc::new(AtomicU8::new(OSC133_NONE));
+    let osc133_last_exit = Arc::new(AtomicI32::new(OSC133_NO_EXIT));
 
     let parser_bg = Arc::clone(&parser);
     let writer_bg = Arc::clone(&writer);
@@ -707,6 +877,8 @@ fn spawn_pty_command(
     let last_out_bg = Arc::clone(&last_output_ms);
     let dirty_gen_bg = Arc::clone(&dirty_gen);
     let output_log_bg = Arc::clone(&output_log);
+    let osc133_state_bg = Arc::clone(&osc133_state);
+    let osc133_exit_bg = Arc::clone(&osc133_last_exit);
 
     // Background reader thread with Synchronized Output (DEC 2026) anti-flicker coalescing
     // and embedded terminal query responder (DSR 6n/5n, DA1/DA2, Kitty keyboard, OSC 10/11).
@@ -718,6 +890,7 @@ fn spawn_pty_command(
         let mut buf = [0u8; 32768];
         let mut sync_buf: Vec<u8> = Vec::new();
         let mut query_tail: Vec<u8> = Vec::new();
+        let mut osc133_scanner = Osc133Scanner::default();
         let mut log_pending = String::new();
         let mut in_sync = false;
 
@@ -727,6 +900,36 @@ fn spawn_pty_command(
                 Ok(n) => {
                     let chunk = &buf[..n];
                     last_out_bg.store(now_millis(), Ordering::Relaxed);
+                    for ev in osc133_scanner.feed(chunk) {
+                        match ev {
+                            Osc133Event::CommandStart => {
+                                osc133_state_bg.store(OSC133_EXECUTING, Ordering::Release);
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
+                            }
+                            Osc133Event::CommandDone(code) => {
+                                if let Some(c) = code {
+                                    osc133_exit_bg.store(c, Ordering::Release);
+                                    if c != 0 {
+                                        osc133_state_bg.store(OSC133_FAILED, Ordering::Release);
+                                    } else {
+                                        osc133_state_bg.store(OSC133_READY, Ordering::Release);
+                                    }
+                                } else {
+                                    osc133_state_bg.store(OSC133_READY, Ordering::Release);
+                                }
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
+                            }
+                            Osc133Event::PromptStart | Osc133Event::InputStart => {
+                                let _ = osc133_state_bg.compare_exchange(
+                                    OSC133_EXECUTING,
+                                    OSC133_READY,
+                                    Ordering::AcqRel,
+                                    Ordering::Relaxed,
+                                );
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
+                            }
+                        }
+                    }
                     if let Ok(mut log) = output_log_bg.lock() {
                         append_stripped_pty_lines(&mut log, &mut log_pending, chunk);
                     }
@@ -808,6 +1011,8 @@ fn spawn_pty_command(
         last_output_ms,
         dirty_gen,
         output_log,
+        osc133_state,
+        osc133_last_exit,
         cols,
         rows,
     })
@@ -2810,5 +3015,51 @@ mod tests {
         }
         let extracted = extract_code_blocks_from_lines(&huge);
         assert_eq!(extracted.len(), 60);
+    }
+
+    #[test]
+    fn osc133_scanner_parses_bel_st_split_chunks_exit_codes_and_caps_malformed_tail() {
+        let mut sc = Osc133Scanner::default();
+        // Split across chunks with BEL and ST terminators + extra params
+        assert!(sc.feed(b"hello \x1b]133").is_empty());
+        assert_eq!(
+            sc.feed(b";C\x07running...\x1b]133;D;101;aid=42\x1b"),
+            vec![Osc133Event::CommandStart]
+        );
+        assert_eq!(
+            sc.feed(b"\\\x1b]133;A\x07\x1b]133;B\x1b\\\x1b]133;D;0\x07"),
+            vec![
+                Osc133Event::CommandDone(Some(101)),
+                Osc133Event::PromptStart,
+                Osc133Event::InputStart,
+                Osc133Event::CommandDone(Some(0)),
+            ]
+        );
+        // Overlong malformed unterminated OSC must not panic or retain unbounded tail
+        let garbage = vec![b'x'; 256];
+        let mut bad = b"\x1b]133;".to_vec();
+        bad.extend_from_slice(&garbage);
+        assert!(sc.feed(&bad).is_empty());
+        assert!(sc.tail.len() <= Osc133Scanner::MAX_TAIL);
+    }
+
+    #[test]
+    fn resolve_status_with_osc133_prioritizes_nonzero_exit_executing_and_zero_latency_done() {
+        assert_eq!(
+            resolve_status_with_osc133(OSC133_FAILED, 50, &["$ "]),
+            SessionStatus::Blocked
+        );
+        assert_eq!(
+            resolve_status_with_osc133(OSC133_EXECUTING, 9000, &["compiling..."]),
+            SessionStatus::Working
+        );
+        assert_eq!(
+            resolve_status_with_osc133(OSC133_READY, 200, &["$ "]),
+            SessionStatus::Idle
+        );
+        assert_eq!(
+            resolve_status_with_osc133(OSC133_NONE, 200, &["$ "]),
+            SessionStatus::Working
+        );
     }
 }
