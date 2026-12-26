@@ -19,6 +19,14 @@ pub struct GitChangedFile {
     pub deleted: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommitEntry {
+    pub short_sha: String,
+    pub author: String,
+    pub rel_time: String,
+    pub subject: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GitDiffSnapshot {
     pub repo_root: String,
@@ -387,6 +395,81 @@ pub fn commit_staged_changes(repo_root: &Path, message: &str) -> Result<String, 
     Ok(if sha.is_empty() { "HEAD".to_string() } else { sha })
 }
 
+/// Parse `git log --format=%h%x1f%an%x1f%ar%x1f%s` output into commit entries.
+pub fn parse_git_log_output(output: &str) -> Vec<GitCommitEntry> {
+    let mut commits = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.splitn(4, '');
+        let short_sha = match parts.next().map(str::trim) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => continue,
+        };
+        let author = parts.next().unwrap_or("").trim().to_string();
+        let rel_time = parts.next().unwrap_or("").trim().to_string();
+        let subject = parts.next().unwrap_or("").trim().to_string();
+        commits.push(GitCommitEntry {
+            short_sha,
+            author,
+            rel_time,
+            subject,
+        });
+    }
+    commits
+}
+
+/// Load recent commits on current HEAD (read-only, returns empty on unborn HEAD).
+pub fn load_git_commit_log(repo_root: &Path, limit: usize) -> Vec<GitCommitEntry> {
+    let limit_arg = format!("-{}", limit.clamp(1, 200));
+    let raw = run_git_stdout(
+        repo_root,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "log",
+            &limit_arg,
+            "--format=%h%x1f%an%x1f%ar%x1f%s",
+        ],
+    )
+    .unwrap_or_default();
+    parse_git_log_output(&raw)
+}
+
+/// Load bounded syntax-ready patch lines for a specific commit SHA (read-only).
+pub fn load_commit_diff(repo_root: &Path, short_sha: &str) -> Vec<String> {
+    let sha = short_sha.trim();
+    if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return vec!["(无效的提交 SHA)".to_string()];
+    }
+    let raw = run_git_stdout(
+        repo_root,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--no-color",
+            "--stat",
+            "--patch",
+            sha,
+        ],
+    )
+    .unwrap_or_default();
+    if raw.trim().is_empty() {
+        return vec!["(该提交无差异内容可展示)".to_string()];
+    }
+    let mut lines: Vec<String> = raw
+        .lines()
+        .take(MAX_DIFF_LINES + 1)
+        .map(std::string::ToString::to_string)
+        .collect();
+    if lines.len() > MAX_DIFF_LINES {
+        lines.truncate(MAX_DIFF_LINES);
+        lines.push(format!(
+            "… (已截断，仅展示前 {MAX_DIFF_LINES} 行，按 Alt+T 可在终端查看完整提交)"
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +683,32 @@ mod tests {
         let snap = inspect_git_changes(&tmp);
         assert!(snap.files.is_empty());
 
+        // Verify commit log & commit diff on the newly created commit
+        let log = load_git_commit_log(&tmp, 10);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].short_sha, sha);
+        assert_eq!(log[0].subject, "feat: 初始提交 🚀");
+        let patch = load_commit_diff(&tmp, &sha);
+        assert!(patch.iter().any(|l| l.contains("hello.txt")));
+        assert!(patch.iter().any(|l| l == "+hi"));
+        // Reject flag-like SHA injection
+        assert_eq!(load_commit_diff(&tmp, "--exec=evil")[0], "(无效的提交 SHA)");
+
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parse_git_log_output_handles_cjk_emoji_and_malformed_lines() {
+        let sample = "a1b2c3dKFCheems2 hours agofeat(git): 支持提交历史 🚀
+
+badline
+9f8e7d6Alice1 day agofix: edge case
+";
+        let entries = parse_git_log_output(sample);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].short_sha, "a1b2c3d");
+        assert_eq!(entries[0].author, "KFCheems");
+        assert_eq!(entries[0].subject, "feat(git): 支持提交历史 🚀");
+        assert_eq!(entries[2].short_sha, "9f8e7d6");
     }
 }

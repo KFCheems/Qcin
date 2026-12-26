@@ -14,8 +14,8 @@ use config::{
     NamingMode, PromptSnippet, QcinConfig,
 };
 use gitdiff::{
-    commit_staged_changes, inspect_git_changes, load_file_diff, stage_all_changes,
-    toggle_stage_file, GitDiffSnapshot,
+    commit_staged_changes, inspect_git_changes, load_commit_diff, load_file_diff,
+    load_git_commit_log, stage_all_changes, toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -235,6 +235,7 @@ struct App {
     swarm_entries: Vec<SwarmEntry>,
     media_candidates: Vec<MediaCandidate>,
     git_diff: GitDiffSnapshot,
+    git_commits: Vec<GitCommitEntry>,
     git_diff_lines: Vec<String>,
     dir_candidates: Vec<DirCandidate>,
     project_files: Vec<String>,
@@ -305,6 +306,7 @@ impl App {
             swarm_entries: Vec::new(),
             media_candidates: Vec::new(),
             git_diff: GitDiffSnapshot::default(),
+            git_commits: Vec::new(),
             git_diff_lines: Vec::new(),
             dir_candidates: Vec::new(),
             project_files: Vec::new(),
@@ -1332,13 +1334,85 @@ impl App {
 
     fn open_git_diff_modal(&mut self) {
         let sel = self.refresh_git_diff(0);
+        self.git_commits.clear();
         self.modal = ModalState::GitDiff {
             selected: sel,
             file_scroll: 0,
             diff_scroll: 0,
+            log_mode: false,
             commit_input: None,
             hover_target: None,
         };
+    }
+
+    fn load_selected_git_commit_lines(&mut self, idx: usize) {
+        if let Some(c) = self.git_commits.get(idx) {
+            let root = PathBuf::from(&self.git_diff.repo_root);
+            self.git_diff_lines = load_commit_diff(&root, &c.short_sha);
+        } else {
+            self.git_diff_lines.clear();
+        }
+    }
+
+    fn refresh_git_commits(&mut self, keep_selected: usize) -> usize {
+        if self.git_diff.repo_root.is_empty() {
+            self.git_commits.clear();
+            self.git_diff_lines.clear();
+            return 0;
+        }
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        self.git_commits = load_git_commit_log(&root, 40);
+        let sel = if self.git_commits.is_empty() {
+            0
+        } else {
+            keep_selected.min(self.git_commits.len() - 1)
+        };
+        self.load_selected_git_commit_lines(sel);
+        sel
+    }
+
+    fn toggle_git_diff_log_mode(&mut self) {
+        let target_log = match self.modal {
+            ModalState::GitDiff { log_mode, .. } => !log_mode,
+            _ => return,
+        };
+        let next_sel = if target_log {
+            self.refresh_git_commits(0)
+        } else {
+            self.refresh_git_diff(0)
+        };
+        if let ModalState::GitDiff {
+            selected,
+            file_scroll,
+            diff_scroll,
+            log_mode,
+            commit_input,
+            hover_target,
+        } = &mut self.modal
+        {
+            *log_mode = target_log;
+            *selected = next_sel;
+            *file_scroll = 0;
+            *diff_scroll = 0;
+            *commit_input = None;
+            *hover_target = None;
+        }
+    }
+
+    fn copy_selected_git_commit_sha(&mut self, idx: usize) {
+        if let Some(c) = self.git_commits.get(idx) {
+            let sha = c.short_sha.clone();
+            copy_to_clipboard_osc52(&sha);
+            self.set_toast(format!("已复制提交 SHA: {sha}"));
+        }
+    }
+
+    fn inject_git_commit_ref(&mut self, idx: usize) {
+        if let Some(c) = self.git_commits.get(idx) {
+            let text = format!("commit {} ({}) ", c.short_sha, c.subject);
+            let label = format!("提交 {}", c.short_sha);
+            self.inject_text_to_active(&text, &label);
+        }
     }
 
     fn refresh_dir_candidates(&mut self, input: &str) {
@@ -1460,6 +1534,7 @@ impl App {
                     diff_scroll,
                     commit_input,
                     hover_target,
+                    ..
                 } = &mut self.modal
                 {
                     *selected = next_sel;
@@ -2435,6 +2510,10 @@ impl App {
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
         let mut do_commit_git_diff: Option<String> = None;
+        let mut do_toggle_git_log_mode = false;
+        let mut do_load_git_commit_idx: Option<usize> = None;
+        let mut do_copy_git_commit_idx: Option<usize> = None;
+        let mut do_inject_git_commit_idx: Option<usize> = None;
         let mut do_git_diff_toast: Option<&'static str> = None;
         let mut do_refresh_dir_input: Option<String> = None;
         let mut do_attach_dir: Option<PathBuf> = None;
@@ -2913,10 +2992,16 @@ impl App {
                 selected,
                 file_scroll,
                 diff_scroll,
+                log_mode,
                 commit_input,
                 ..
             } => {
-                let len = self.git_diff.files.len();
+                let is_log = *log_mode;
+                let len = if is_log {
+                    self.git_commits.len()
+                } else {
+                    self.git_diff.files.len()
+                };
                 let diff_len = self.git_diff_lines.len();
                 let max_diff_scroll = diff_len.saturating_sub(gd_diff_h);
                 if *selected >= len {
@@ -2951,6 +3036,9 @@ impl App {
                         KeyCode::Char('d') | KeyCode::Char('D') if alt => {
                             next_modal = Some(ModalState::None);
                         }
+                        KeyCode::Char('l') | KeyCode::Char('L') => {
+                            do_toggle_git_log_mode = true;
+                        }
                         KeyCode::Up | KeyCode::Char('k') => {
                             if len > 0 {
                                 *selected = (*selected + len - 1) % len;
@@ -2960,7 +3048,11 @@ impl App {
                                     *file_scroll = *selected + 1 - gd_list_h;
                                 }
                                 *diff_scroll = 0;
-                                do_load_git_diff_idx = Some(*selected);
+                                if is_log {
+                                    do_load_git_commit_idx = Some(*selected);
+                                } else {
+                                    do_load_git_diff_idx = Some(*selected);
+                                }
                             }
                         }
                         KeyCode::Down | KeyCode::Char('j') => {
@@ -2972,7 +3064,11 @@ impl App {
                                     *file_scroll = *selected + 1 - gd_list_h;
                                 }
                                 *diff_scroll = 0;
-                                do_load_git_diff_idx = Some(*selected);
+                                if is_log {
+                                    do_load_git_commit_idx = Some(*selected);
+                                } else {
+                                    do_load_git_diff_idx = Some(*selected);
+                                }
                             }
                         }
                         KeyCode::PageUp | KeyCode::Char('K') => {
@@ -2992,13 +3088,13 @@ impl App {
                         KeyCode::Char('r') | KeyCode::Char('R') => {
                             do_refresh_git_diff = true;
                         }
-                        KeyCode::Char('s') if len > 0 => {
+                        KeyCode::Char('s') if !is_log && len > 0 => {
                             do_stage_git_diff_idx = Some(*selected);
                         }
-                        KeyCode::Char('S') if len > 0 => {
+                        KeyCode::Char('S') if !is_log && len > 0 => {
                             do_stage_all_git_diff = true;
                         }
-                        KeyCode::Char('m') | KeyCode::Char('M') => {
+                        KeyCode::Char('m') | KeyCode::Char('M') if !is_log => {
                             if self.git_diff.files.iter().any(|f| f.staged && !f.untracked) {
                                 *commit_input = Some(String::new());
                             } else {
@@ -3006,10 +3102,18 @@ impl App {
                             }
                         }
                         KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
-                            do_copy_git_diff_idx = Some(*selected);
+                            if is_log {
+                                do_copy_git_commit_idx = Some(*selected);
+                            } else {
+                                do_copy_git_diff_idx = Some(*selected);
+                            }
                         }
                         KeyCode::Enter if len > 0 => {
-                            do_inject_git_diff_idx = Some(*selected);
+                            if is_log {
+                                do_inject_git_commit_idx = Some(*selected);
+                            } else {
+                                do_inject_git_diff_idx = Some(*selected);
+                            }
                             next_modal = Some(ModalState::None);
                         }
                         _ => {}
@@ -3457,12 +3561,24 @@ impl App {
         if let Some(idx) = do_load_git_diff_idx {
             self.load_selected_git_diff_lines(idx);
         }
+        if do_toggle_git_log_mode {
+            self.toggle_git_diff_log_mode();
+        }
+        if let Some(idx) = do_load_git_commit_idx {
+            self.load_selected_git_commit_lines(idx);
+        }
         if do_refresh_git_diff {
-            let cur_sel = match self.modal {
-                ModalState::GitDiff { selected, .. } => selected,
-                _ => 0,
+            let (cur_sel, is_log) = match self.modal {
+                ModalState::GitDiff {
+                    selected, log_mode, ..
+                } => (selected, log_mode),
+                _ => (0, false),
             };
-            let sel = self.refresh_git_diff(cur_sel);
+            let sel = if is_log {
+                self.refresh_git_commits(cur_sel)
+            } else {
+                self.refresh_git_diff(cur_sel)
+            };
             if let ModalState::GitDiff {
                 selected,
                 diff_scroll,
@@ -3472,7 +3588,17 @@ impl App {
                 *selected = sel;
                 *diff_scroll = 0;
             }
-            self.set_toast(format!("已刷新 Git 变更 ({} 文件)", self.git_diff.files.len()));
+            if is_log {
+                self.set_toast(format!("已刷新提交历史 ({} 条)", self.git_commits.len()));
+            } else {
+                self.set_toast(format!("已刷新 Git 变更 ({} 文件)", self.git_diff.files.len()));
+            }
+        }
+        if let Some(idx) = do_copy_git_commit_idx {
+            self.copy_selected_git_commit_sha(idx);
+        }
+        if let Some(idx) = do_inject_git_commit_idx {
+            self.inject_git_commit_ref(idx);
         }
         if let Some(idx) = do_copy_git_diff_idx {
             self.copy_selected_git_diff_path(idx);
@@ -4238,11 +4364,12 @@ impl App {
             return;
         }
 
-        // -5. GitDiff modal mouse hover, click select, stage, commit, refresh, copy path, wheel scroll
+        // -5. GitDiff modal mouse hover, click select, log toggle, stage, commit, refresh, copy, wheel scroll
         if let ModalState::GitDiff {
             selected,
             file_scroll,
             diff_scroll,
+            log_mode,
             ref commit_input,
             hover_target,
         } = self.modal
@@ -4250,7 +4377,11 @@ impl App {
             let is_committing = commit_input.is_some();
             let commit_draft_snapshot = commit_input.clone();
             let gd = git_diff_modal_rects(self.last_frame);
-            let len = self.git_diff.files.len();
+            let len = if log_mode {
+                self.git_commits.len()
+            } else {
+                self.git_diff.files.len()
+            };
             let list_h = (gd.list.height as usize).max(1);
             let diff_h = (gd.diff.height as usize).max(1);
             let max_diff_scroll = self.git_diff_lines.len().saturating_sub(diff_h);
@@ -4264,9 +4395,11 @@ impl App {
                         } else {
                             None
                         }
-                    } else if in_rect(gd.stage_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.log_toggle_btn, mouse.column, mouse.row) {
+                        Some(17)
+                    } else if !log_mode && in_rect(gd.stage_btn, mouse.column, mouse.row) {
                         Some(14)
-                    } else if in_rect(gd.commit_btn, mouse.column, mouse.row) {
+                    } else if !log_mode && in_rect(gd.commit_btn, mouse.column, mouse.row) {
                         Some(15)
                     } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         Some(13)
@@ -4313,9 +4446,11 @@ impl App {
                         }
                     } else if in_rect(gd.close_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
-                    } else if in_rect(gd.stage_btn, mouse.column, mouse.row) {
+                    } else if in_rect(gd.log_toggle_btn, mouse.column, mouse.row) {
+                        self.toggle_git_diff_log_mode();
+                    } else if !log_mode && in_rect(gd.stage_btn, mouse.column, mouse.row) {
                         self.toggle_stage_git_diff_file(selected);
-                    } else if in_rect(gd.commit_btn, mouse.column, mouse.row) {
+                    } else if !log_mode && in_rect(gd.commit_btn, mouse.column, mouse.row) {
                         if self.git_diff.files.iter().any(|f| f.staged && !f.untracked) {
                             if let ModalState::GitDiff {
                                 commit_input: ci,
@@ -4331,9 +4466,17 @@ impl App {
                         }
                     } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
-                        self.inject_git_diff_file_ref(selected);
+                        if log_mode {
+                            self.inject_git_commit_ref(selected);
+                        } else {
+                            self.inject_git_diff_file_ref(selected);
+                        }
                     } else if in_rect(gd.refresh_btn, mouse.column, mouse.row) {
-                        let sel = self.refresh_git_diff(selected);
+                        let sel = if log_mode {
+                            self.refresh_git_commits(selected)
+                        } else {
+                            self.refresh_git_diff(selected)
+                        };
                         if let ModalState::GitDiff {
                             selected: s,
                             file_scroll: fs,
@@ -4345,16 +4488,28 @@ impl App {
                             *fs = (*fs).min(sel);
                             *ds = 0;
                         }
-                        self.set_toast(format!(
-                            "已刷新 Git 变更 ({} 文件)",
-                            self.git_diff.files.len()
-                        ));
+                        if log_mode {
+                            self.set_toast(format!("已刷新提交历史 ({} 条)", self.git_commits.len()));
+                        } else {
+                            self.set_toast(format!(
+                                "已刷新 Git 变更 ({} 文件)",
+                                self.git_diff.files.len()
+                            ));
+                        }
                     } else if in_rect(gd.copy_btn, mouse.column, mouse.row) {
-                        self.copy_selected_git_diff_path(selected);
+                        if log_mode {
+                            self.copy_selected_git_commit_sha(selected);
+                        } else {
+                            self.copy_selected_git_diff_path(selected);
+                        }
                     } else if in_rect(gd.list, mouse.column, mouse.row) {
                         let idx = file_scroll + (mouse.row - gd.list.y) as usize;
                         if idx < len && idx != selected {
-                            self.load_selected_git_diff_lines(idx);
+                            if log_mode {
+                                self.load_selected_git_commit_lines(idx);
+                            } else {
+                                self.load_selected_git_diff_lines(idx);
+                            }
                             if let ModalState::GitDiff {
                                 selected: s,
                                 diff_scroll: ds,
@@ -5875,6 +6030,7 @@ fn main() -> io::Result<()> {
                     swarm_entries: &app.swarm_entries,
                     media_candidates: &app.media_candidates,
                     git_diff: &app.git_diff,
+                    git_commits: &app.git_commits,
                     git_diff_lines: &app.git_diff_lines,
                     dir_candidates: &app.dir_candidates,
                     project_files: &app.project_files,
