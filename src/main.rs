@@ -38,10 +38,11 @@ use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
 use media::{
     attachments_staging_dir, build_kitty_delete_sequence, capture_desktop_screenshot,
     compose_harness_launch_args_and_prompt, decode_image_to_halfblock, discover_media_candidates,
-    extract_pasted_file_paths, load_banner, load_kitty_image_sequence, load_wallpaper,
-    make_draft_attachment, read_system_clipboard, spawn_system_image_picker,
-    supports_kitty_graphics, ClipboardContent, DraftAttachment, HalfBlockGrid, ImagePickerTarget,
-    MediaCandidate, RenderedBanner, KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
+    extract_pasted_file_paths, load_banner, load_kitty_banner_sequence,
+    load_kitty_image_sequence, load_wallpaper, make_draft_attachment, read_system_clipboard,
+    spawn_system_image_picker, supports_kitty_graphics, ClipboardContent, DraftAttachment,
+    HalfBlockGrid, ImagePickerTarget, MediaCandidate, RenderedBanner, ThemeAccents,
+    KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
 };
 use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
 use notify::{format_duration_short, send_desktop_notification, NotificationGate};
@@ -78,7 +79,7 @@ use ui::{
     file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
     fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
     import_modal_rects, media_modal_rects, palette_modal_rects, prompt_queue_modal_rects,
-    rename_modal_rects, scrollback_modal_rects, settings_modal_rects_for_tab, snippet_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects_for_modal, snippet_modal_rects,
     subshell_modal_rects, swarm_modal_rects, color_to_rgb, resolve_theme_display_name,
     resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
     PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
@@ -240,7 +241,8 @@ struct PendingTitleUpdate {
     started: Instant,
 }
 
-type WallpaperCacheKey = (String, Option<FileStamp>, u8, (u8, u8, u8), u16, u16);
+type WallpaperCacheKey = (String, Option<FileStamp>, u8, ThemeAccents, u16, u16);
+type BannerCacheKey = (String, Option<FileStamp>, u16, u16, bool, ThemeAccents);
 type PendingImagePicker = (ImagePickerTarget, Receiver<Result<Option<PathBuf>, String>>);
 
 struct App {
@@ -265,7 +267,7 @@ struct App {
     draft: DraftInput,
     draft_attachments: Vec<DraftAttachment>,
     draft_banner: RenderedBanner,
-    draft_banner_key: (String, Option<FileStamp>, u16, u16, bool),
+    draft_banner_key: BannerCacheKey,
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
     harness_profile: HarnessProfile,
@@ -370,7 +372,7 @@ impl App {
             draft: DraftInput::default(),
             draft_attachments: Vec::new(),
             draft_banner: RenderedBanner::None,
-            draft_banner_key: (String::new(), None, 0, 0, false),
+            draft_banner_key: (String::new(), None, 0, 0, false, ThemeAccents::default()),
             draft_history,
             draft_hover_btn: None,
             harness_profile,
@@ -413,7 +415,7 @@ impl App {
             active_kitty_image: None,
             active_kitty_banner: None,
             wallpaper_grid: None,
-            wallpaper_key: (String::new(), None, 0, (0, 0, 0), 0, 0),
+            wallpaper_key: (String::new(), None, 0, ThemeAccents::default(), 0, 0),
             media_halfblock: None,
             pending_self_update: None,
             pending_image_picker: None,
@@ -743,8 +745,23 @@ impl App {
         true
     }
 
+    fn theme_accents_for(&self, theme_str: &str) -> ThemeAccents {
+        let p = resolve_theme_palette(theme_str, &self.custom_themes);
+        ThemeAccents {
+            bg: color_to_rgb(p.bg_panel),
+            cyan: color_to_rgb(p.accent_cyan),
+            violet: color_to_rgb(p.accent_violet),
+            pink: color_to_rgb(p.accent_pink),
+            working: color_to_rgb(p.status_working),
+        }
+    }
+
     fn refresh_draft_banner(&mut self, main_pane: Rect) {
-        let spec = self.config.banner_image.trim().to_string();
+        let (spec, theme_str) = match &self.modal {
+            ModalState::Settings(sm) => (sm.banner_image.trim().to_string(), sm.theme.as_str()),
+            _ => (self.config.banner_image.trim().to_string(), self.config.theme.as_str()),
+        };
+        let accents = self.theme_accents_for(theme_str);
         let stamp = if spec.is_empty()
             || spec.eq_ignore_ascii_case("none")
             || spec.to_ascii_lowercase().starts_with("preset:")
@@ -758,9 +775,9 @@ impl App {
             .min(main_pane.width.max(4) as u32) as u16;
         let max_rows = self.config.banner_height.clamp(4, 12);
         let kitty = supports_kitty_graphics();
-        let key = (spec.clone(), stamp, max_cols, max_rows, kitty);
+        let key = (spec.clone(), stamp, max_cols, max_rows, kitty, accents);
         if self.draft_banner_key != key {
-            self.draft_banner = load_banner(&spec, max_cols, max_rows, kitty);
+            self.draft_banner = load_banner(&spec, max_cols, max_rows, kitty, accents);
             self.draft_banner_key = key;
             self.active_kitty_banner = None;
         }
@@ -804,7 +821,7 @@ impl App {
                 self.config.theme.as_str(),
             ),
         };
-        let bg_rgb = color_to_rgb(resolve_theme_palette(theme_str, &self.custom_themes).bg_panel);
+        let accents = self.theme_accents_for(theme_str);
         let stamp = if spec.is_empty()
             || spec.eq_ignore_ascii_case("none")
             || spec.to_ascii_lowercase().starts_with("preset:")
@@ -813,9 +830,9 @@ impl App {
         } else {
             file_stamp(&config::expand_tilde(&spec))
         };
-        let key = (spec.clone(), stamp, opacity, bg_rgb, area.width, area.height);
+        let key = (spec.clone(), stamp, opacity, accents, area.width, area.height);
         if self.wallpaper_key != key {
-            self.wallpaper_grid = load_wallpaper(&spec, area.width, area.height, opacity, bg_rgb);
+            self.wallpaper_grid = load_wallpaper(&spec, area.width, area.height, opacity, accents);
             self.wallpaper_key = key;
         }
     }
@@ -3549,6 +3566,16 @@ impl App {
                 }
                 KeyCode::Left | KeyCode::Char('-') | KeyCode::Char('_') if sm.field == 9 => {
                     sm.wallpaper_opacity = sm.wallpaper_opacity.saturating_sub(10).max(15);
+                }
+                KeyCode::Char('r') | KeyCode::Char('R')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    if sm.is_field_modified(sm.field) {
+                        let lbl = sm.reset_field_to_default(sm.field);
+                        toast_msg = Some(format!("已重置「{lbl}」为默认（按 Enter 保存生效）"));
+                    } else {
+                        toast_msg = Some("当前选项已是默认值".to_string());
+                    }
                 }
                 KeyCode::Char('o') | KeyCode::Char('O')
                     if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -6669,7 +6696,7 @@ impl App {
 
         // 2. Settings modal mouse clicks + hover feedback
         if let ModalState::Settings(mut sm) = self.modal.clone() {
-            let sr = settings_modal_rects_for_tab(self.last_frame, sm.tab);
+            let sr = settings_modal_rects_for_modal(self.last_frame, &sm);
             let modal = sr.modal;
             let fields = sr.fields;
             let save_btn = sr.save_btn;
@@ -6694,6 +6721,12 @@ impl App {
                         hovered = Some(30 + ti as u8);
                     } else {
                         for &i in SettingsModal::tab_fields(sm.tab) {
+                            if sr.reset_btns[i].width > 0
+                                && in_rect(sr.reset_btns[i], mouse.column, mouse.row)
+                            {
+                                hovered = Some(40 + i as u8);
+                                break;
+                            }
                             if in_rect(fields[i], mouse.column, mouse.row) {
                                 hovered = Some(i as u8);
                                 break;
@@ -6721,6 +6754,17 @@ impl App {
                         if in_rect(*tr, mouse.column, mouse.row) {
                             sm.set_tab(ti);
                             self.modal = ModalState::Settings(sm);
+                            return;
+                        }
+                    }
+                    for &i in SettingsModal::tab_fields(sm.tab) {
+                        if sr.reset_btns[i].width > 0
+                            && in_rect(sr.reset_btns[i], mouse.column, mouse.row)
+                        {
+                            sm.field = i;
+                            let lbl = sm.reset_field_to_default(i);
+                            self.modal = ModalState::Settings(sm);
+                            self.set_toast(format!("已重置「{lbl}」为默认（按 Enter 保存生效）"));
                             return;
                         }
                     }
@@ -7805,7 +7849,7 @@ fn run_cli_banner(args: &[String]) -> io::Result<()> {
             let Some(raw) = args.get(1) else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "用法: qcin banner set <path|preset:cat|preset:crab|preset:bolt|none>",
+                    "用法: qcin banner set <path|preset:qcin|preset:portal|preset:bolt|preset:crab|preset:cat|none>",
                 ));
             };
             let trimmed = raw.trim();
@@ -7816,7 +7860,7 @@ fn run_cli_banner(args: &[String]) -> io::Result<()> {
                 if !config::BANNER_PRESETS.contains(&lower.as_str()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("未知预设: {trimmed}（可选: preset:cat | preset:crab | preset:bolt）"),
+                        format!("未知预设: {trimmed}（可选: preset:qcin | preset:portal | preset:bolt | preset:crab | preset:cat）"),
                     ));
                 }
                 lower
@@ -7898,7 +7942,7 @@ fn run_cli_wallpaper(args: &[String]) -> io::Result<()> {
             let Some(raw) = args.get(1) else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "用法: qcin wp set <path|preset:nebula|preset:wave|preset:sakura|none> [--opacity <15..100>]",
+                    "用法: qcin wp set <path|preset:aurora|preset:nebula|preset:sunset|preset:sakura|preset:topo|none> [--opacity <15..100>]",
                 ));
             };
             let trimmed = raw.trim();
@@ -7906,13 +7950,18 @@ fn run_cli_wallpaper(args: &[String]) -> io::Result<()> {
                 String::new()
             } else if trimmed.to_ascii_lowercase().starts_with("preset:") {
                 let lower = trimmed.to_ascii_lowercase();
-                if !WALLPAPER_PRESETS.contains(&lower.as_str()) {
+                let canonical = if lower == "preset:wave" {
+                    "preset:topo".to_string()
+                } else {
+                    lower
+                };
+                if !WALLPAPER_PRESETS.contains(&canonical.as_str()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("未知壁纸预设: {trimmed}（可选: preset:nebula | preset:wave | preset:sakura）"),
+                        format!("未知壁纸预设: {trimmed}（可选: preset:aurora | preset:nebula | preset:sunset | preset:sakura | preset:topo）"),
                     ));
                 }
-                lower
+                canonical
             } else {
                 let expanded = config::expand_tilde(trimmed);
                 if !expanded.is_file() {
@@ -8726,7 +8775,12 @@ fn sync_kitty_overlay(
             }
             let mut stdout = io::stdout();
             let _ = write!(stdout, "{}", build_kitty_delete_sequence(image_id));
-            match load_kitty_image_sequence(&path, image_id, rect.width, rect.height) {
+            let seq_res = if image_id == KITTY_BANNER_IMAGE_ID {
+                load_kitty_banner_sequence(&path, image_id, rect.width, rect.height)
+            } else {
+                load_kitty_image_sequence(&path, image_id, rect.width, rect.height)
+            };
+            match seq_res {
                 Ok(seq) => {
                     let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
                     let _ = write!(stdout, "{seq}");

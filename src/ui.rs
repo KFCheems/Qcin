@@ -1297,6 +1297,7 @@ pub struct SettingsModalRects {
     pub modal: Rect,
     pub tabs: [Rect; 3],
     pub fields: [Rect; 11],
+    pub reset_btns: [Rect; 11],
     pub preview_bar: Rect,
     pub banner_browse_btn: Rect,
     pub wallpaper_browse_btn: Rect,
@@ -1309,7 +1310,20 @@ pub fn settings_modal_rects(frame: Rect) -> SettingsModalRects {
     settings_modal_rects_for_tab(frame, 0)
 }
 
+#[cfg(test)]
 pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRects {
+    settings_modal_rects_ex(frame, tab, [false; 11])
+}
+
+pub fn settings_modal_rects_for_modal(frame: Rect, sm: &SettingsModal) -> SettingsModalRects {
+    settings_modal_rects_ex(frame, sm.tab, sm.modified_mask())
+}
+
+fn settings_modal_rects_ex(
+    frame: Rect,
+    tab: usize,
+    modified: [bool; 11],
+) -> SettingsModalRects {
     let modal = centered_rect(78, 78, frame);
     let modal_right = modal.x.saturating_add(modal.width);
     let modal_bottom = modal.y.saturating_add(modal.height);
@@ -1326,7 +1340,7 @@ pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRec
     let mut tabs = [Rect::default(); 3];
     let mut tx = inner_x.saturating_add(1);
     for (i, label) in SettingsModal::TAB_LABELS.iter().enumerate() {
-        let tw = (unicode_width::UnicodeWidthStr::width(*label) as u16 + 6)
+        let tw = (unicode_width::UnicodeWidthStr::width(*label) as u16 + 8)
             .min(right_edge.saturating_sub(tx));
         if tw >= 4 && tab_h > 0 {
             tabs[i] = Rect::new(tx, tab_y, tw, tab_h);
@@ -1335,6 +1349,7 @@ pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRec
     }
 
     let mut fields = [Rect::default(); 11];
+    let mut reset_btns = [Rect::default(); 11];
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let content_top = tab_y.saturating_add(if tab_h > 0 { 2 } else { 1 }).min(modal_bottom);
     let step: u16 = if btn_y.saturating_sub(content_top) >= 10 {
@@ -1347,7 +1362,14 @@ pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRec
     for (row_idx, &fi) in active_fields.iter().enumerate() {
         let fy = content_top.saturating_add((row_idx as u16) * step);
         if fy < btn_y.saturating_sub(1) {
-            fields[fi] = Rect::new(inner_x, fy, inner_w, 1);
+            let r = Rect::new(inner_x, fy, inner_w, 1);
+            fields[fi] = r;
+            let min_w = if fi == 7 || fi == 8 { 46 } else { 30 };
+            if modified[fi] && r.width >= min_w {
+                let rw: u16 = 10;
+                let rx = r.x.saturating_add(r.width.saturating_sub(rw + 1));
+                reset_btns[fi] = Rect::new(rx, r.y, rw, 1);
+            }
             last_fy = fy;
         }
     }
@@ -1363,17 +1385,26 @@ pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRec
         Rect::default()
     };
 
-    let browse_rect = |r: Rect| -> Rect {
+    let browse_rect = |r: Rect, reset_r: Rect| -> Rect {
         if r.height > 0 && r.width >= 32 {
             let bw: u16 = 14;
-            let bx = r.x.saturating_add(r.width.saturating_sub(bw + 1));
-            Rect::new(bx, r.y, bw, 1)
+            let anchor_right = if reset_r.width > 0 {
+                reset_r.x.saturating_sub(1)
+            } else {
+                r.x.saturating_add(r.width.saturating_sub(1))
+            };
+            let bx = anchor_right.saturating_sub(bw);
+            if bx > r.x + 12 {
+                Rect::new(bx, r.y, bw, 1)
+            } else {
+                Rect::default()
+            }
         } else {
             Rect::default()
         }
     };
-    let banner_browse_btn = browse_rect(fields[7]);
-    let wallpaper_browse_btn = browse_rect(fields[8]);
+    let banner_browse_btn = browse_rect(fields[7], reset_btns[7]);
+    let wallpaper_browse_btn = browse_rect(fields[8], reset_btns[8]);
     let btn_h = if btn_y < modal_bottom && inner_w > 0 {
         1
     } else {
@@ -1394,6 +1425,7 @@ pub fn settings_modal_rects_for_tab(frame: Rect, tab: usize) -> SettingsModalRec
         modal,
         tabs,
         fields,
+        reset_btns,
         preview_bar,
         banner_browse_btn,
         wallpaper_browse_btn,
@@ -1418,7 +1450,8 @@ pub struct SettingsModal {
     pub wallpaper_opacity: u8,
     pub desktop_notifications: bool,
     /// Some(0..=10) = field row hover, Some(20) = save, Some(21) = cancel,
-    /// Some(22) = banner browse btn, Some(23) = wallpaper browse btn, Some(30..=32) = tab hover
+    /// Some(22) = banner browse btn, Some(23) = wallpaper browse btn,
+    /// Some(30..=32) = tab hover, Some(40..=50) = per-field reset btn hover
     pub hover_target: Option<u8>,
 }
 
@@ -1447,6 +1480,87 @@ impl SettingsModal {
         let len = active.len() as isize;
         let next = ((pos + delta).rem_euclid(len)) as usize;
         self.field = active[next];
+    }
+
+    pub fn is_field_modified(&self, field: usize) -> bool {
+        let def = QcinConfig::default();
+        match field {
+            0 => self.workspace_dir.trim() != def.workspace_dir.trim(),
+            1 => self.default_harness.trim() != def.default_harness.trim(),
+            2 => self.naming_mode != def.naming.mode,
+            3 => self.custom_base_url.trim() != def.naming.custom_base_url.trim(),
+            4 => self.custom_model.trim() != def.naming.custom_model.trim(),
+            5 => self.custom_api_key_env.trim() != def.naming.custom_api_key_env.trim(),
+            6 => !self.theme.trim().eq_ignore_ascii_case(def.theme.trim()),
+            7 => self.banner_image.trim() != def.banner_image.trim(),
+            8 => self.wallpaper_image.trim() != def.wallpaper_image.trim(),
+            9 => self.wallpaper_opacity != def.wallpaper_opacity,
+            10 => self.desktop_notifications != def.desktop_notifications,
+            _ => false,
+        }
+    }
+
+    pub fn reset_field_to_default(&mut self, field: usize) -> &'static str {
+        let def = QcinConfig::default();
+        match field {
+            0 => {
+                self.workspace_dir = def.workspace_dir;
+                "工作目录"
+            }
+            1 => {
+                self.default_harness = def.default_harness;
+                "默认引擎"
+            }
+            2 => {
+                self.naming_mode = def.naming.mode;
+                "命名模式"
+            }
+            3 => {
+                self.custom_base_url = def.naming.custom_base_url;
+                "自定义地址"
+            }
+            4 => {
+                self.custom_model = def.naming.custom_model;
+                "自定义模型"
+            }
+            5 => {
+                self.custom_api_key_env = def.naming.custom_api_key_env;
+                "API Key 环境变量"
+            }
+            6 => {
+                self.theme = def.theme;
+                "配色主题"
+            }
+            7 => {
+                self.banner_image = def.banner_image;
+                "启动图"
+            }
+            8 => {
+                self.wallpaper_image = def.wallpaper_image;
+                "背景壁纸"
+            }
+            9 => {
+                self.wallpaper_opacity = def.wallpaper_opacity;
+                "壁纸融合度"
+            }
+            10 => {
+                self.desktop_notifications = def.desktop_notifications;
+                "桌面通知"
+            }
+            _ => "选项",
+        }
+    }
+
+    pub fn modified_mask(&self) -> [bool; 11] {
+        let mut mask = [false; 11];
+        for (i, slot) in mask.iter_mut().enumerate() {
+            *slot = self.is_field_modified(i);
+        }
+        mask
+    }
+
+    pub fn tab_has_modifications(&self, tab: usize) -> bool {
+        Self::tab_fields(tab).iter().any(|&fi| self.is_field_modified(fi))
     }
 
     pub fn from_config(cfg: &QcinConfig) -> Self {
@@ -3803,42 +3917,94 @@ fn render_wallpaper_halfblock(frame: &mut Frame, area: Rect, grid: &HalfBlockGri
     }
 }
 
+fn alpha_over(fg: (u8, u8, u8), a: u8, bg: (u8, u8, u8)) -> (u8, u8, u8) {
+    let af = a as u16;
+    let inv = 255 - af;
+    (
+        ((fg.0 as u16 * af + bg.0 as u16 * inv + 127) / 255) as u8,
+        ((fg.1 as u16 * af + bg.1 as u16 * inv + 127) / 255) as u8,
+        ((fg.2 as u16 * af + bg.2 as u16 * inv + 127) / 255) as u8,
+    )
+}
+
+fn color_or(c: Color, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => fallback,
+    }
+}
+
 fn render_halfblock_grid(frame: &mut Frame, area: Rect, grid: &HalfBlockGrid) {
     if area.width == 0 || area.height == 0 || grid.width == 0 || grid.height == 0 {
         return;
     }
+    let fallback_bg = color_to_rgb(pal().bg_panel);
     let ox = area.x + area.width.saturating_sub(grid.width) / 2;
     let oy = area.y + area.height.saturating_sub(grid.height) / 2;
     let buf = frame.buffer_mut();
     let max_rows = grid.height.min(area.height);
     let max_cols = grid.width.min(area.width);
+    let has_alphas = grid.alphas.len() == grid.cells.len();
     for r in 0..max_rows {
         for c in 0..max_cols {
             let idx = (r as usize) * (grid.width as usize) + (c as usize);
             let Some(&(top, bot)) = grid.cells.get(idx) else {
                 continue;
             };
+            let (ta, ba) = if has_alphas {
+                grid.alphas[idx]
+            } else {
+                (255, 255)
+            };
+            if (top.is_none() || ta == 0) && (bot.is_none() || ba == 0) {
+                continue;
+            }
             let Some(cell) = buf.cell_mut((ox + c, oy + r)) else {
                 continue;
             };
-            match (top, bot) {
-                (Some((tr, tg, tb)), Some((br, bg, bb))) => {
-                    cell.set_symbol("▀");
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::Rgb(tr, tg, tb))
-                            .bg(Color::Rgb(br, bg, bb)),
-                    );
+            if has_alphas {
+                let (under_top, under_bot) = match cell.symbol() {
+                    "▀" => (color_or(cell.fg, fallback_bg), color_or(cell.bg, fallback_bg)),
+                    "▄" => (color_or(cell.bg, fallback_bg), color_or(cell.fg, fallback_bg)),
+                    _ => {
+                        let b = color_or(cell.bg, fallback_bg);
+                        (b, b)
+                    }
+                };
+                let out_top = match top {
+                    Some(fg) if ta > 0 => alpha_over(fg, ta, under_top),
+                    _ => under_top,
+                };
+                let out_bot = match bot {
+                    Some(fg) if ba > 0 => alpha_over(fg, ba, under_bot),
+                    _ => under_bot,
+                };
+                cell.set_symbol("▀");
+                cell.set_style(
+                    Style::default()
+                        .fg(Color::Rgb(out_top.0, out_top.1, out_top.2))
+                        .bg(Color::Rgb(out_bot.0, out_bot.1, out_bot.2)),
+                );
+            } else {
+                match (top, bot) {
+                    (Some((tr, tg, tb)), Some((br, bg, bb))) => {
+                        cell.set_symbol("▀");
+                        cell.set_style(
+                            Style::default()
+                                .fg(Color::Rgb(tr, tg, tb))
+                                .bg(Color::Rgb(br, bg, bb)),
+                        );
+                    }
+                    (Some((tr, tg, tb)), None) => {
+                        cell.set_symbol("▀");
+                        cell.set_style(Style::default().fg(Color::Rgb(tr, tg, tb)));
+                    }
+                    (None, Some((br, bg, bb))) => {
+                        cell.set_symbol("▄");
+                        cell.set_style(Style::default().fg(Color::Rgb(br, bg, bb)));
+                    }
+                    (None, None) => {}
                 }
-                (Some((tr, tg, tb)), None) => {
-                    cell.set_symbol("▀");
-                    cell.set_style(Style::default().fg(Color::Rgb(tr, tg, tb)));
-                }
-                (None, Some((br, bg, bb))) => {
-                    cell.set_symbol("▄");
-                    cell.set_style(Style::default().fg(Color::Rgb(br, bg, bb)));
-                }
-                (None, None) => {}
             }
         }
     }
@@ -5200,7 +5366,7 @@ fn draw_settings_modal(
     sm: &SettingsModal,
     custom_themes: &BTreeMap<String, CustomThemeConfig>,
 ) {
-    let sr = settings_modal_rects_for_tab(frame.area(), sm.tab);
+    let sr = settings_modal_rects_for_modal(frame.area(), sm);
     let area = sr.modal;
     let field_rects = sr.fields;
     let save_btn = sr.save_btn;
@@ -5218,7 +5384,7 @@ fn draw_settings_modal(
     );
     frame.render_widget(block, area);
 
-    // Top tab strip
+    // Top tab strip (with subtle • dot on tabs containing modified options)
     for (i, label) in SettingsModal::TAB_LABELS.iter().enumerate() {
         let tr = sr.tabs[i];
         if tr.width == 0 || tr.height == 0 {
@@ -5226,6 +5392,11 @@ fn draw_settings_modal(
         }
         let active = sm.tab == i;
         let hovered = sm.hover_target == Some(30 + i as u8);
+        let mod_dot = if sm.tab_has_modifications(i) {
+            " •"
+        } else {
+            ""
+        };
         let style = if active {
             Style::default()
                 .fg(pal().fg_on_accent())
@@ -5239,8 +5410,10 @@ fn draw_settings_modal(
         } else {
             Style::default().fg(pal().text_muted).bg(pal().bg_modal())
         };
+        let tab_text = format!(" {} {label}{mod_dot} ", i + 1);
+        let (fit, _) = truncate_display_width(&tab_text, tr.width as usize);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(format!(" {} {label} ", i + 1), style))),
+            Paragraph::new(Line::from(Span::styled(fit, style))),
             tr,
         );
     }
@@ -5262,16 +5435,20 @@ fn draw_settings_modal(
     let theme_str = resolve_theme_display_name(&sm.theme, custom_themes);
     let banner_str = match sm.banner_image.trim() {
         "" => "none (极简文字)".to_string(),
-        "preset:cat" => "preset:cat (霓虹猫)".to_string(),
-        "preset:crab" => "preset:crab (Rust 螃蟹)".to_string(),
-        "preset:bolt" => "preset:bolt (Qcin 闪电)".to_string(),
+        "preset:qcin" => "preset:qcin (极光棱镜徽标)".to_string(),
+        "preset:portal" => "preset:portal (星门奇点)".to_string(),
+        "preset:bolt" => "preset:bolt (棱镜闪电)".to_string(),
+        "preset:crab" => "preset:crab (赛博 Ferris)".to_string(),
+        "preset:cat" => "preset:cat (暗夜霓虹猫)".to_string(),
         other => other.to_string(),
     };
     let wallpaper_str = match sm.wallpaper_image.trim() {
         "" => "none (关闭)".to_string(),
-        "preset:nebula" => "preset:nebula (星云)".to_string(),
-        "preset:wave" => "preset:wave (波浪)".to_string(),
-        "preset:sakura" => "preset:sakura (樱花)".to_string(),
+        "preset:aurora" => "preset:aurora (极光冰湖)".to_string(),
+        "preset:nebula" => "preset:nebula (深空星云)".to_string(),
+        "preset:sunset" => "preset:sunset (赛博落日网格)".to_string(),
+        "preset:sakura" => "preset:sakura (月下夜樱)".to_string(),
+        "preset:topo" | "preset:wave" => "preset:topo (主题拓扑波浪)".to_string(),
         other => other.to_string(),
     };
     let filled = ((sm.wallpaper_opacity as usize + 5) / 10).min(10);
@@ -5341,10 +5518,15 @@ fn draw_settings_modal(
             8 if sr.wallpaper_browse_btn.width > 0 => Some((sr.wallpaper_browse_btn, 23u8)),
             _ => None,
         };
+        let reset_btn = sr.reset_btns[i];
+        let right_bound = match (browse_btn, reset_btn.width > 0) {
+            (Some((br, _)), true) => br.x.min(reset_btn.x),
+            (Some((br, _)), false) => br.x,
+            (None, true) => reset_btn.x,
+            (None, false) => r.x.saturating_add(r.width),
+        };
         let label_txt = format!("{prefix}{label}: ");
-        let max_row_w = browse_btn
-            .map(|(br, _)| br.x.saturating_sub(r.x + 1) as usize)
-            .unwrap_or(r.width as usize);
+        let max_row_w = right_bound.saturating_sub(r.x + 1) as usize;
         let label_w = unicode_width::UnicodeWidthStr::width(label_txt.as_str());
         let val_budget = max_row_w.saturating_sub(label_w + 3);
         let (val_fit, _) = truncate_display_width(val, val_budget);
@@ -5373,6 +5555,27 @@ fn draw_settings_modal(
                         .add_modifier(Modifier::BOLD),
                 ))),
                 br,
+            );
+        }
+        if reset_btn.width > 0 && reset_btn.height > 0 {
+            let r_hover = sm.hover_target == Some(40 + i as u8);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "[ ↺ 默认 ]",
+                    Style::default()
+                        .fg(if r_hover {
+                            pal().fg_on_accent()
+                        } else {
+                            pal().status_blocked
+                        })
+                        .bg(if r_hover {
+                            pal().status_blocked
+                        } else {
+                            pal().bg_button()
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                reset_btn,
             );
         }
     }
@@ -5453,7 +5656,7 @@ fn draw_settings_modal(
     if max_x >= hint_x + 16 && cancel_btn.height > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "Tab 切页 · ↑↓ 选行 · Space 切换 · Ctrl+O 选图",
+                "Tab 切页 · ↑↓ 选行 · Space 切换 · Ctrl+O 选图 · Ctrl+R 重置",
                 Style::default().fg(pal().text_muted),
             ))),
             Rect::new(hint_x, cancel_btn.y, max_x - hint_x, 1),
@@ -9308,6 +9511,72 @@ mod tests {
                     assert!(right.x + right.width <= w && right.y + right.height <= h);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn settings_per_field_modified_and_reset_buttons_fit_without_overlap() {
+        let mut sm = SettingsModal::from_config(&QcinConfig::default());
+        for i in 0..11 {
+            assert!(!sm.is_field_modified(i), "default field {i} should not be modified");
+        }
+        assert!(!sm.tab_has_modifications(0));
+        assert!(!sm.tab_has_modifications(1));
+        assert!(!sm.tab_has_modifications(2));
+
+        sm.workspace_dir = "/tmp/custom-ws".to_string();
+        sm.default_harness = "codex".to_string();
+        sm.naming_mode = NamingMode::Custom;
+        sm.custom_base_url = "https://example.com/v1".to_string();
+        sm.custom_model = "gpt-test".to_string();
+        sm.custom_api_key_env = "MY_KEY".to_string();
+        sm.theme = "cyberpunk".to_string();
+        sm.banner_image = "preset:qcin".to_string();
+        sm.wallpaper_image = "preset:aurora".to_string();
+        sm.wallpaper_opacity = 85;
+        sm.desktop_notifications = false;
+
+        for i in 0..11 {
+            assert!(sm.is_field_modified(i), "field {i} should be flagged modified");
+        }
+        assert!(sm.tab_has_modifications(0));
+        assert!(sm.tab_has_modifications(1));
+        assert!(sm.tab_has_modifications(2));
+
+        for (w, h) in [(40u16, 12u16), (80, 24), (100, 32), (120, 40)] {
+            let f = Rect::new(0, 0, w, h);
+            for tab in 0..3 {
+                sm.tab = tab;
+                let sr = settings_modal_rects_for_modal(f, &sm);
+                for &fi in SettingsModal::tab_fields(tab) {
+                    let rb = sr.reset_btns[fi];
+                    assert!(
+                        rb.x + rb.width <= w && rb.y + rb.height <= h,
+                        "reset btn overflow tab {tab} field {fi} at {w}x{h}: {rb:?}"
+                    );
+                    if w >= 80 {
+                        assert_eq!(rb.width, 10, "expected reset btn on modified field {fi} at {w}x{h}");
+                    }
+                }
+                if sr.banner_browse_btn.width > 0 && sr.reset_btns[7].width > 0 {
+                    assert!(
+                        sr.banner_browse_btn.x + sr.banner_browse_btn.width < sr.reset_btns[7].x,
+                        "banner browse overlaps reset btn at {w}x{h}"
+                    );
+                }
+                if sr.wallpaper_browse_btn.width > 0 && sr.reset_btns[8].width > 0 {
+                    assert!(
+                        sr.wallpaper_browse_btn.x + sr.wallpaper_browse_btn.width
+                            < sr.reset_btns[8].x,
+                        "wallpaper browse overlaps reset btn at {w}x{h}"
+                    );
+                }
+            }
+        }
+
+        for i in 0..11 {
+            let _ = sm.reset_field_to_default(i);
+            assert!(!sm.is_field_modified(i), "field {i} should clear after reset");
         }
     }
 }

@@ -26,12 +26,35 @@ pub struct MediaCandidate {
 
 pub type HalfBlockCell = (Option<(u8, u8, u8)>, Option<(u8, u8, u8)>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeAccents {
+    pub bg: (u8, u8, u8),
+    pub cyan: (u8, u8, u8),
+    pub violet: (u8, u8, u8),
+    pub pink: (u8, u8, u8),
+    pub working: (u8, u8, u8),
+}
+
+impl Default for ThemeAccents {
+    fn default() -> Self {
+        Self {
+            bg: (16, 18, 26),
+            cyan: (56, 217, 255),
+            violet: (186, 130, 255),
+            pink: (255, 105, 180),
+            working: (74, 242, 161),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HalfBlockGrid {
     pub width: u16,
     pub height: u16,
     /// Row-major `width * height` cells: `(top_pixel_rgb, bottom_pixel_rgb)`.
     pub cells: Vec<HalfBlockCell>,
+    /// Optional parallel `(top_alpha, bottom_alpha)` (`0..=255`). Empty means opaque (`255`).
+    pub alphas: Vec<(u8, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,39 +69,173 @@ pub enum RenderedBanner {
     TextArt(Vec<String>),
 }
 
+fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
+    (
+        (a.0 as f32 + (b.0 as f32 - a.0 as f32) * t).round().clamp(0.0, 255.0) as u8,
+        (a.1 as f32 + (b.1 as f32 - a.1 as f32) * t).round().clamp(0.0, 255.0) as u8,
+        (a.2 as f32 + (b.2 as f32 - a.2 as f32) * t).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
 fn boost_and_blend_rgb(rgb: (u8, u8, u8), bg: (u8, u8, u8), weight: f32) -> (u8, u8, u8) {
     let w = weight.clamp(0.0, 1.0);
     let r = rgb.0 as f32;
     let g = rgb.1 as f32;
     let b = rgb.2 as f32;
     let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    let sat = 1.08f32;
-    let br = (lum + (r - lum) * sat).clamp(0.0, 255.0);
-    let bgc = (lum + (g - lum) * sat).clamp(0.0, 255.0);
-    let bb = (lum + (b - lum) * sat).clamp(0.0, 255.0);
-    let out_r = (bg.0 as f32 + (br - bg.0 as f32) * w).round().clamp(0.0, 255.0) as u8;
-    let out_g = (bg.1 as f32 + (bgc - bg.1 as f32) * w).round().clamp(0.0, 255.0) as u8;
-    let out_b = (bg.2 as f32 + (bb - bg.2 as f32) * w).round().clamp(0.0, 255.0) as u8;
+    let sat = 1.12f32;
+    let sr = (lum + (r - lum) * sat).clamp(0.0, 255.0);
+    let sg = (lum + (g - lum) * sat).clamp(0.0, 255.0);
+    let sb = (lum + (b - lum) * sat).clamp(0.0, 255.0);
+    // Gentle 7% ambient harmony toward active theme bg so artwork feels truly embedded
+    let hr = sr + (bg.0 as f32 - sr) * 0.07;
+    let hg = sg + (bg.1 as f32 - sg) * 0.07;
+    let hb = sb + (bg.2 as f32 - sb) * 0.07;
+    let out_r = (bg.0 as f32 + (hr - bg.0 as f32) * w).round().clamp(0.0, 255.0) as u8;
+    let out_g = (bg.1 as f32 + (hg - bg.1 as f32) * w).round().clamp(0.0, 255.0) as u8;
+    let out_b = (bg.2 as f32 + (hb - bg.2 as f32) * w).round().clamp(0.0, 255.0) as u8;
     (out_r, out_g, out_b)
 }
 
-fn edge_fade(col: u32, row: u32, w: u32, h: u32) -> f32 {
+/// Gentle 3x3 unsharp mask preserving alpha so downsampled 4K art stays razor sharp.
+fn apply_micro_contrast(img: &image::RgbaImage, strength: f32) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 3 || h < 3 || strength <= 0.0 {
+        return img.clone();
+    }
+    let s = strength.clamp(0.0, 0.8);
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let c = img.get_pixel(x, y);
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+            return *c;
+        }
+        let mut sr = 0i32;
+        let mut sg = 0i32;
+        let mut sb = 0i32;
+        let n = [
+            img.get_pixel(x - 1, y),
+            img.get_pixel(x + 1, y),
+            img.get_pixel(x, y - 1),
+            img.get_pixel(x, y + 1),
+        ];
+        for p in n {
+            sr += p[0] as i32;
+            sg += p[1] as i32;
+            sb += p[2] as i32;
+        }
+        let ar = sr as f32 * 0.25;
+        let ag = sg as f32 * 0.25;
+        let ab = sb as f32 * 0.25;
+        image::Rgba([
+            (c[0] as f32 + (c[0] as f32 - ar) * s).round().clamp(0.0, 255.0) as u8,
+            (c[1] as f32 + (c[1] as f32 - ag) * s).round().clamp(0.0, 255.0) as u8,
+            (c[2] as f32 + (c[2] as f32 - ab) * s).round().clamp(0.0, 255.0) as u8,
+            c[3],
+        ])
+    })
+}
+
+/// Smooth superellipse (`|nx|^4 + |ny|^4`) feather mask giving custom banners floating
+/// rounded-edge integration with zero harsh rectangular boundaries.
+fn squircle_mask_alpha(x: u32, y: u32, w: u32, h: u32) -> f32 {
     let nx = if w > 1 {
-        (col as f32 / (w - 1) as f32) * 2.0 - 1.0
+        (x as f32 / (w - 1) as f32) * 2.0 - 1.0
     } else {
         0.0
     };
     let ny = if h > 1 {
-        (row as f32 / (h - 1) as f32) * 2.0 - 1.0
+        (y as f32 / (h - 1) as f32) * 2.0 - 1.0
     } else {
         0.0
     };
+    let d = nx.abs().powi(4) + ny.abs().powi(4);
+    if d <= 0.72 {
+        1.0
+    } else if d >= 1.05 {
+        0.0
+    } else {
+        let t = ((d - 0.72) / (1.05 - 0.72)).clamp(0.0, 1.0);
+        // Smoothstep fade
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Soft 4-edge melt into theme bg plus gentle Gaussian Focus-Halo softening behind the
+/// central Draft composer box so both artwork and input stay crisp and legible.
+fn focus_halo_factor(col: u32, row: u32, w: u32, h: u32) -> f32 {
+    let u = if w > 1 { col as f32 / (w - 1) as f32 } else { 0.5 };
+    let v = if h > 1 { row as f32 / (h - 1) as f32 } else { 0.5 };
+    let nx = u * 2.0 - 1.0;
+    let ny = v * 2.0 - 1.0;
     let d = nx.abs().max(ny.abs());
-    if d <= 0.88 {
+    let edge = if d <= 0.84 {
         1.0
     } else {
-        let t = ((d - 0.88) / 0.12).clamp(0.0, 1.0);
-        1.0 - t * 0.75
+        let t = ((d - 0.84) / 0.16).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t) * 0.88
+    };
+    let dx = (u - 0.50) / 0.34;
+    let dy = (v - 0.64) / 0.22;
+    let halo = 1.0 - 0.24 * (-(dx * dx + dy * dy)).exp();
+    edge * halo
+}
+
+fn rgba_to_alpha_halfblock(img: &image::RgbaImage) -> HalfBlockGrid {
+    let w = img.width() as u16;
+    let h_px = img.height();
+    let grid_h = h_px.div_ceil(2) as u16;
+    let cap = (w as usize) * (grid_h as usize);
+    let mut cells = Vec::with_capacity(cap);
+    let mut alphas = Vec::with_capacity(cap);
+    for gr in 0..grid_h {
+        let ty = (gr as u32) * 2;
+        let by = ty + 1;
+        for gc in 0..w {
+            let tp = img.get_pixel(gc as u32, ty);
+            let (top, ta) = if tp[3] >= 10 {
+                (Some((tp[0], tp[1], tp[2])), tp[3])
+            } else {
+                (None, 0)
+            };
+            let (bot, ba) = if by < h_px {
+                let bp = img.get_pixel(gc as u32, by);
+                if bp[3] >= 10 {
+                    (Some((bp[0], bp[1], bp[2])), bp[3])
+                } else {
+                    (None, 0)
+                }
+            } else {
+                (None, 0)
+            };
+            cells.push((top, bot));
+            alphas.push((ta, ba));
+        }
+    }
+    HalfBlockGrid {
+        width: w,
+        height: grid_h,
+        cells,
+        alphas,
+    }
+}
+
+fn fast_two_stage_resize(
+    img: &image::RgbaImage,
+    tw: u32,
+    th: u32,
+) -> image::RgbaImage {
+    let (sw, sh) = img.dimensions();
+    if sw > tw.saturating_mul(3) && sh > th.saturating_mul(3) {
+        let mid = image::imageops::resize(
+            img,
+            tw.saturating_mul(2).max(1),
+            th.saturating_mul(2).max(1),
+            FilterType::Triangle,
+        );
+        image::imageops::resize(&mid, tw.max(1), th.max(1), FilterType::Lanczos3)
+    } else {
+        image::imageops::resize(img, tw.max(1), th.max(1), FilterType::Lanczos3)
     }
 }
 
@@ -97,13 +254,13 @@ fn blend_wallpaper_rgba_to_halfblock(
         if p[3] < 24 {
             return None;
         }
-        let fade = edge_fade(px, py, iw, ih);
+        let fade = focus_halo_factor(px, py, iw, ih);
         let w = (p[3] as f32 / 255.0) * alpha_base * fade;
         let rgb = boost_and_blend_rgb((p[0], p[1], p[2]), bg_rgb, w);
         let dist = (rgb.0 as i32 - bg_rgb.0 as i32).abs()
             + (rgb.1 as i32 - bg_rgb.1 as i32).abs()
             + (rgb.2 as i32 - bg_rgb.2 as i32).abs();
-        (dist >= 6).then_some(rgb)
+        (dist >= 5).then_some(rgb)
     };
 
     let mut cells = Vec::with_capacity((cols as usize) * (rows as usize));
@@ -122,46 +279,123 @@ fn blend_wallpaper_rgba_to_halfblock(
         width: cols,
         height: rows,
         cells,
+        alphas: Vec::new(),
     }
 }
 
-fn generate_preset_wallpaper_rgba(preset: &str, w: u32, h: u32) -> Option<image::RgbaImage> {
+fn generate_preset_wallpaper_rgba(
+    preset: &str,
+    w: u32,
+    h: u32,
+    theme: ThemeAccents,
+) -> Option<image::RgbaImage> {
     let w = w.max(1);
     let h = h.max(1);
     let wf = w as f32;
     let hf = h as f32;
     match preset.trim().to_ascii_lowercase().as_str() {
-        "preset:nebula" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
-            let nx = (x as f32 / wf) * 2.0 - 1.0;
-            let ny = (y as f32 / hf) * 2.0 - 1.0;
-            let r = (nx * nx + ny * ny).sqrt();
-            let theta = ny.atan2(nx);
-            let arm1 = ((theta * 2.0 - r * 7.2).cos() * 0.5 + 0.5).powf(2.6);
-            let arm2 = ((theta * 2.0 - r * 7.2 + std::f32::consts::PI).cos() * 0.5 + 0.5)
-                .powf(2.8);
-            let core = (-r * r * 3.8).exp();
-            let ring = (-((r - 0.56).powi(2)) * 28.0).exp();
-            let hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
-            let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
-            let star = if (hash & 0x7f) == 0 {
-                0.95
-            } else if (hash & 0x3f) == 1 {
-                0.45
+        "preset:aurora" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
+            let u = x as f32 / wf;
+            let v = y as f32 / hf;
+            let ridge_far =
+                0.62 - 0.08 * (u * 5.2 + 0.5).sin().abs() - 0.03 * (u * 13.7 + 1.1).cos();
+            let ridge_near =
+                0.69 - 0.05 * (u * 8.4 + 2.3).sin().abs() - 0.025 * (u * 19.3).sin();
+            let horizon = 0.72f32;
+            let star_hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
+            let star_hash = (star_hash ^ (star_hash >> 13)).wrapping_mul(1_274_126_177);
+            let star = if v < ridge_far && (star_hash & 0x7f) == 0 {
+                0.92
+            } else if v < ridge_far && (star_hash & 0x3f) == 1 {
+                0.42
             } else {
                 0.0
             };
-            let falloff = (1.0 - r * 0.72).clamp(0.0, 1.0);
-            let cr = (arm1 * 56.0 + arm2 * 255.0 + ring * 186.0 + core * 140.0 + star * 245.0)
+            let curtain = |uu: f32, vv: f32| -> (f32, f32, f32, f32) {
+                let fold1 = 0.28 + 0.09 * (uu * 5.5 + 0.4).sin() + 0.04 * (uu * 12.0).cos();
+                let fold2 = 0.36 + 0.11 * (uu * 4.2 + 2.1).cos() + 0.05 * (uu * 9.8 + 0.7).sin();
+                let rays = ((uu * 46.0 + (vv * 3.0).sin() * 2.2).sin() * 0.5 + 0.5).powf(2.1);
+                let b1 = (-((vv - fold1) * 5.8).powi(2)).exp() * (0.45 + 0.55 * rays);
+                let b2 = (-((vv - fold2) * 5.0).powi(2)).exp() * (0.4 + 0.6 * rays);
+                let mix1 = lerp_rgb(theme.working, theme.cyan, (uu * 1.15).clamp(0.0, 1.0));
+                let mix2 = lerp_rgb(theme.cyan, theme.violet, (uu * 1.4 - 0.15).clamp(0.0, 1.0));
+                let cr = mix1.0 as f32 * b1 + mix2.0 as f32 * b2 * 0.85;
+                let cg = mix1.1 as f32 * b1 + mix2.1 as f32 * b2 * 0.85;
+                let cb = mix1.2 as f32 * b1 + mix2.2 as f32 * b2 * 0.85;
+                let a = (b1 * 0.78 + b2 * 0.62).clamp(0.0, 1.0);
+                (cr, cg, cb, a)
+            };
+            if v >= horizon {
+                // Rippled lake reflection of aurora curtains
+                let rv = (horizon - (v - horizon) * 1.25).clamp(0.05, horizon);
+                let ripple = (v * 90.0 + (u * 20.0).sin() * 1.5).sin() * 0.012;
+                let (cr, cg, cb, a) = curtain((u + ripple).clamp(0.0, 1.0), rv);
+                let fade = (1.0 - (v - horizon) / 0.35).clamp(0.25, 1.0);
+                image::Rgba([
+                    (cr * 0.68 * fade).clamp(0.0, 255.0) as u8,
+                    (cg * 0.72 * fade).clamp(0.0, 255.0) as u8,
+                    (cb * 0.80 * fade).clamp(0.0, 255.0) as u8,
+                    (a * 0.72 * fade * 255.0).clamp(0.0, 255.0) as u8,
+                ])
+            } else if v >= ridge_near {
+                // Dark foreground silhouette
+                image::Rgba([theme.bg.0, theme.bg.1, theme.bg.2, 220])
+            } else if v >= ridge_far {
+                // Misty mid-range mountain silhouette tinted subtly by aurora
+                let ridge_c = lerp_rgb(theme.bg, theme.violet, 0.24);
+                image::Rgba([ridge_c.0, ridge_c.1, ridge_c.2, 185])
+            } else {
+                let (cr, cg, cb, a) = curtain(u, v);
+                let sr = (cr + star * 240.0).clamp(0.0, 255.0) as u8;
+                let sg = (cg + star * 248.0).clamp(0.0, 255.0) as u8;
+                let sb = (cb + star * 255.0).clamp(0.0, 255.0) as u8;
+                let sa = (a + star).clamp(0.0, 1.0);
+                image::Rgba([sr, sg, sb, (sa * 255.0) as u8])
+            }
+        })),
+        "preset:nebula" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
+            let nx = (x as f32 / wf) * 2.0 - 1.0;
+            let ny = (y as f32 / hf) * 2.0 - 1.0;
+            let warp_x = nx + 0.14 * (ny * 3.8).sin();
+            let warp_y = ny + 0.14 * (nx * 3.4).cos();
+            let r = (warp_x * warp_x + warp_y * warp_y).sqrt();
+            let theta = warp_y.atan2(warp_x);
+            let arm1 = ((theta * 2.0 - r * 7.6).cos() * 0.5 + 0.5).powf(2.4);
+            let arm2 = ((theta * 2.0 - r * 7.6 + std::f32::consts::PI).cos() * 0.5 + 0.5)
+                .powf(2.6);
+            let core = (-r * r * 4.2).exp();
+            let ring = (-((r - 0.55).powi(2)) * 34.0).exp();
+            let hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
+            let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+            let star = if (hash & 0x7f) == 0 {
+                0.98
+            } else if (hash & 0x3f) == 1 {
+                0.48
+            } else {
+                0.0
+            };
+            let falloff = (1.0 - r * 0.68).clamp(0.0, 1.0);
+            let cr = (arm1 * theme.cyan.0 as f32
+                + arm2 * theme.pink.0 as f32
+                + ring * theme.violet.0 as f32
+                + core * 225.0)
                 * falloff
-                + star * 120.0;
-            let cg = (arm1 * 217.0 + arm2 * 105.0 + ring * 130.0 + core * 180.0 + star * 248.0)
+                + star * 245.0;
+            let cg = (arm1 * theme.cyan.1 as f32
+                + arm2 * theme.pink.1 as f32
+                + ring * theme.violet.1 as f32
+                + core * 235.0)
                 * falloff
-                + star * 120.0;
-            let cb = (arm1 * 255.0 + arm2 * 180.0 + ring * 255.0 + core * 255.0 + star * 255.0)
+                + star * 248.0;
+            let cb = (arm1 * theme.cyan.2 as f32
+                + arm2 * theme.pink.2 as f32
+                + ring * theme.violet.2 as f32
+                + core * 255.0)
                 * falloff
-                + star * 135.0;
-            let intensity = ((arm1 * 0.55 + arm2 * 0.50 + ring * 0.48 + core * 0.65) * falloff + star)
-                .clamp(0.0, 1.0);
+                + star * 255.0;
+            let intensity =
+                ((arm1 * 0.58 + arm2 * 0.52 + ring * 0.48 + core * 0.72) * falloff + star)
+                    .clamp(0.0, 1.0);
             image::Rgba([
                 cr.clamp(0.0, 255.0) as u8,
                 cg.clamp(0.0, 255.0) as u8,
@@ -169,51 +403,83 @@ fn generate_preset_wallpaper_rgba(preset: &str, w: u32, h: u32) -> Option<image:
                 (intensity * 255.0) as u8,
             ])
         })),
-        "preset:wave" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
+        "preset:sunset" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
             let u = x as f32 / wf;
             let v = y as f32 / hf;
-            let c1 = 0.28 + 0.09 * (u * 7.5).sin() + 0.04 * (u * 15.0 + 0.8).cos();
-            let c2 = 0.48 + 0.11 * (u * 5.8 + 1.9).sin() + 0.05 * (u * 12.2).cos();
-            let c3 = 0.70 + 0.08 * (u * 8.4 + 3.4).sin() + 0.04 * (u * 19.0 + 0.4).sin();
-            let w1 = (-((v - c1) * 18.0).powi(2)).exp();
-            let w2 = (-((v - c2) * 15.0).powi(2)).exp();
-            let w3 = (-((v - c3) * 13.0).powi(2)).exp();
-            let fill = if v > c2 {
-                ((v - c2) * 1.4).clamp(0.0, 0.35)
+            let horizon = 0.58f32;
+            if v < horizon {
+                // Retro synthwave sun + glowing sky band
+                let sx = (u - 0.5) * 1.9;
+                let sy = (v - 0.44) * 1.0;
+                let sr = (sx * sx + sy * sy).sqrt();
+                let sun_mask = sr < 0.27;
+                let scan_gap = v > 0.40 && (((v - 0.40) * 58.0).fract() > 0.58);
+                let sky_glow = (-((v - horizon) * 4.2).powi(2)).exp();
+                let sun_halo = (-sr * sr * 9.0).exp() * 0.65;
+                if sun_mask && !scan_gap {
+                    let t = ((v - 0.17) / 0.41).clamp(0.0, 1.0);
+                    let sc = lerp_rgb((255, 224, 96), theme.pink, t);
+                    image::Rgba([sc.0, sc.1, sc.2, 245])
+                } else {
+                    let cr = theme.pink.0 as f32 * sky_glow * 0.55
+                        + theme.violet.0 as f32 * (0.18 + sun_halo * 0.6)
+                        + 255.0 * sun_halo * 0.35;
+                    let cg = theme.pink.1 as f32 * sky_glow * 0.35
+                        + theme.violet.1 as f32 * (0.16 + sun_halo * 0.4)
+                        + 170.0 * sun_halo * 0.25;
+                    let cb = theme.violet.2 as f32 * (0.45 + sky_glow * 0.4)
+                        + theme.cyan.2 as f32 * sun_halo * 0.25;
+                    let a = (sky_glow * 0.72 + sun_halo * 0.65).clamp(0.0, 1.0);
+                    image::Rgba([
+                        cr.clamp(0.0, 255.0) as u8,
+                        cg.clamp(0.0, 255.0) as u8,
+                        cb.clamp(0.0, 255.0) as u8,
+                        (a * 255.0) as u8,
+                    ])
+                }
             } else {
-                0.0
-            };
-            let horizon = (-((v - 0.52) * 4.5).powi(2)).exp() * 0.25;
-            let grid_line = if v > c1 && ((u * 24.0).fract() < 0.08 || (v * 14.0).fract() < 0.09) {
-                0.24
-            } else {
-                0.0
-            };
-            let r = w1 * 56.0 + w2 * 186.0 + w3 * 255.0 + fill * 120.0 + horizon * 190.0 + grid_line * 140.0;
-            let g = w1 * 217.0 + w2 * 130.0 + w3 * 105.0 + fill * 60.0 + horizon * 110.0 + grid_line * 190.0;
-            let b = w1 * 255.0 + w2 * 255.0 + w3 * 180.0 + fill * 195.0 + horizon * 235.0 + grid_line * 255.0;
-            let a = (w1 * 0.9 + w2 * 0.85 + w3 * 0.95 + fill + horizon + grid_line).clamp(0.0, 1.0);
-            image::Rgba([
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-                (a * 255.0) as u8,
-            ])
+                // Perspective neon grid receding toward the horizon
+                let depth = ((v - horizon) / (1.0 - horizon)).max(0.015);
+                let persp_x = (u - 0.5) / depth;
+                let gx = (persp_x * 2.8).fract().abs();
+                let gz = (1.1 / depth).fract();
+                let line_x = (gx < 0.08 || gx > 0.92) as u8 as f32;
+                let line_z = (gz < 0.14 || gz > 0.86) as u8 as f32;
+                let grid = (line_x + line_z).clamp(0.0, 1.0);
+                let h_edge = (-(v - horizon).abs() * 34.0).exp();
+                let c = lerp_rgb(theme.violet, theme.cyan, depth.clamp(0.0, 1.0));
+                let r = c.0 as f32 * (grid * 0.85 + 0.12) + theme.pink.0 as f32 * h_edge * 0.85;
+                let g = c.1 as f32 * (grid * 0.85 + 0.10) + theme.pink.1 as f32 * h_edge * 0.65;
+                let b = c.2 as f32 * (grid * 0.95 + 0.16) + theme.cyan.2 as f32 * h_edge * 0.55;
+                let a = (grid * (0.35 + 0.55 * depth) + h_edge * 0.8 + 0.12).clamp(0.0, 1.0);
+                image::Rgba([
+                    r.clamp(0.0, 255.0) as u8,
+                    g.clamp(0.0, 255.0) as u8,
+                    b.clamp(0.0, 255.0) as u8,
+                    (a * 255.0) as u8,
+                ])
+            }
         })),
         "preset:sakura" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
             let u = x as f32 / wf;
             let v = y as f32 / hf;
-            let wind = ((u * 6.0 - v * 4.5).sin() * 0.5 + 0.5).powf(2.4);
-            let wind2 = ((u * 10.0 - v * 7.0 + 1.7).cos() * 0.5 + 0.5).powf(3.2);
+            // Moon halo in upper right
+            let mdx = (u - 0.78) * 1.6;
+            let mdy = v - 0.24;
+            let md = (mdx * mdx + mdy * mdy).sqrt();
+            let moon = if md < 0.12 { 1.0 } else { 0.0 };
+            let moon_halo = (-md * md * 14.0).exp() * 0.55;
+            let wind = ((u * 5.8 - v * 4.2).sin() * 0.5 + 0.5).powf(2.4);
+            let wind2 = ((u * 9.5 - v * 6.5 + 1.7).cos() * 0.5 + 0.5).powf(3.0);
             let mut petal = 0.0f32;
             let mut ice = 0.0f32;
-            for i in 0..18u32 {
+            for i in 0..22u32 {
                 let fi = i as f32;
-                let px = ((fi * 0.618_034 + 0.13) % 1.0) * 0.92 + 0.04;
-                let py = ((fi * 0.381_966 + 0.21) % 1.0) * 0.88 + 0.06;
+                let px = ((fi * 0.618_034 + 0.11) % 1.0) * 0.94 + 0.03;
+                let py = ((fi * 0.381_966 + 0.19) % 1.0) * 0.90 + 0.05;
                 let dx = u - px;
                 let dy = v - py;
-                let rad = 0.032 + (i % 4) as f32 * 0.012;
+                let rad = 0.026 + (i % 4) as f32 * 0.011;
                 let d = (-(dx * dx + dy * dy) / (rad * rad)).exp();
                 if i % 3 == 0 {
                     ice += d * 0.85;
@@ -221,10 +487,10 @@ fn generate_preset_wallpaper_rgba(preset: &str, w: u32, h: u32) -> Option<image:
                     petal += d;
                 }
             }
-            let r = wind * 255.0 * 0.55 + wind2 * 205.0 * 0.45 + petal * 255.0 + ice * 148.0;
-            let g = wind * 148.0 * 0.55 + wind2 * 166.0 * 0.45 + petal * 150.0 + ice * 226.0;
-            let b = wind * 198.0 * 0.55 + wind2 * 247.0 * 0.45 + petal * 202.0 + ice * 255.0;
-            let a = (wind * 0.38 + wind2 * 0.32 + petal * 0.78 + ice * 0.65).clamp(0.0, 1.0);
+            let r = wind * 255.0 * 0.52 + wind2 * 212.0 * 0.42 + petal * 255.0 + ice * 148.0 + moon * 255.0 + moon_halo * 240.0;
+            let g = wind * 148.0 * 0.52 + wind2 * 168.0 * 0.42 + petal * 150.0 + ice * 224.0 + moon * 244.0 + moon_halo * 216.0;
+            let b = wind * 198.0 * 0.52 + wind2 * 247.0 * 0.42 + petal * 204.0 + ice * 255.0 + moon * 238.0 + moon_halo * 232.0;
+            let a = (wind * 0.34 + wind2 * 0.28 + petal * 0.82 + ice * 0.66 + moon * 0.95 + moon_halo * 0.6).clamp(0.0, 1.0);
             image::Rgba([
                 r.clamp(0.0, 255.0) as u8,
                 g.clamp(0.0, 255.0) as u8,
@@ -232,12 +498,35 @@ fn generate_preset_wallpaper_rgba(preset: &str, w: u32, h: u32) -> Option<image:
                 (a * 255.0) as u8,
             ])
         })),
+        "preset:topo" | "preset:wave" => Some(image::RgbaImage::from_fn(w, h, |x, y| {
+            let u = x as f32 / wf;
+            let v = y as f32 / hf;
+            // Multi-octave topographic elevation contour field tinted by active theme
+            let elev = 0.5
+                + 0.24 * (u * 5.2 + (v * 3.1).sin()).sin()
+                + 0.19 * (v * 6.4 - (u * 2.8).cos()).cos()
+                + 0.11 * ((u + v) * 9.5).sin();
+            let band = (elev * 10.0).fract();
+            let line = (-((band - 0.5).abs() * 14.0).powi(2)).exp();
+            let major = if ((elev * 5.0).fract() - 0.5).abs() < 0.08 {
+                0.35
+            } else {
+                0.0
+            };
+            let grad = lerp_rgb(
+                lerp_rgb(theme.cyan, theme.violet, u.clamp(0.0, 1.0)),
+                theme.pink,
+                (v * 0.75).clamp(0.0, 1.0),
+            );
+            let intensity = (line * 0.82 + major + elev * 0.14).clamp(0.0, 1.0);
+            image::Rgba([grad.0, grad.1, grad.2, (intensity * 240.0) as u8])
+        })),
         _ => None,
     }
 }
 
 /// Decode a PNG / JPEG / BMP image into a sharp, terminal-blended TrueColor half-block (`▀`)
-/// wallpaper using centered cover-crop matching terminal cell visual aspect ratio (1:2).
+/// wallpaper using Lanczos3 resampling, micro-contrast clarity, and Focus-Halo depth-of-field.
 pub fn decode_image_to_wallpaper(
     path: &Path,
     cols: u16,
@@ -279,8 +568,9 @@ pub fn decode_image_to_wallpaper(
 
     let tw = (cols as u32).max(1);
     let th = ((rows as u32) * 2).max(1);
-    let resized = image::imageops::resize(&cropped, tw, th, FilterType::CatmullRom);
-    Ok(blend_wallpaper_rgba_to_halfblock(&resized, cols, rows, opacity, bg_rgb))
+    let resized = fast_two_stage_resize(&cropped, tw, th);
+    let crisp = apply_micro_contrast(&resized, 0.28);
+    Ok(blend_wallpaper_rgba_to_halfblock(&crisp, cols, rows, opacity, bg_rgb))
 }
 
 /// Load a DIY wallpaper (preset name or PNG/JPG/BMP path) blended softly into the terminal.
@@ -289,7 +579,7 @@ pub fn load_wallpaper(
     cols: u16,
     rows: u16,
     opacity: u8,
-    bg_rgb: (u8, u8, u8),
+    theme: ThemeAccents,
 ) -> Option<HalfBlockGrid> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || cols < 8 || rows < 4 {
@@ -297,14 +587,14 @@ pub fn load_wallpaper(
     }
     let tw = cols as u32;
     let th = (rows as u32) * 2;
-    if let Some(rgba) = generate_preset_wallpaper_rgba(trimmed, tw, th) {
-        return Some(blend_wallpaper_rgba_to_halfblock(&rgba, cols, rows, opacity, bg_rgb));
+    if let Some(rgba) = generate_preset_wallpaper_rgba(trimmed, tw, th, theme) {
+        return Some(blend_wallpaper_rgba_to_halfblock(&rgba, cols, rows, opacity, theme.bg));
     }
     let path = crate::config::expand_tilde(trimmed);
     if !path.is_file() || !is_decodable_image_path(&path) {
         return None;
     }
-    decode_image_to_wallpaper(&path, cols, rows, opacity, bg_rgb).ok()
+    decode_image_to_wallpaper(&path, cols, rows, opacity, theme.bg).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,6 +1001,91 @@ pub fn load_kitty_image_sequence(
     Ok(build_kitty_png_sequence(&png_buf, image_id, fc, fr))
 }
 
+/// Load a PNG / JPEG / BMP file and generate a squircle-feathered Kitty Graphics banner
+/// so custom start-screen images float cleanly with soft transparent rounded corners.
+pub fn load_kitty_banner_sequence(
+    path: &Path,
+    image_id: u32,
+    cols: u16,
+    rows: u16,
+) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("读取启动图失败: {e}"))?;
+    if meta.len() > MAX_PNG_BYTES {
+        return Err("启动图超过 16 MB 限制".to_string());
+    }
+    let raw = fs::read(path).map_err(|e| format!("读取启动图失败: {e}"))?;
+    let mut rgba = ImageReader::new(Cursor::new(&raw))
+        .with_guessed_format()
+        .map_err(|e| format!("识别启动图格式失败: {e}"))?
+        .decode()
+        .map_err(|e| format!("解码启动图失败: {e}"))?
+        .to_rgba8();
+    let (sw, sh) = rgba.dimensions();
+    if sw == 0 || sh == 0 {
+        return Err("启动图尺寸无效".to_string());
+    }
+    let max_dim = 512u32;
+    if sw > max_dim || sh > max_dim {
+        let scale = (max_dim as f64) / (sw.max(sh) as f64);
+        let tw = ((sw as f64 * scale).round() as u32).max(1);
+        let th = ((sh as f64 * scale).round() as u32).max(1);
+        rgba = fast_two_stage_resize(&rgba, tw, th);
+    }
+    let (rw, rh) = rgba.dimensions();
+    for y in 0..rh {
+        for x in 0..rw {
+            let p = rgba.get_pixel_mut(x, y);
+            let m = squircle_mask_alpha(x, y, rw, rh);
+            p[3] = ((p[3] as f32) * m).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let (fc, fr) = fit_kitty_dims(rw, rh, cols.max(4), rows.max(2));
+    let mut png_buf: Vec<u8> = Vec::new();
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
+        .map_err(|e| format!("编码启动图 PNG 失败: {e}"))?;
+    Ok(build_kitty_png_sequence(&png_buf, image_id, fc, fr))
+}
+
+/// Decode a PNG / JPEG / BMP image into a sharp squircle-feathered banner grid with alpha.
+pub fn decode_banner_to_halfblock(
+    path: &Path,
+    max_cols: u16,
+    max_rows: u16,
+) -> Result<HalfBlockGrid, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("读取启动图失败: {e}"))?;
+    if meta.len() > MAX_PNG_BYTES {
+        return Err("启动图超过 16 MB 限制".to_string());
+    }
+    let reader = ImageReader::open(path)
+        .map_err(|e| format!("打开启动图失败: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("识别启动图格式失败: {e}"))?;
+    let rgba = reader
+        .decode()
+        .map_err(|e| format!("解码启动图失败: {e}"))?
+        .to_rgba8();
+    let (sw, sh) = rgba.dimensions();
+    if sw == 0 || sh == 0 {
+        return Err("启动图尺寸无效".to_string());
+    }
+    let box_w = max_cols.max(2) as f64;
+    let box_h = (max_rows.max(1) as f64) * 2.0;
+    let scale = (box_w / sw as f64).min(box_h / sh as f64);
+    let tw = ((sw as f64 * scale).round() as u32).clamp(1, max_cols.max(2) as u32);
+    let th = ((sh as f64 * scale).round() as u32).clamp(1, (max_rows.max(1) as u32) * 2);
+    let resized = fast_two_stage_resize(&rgba, tw, th);
+    let mut crisp = apply_micro_contrast(&resized, 0.26);
+    for y in 0..th {
+        for x in 0..tw {
+            let p = crisp.get_pixel_mut(x, y);
+            let m = squircle_mask_alpha(x, y, tw, th);
+            p[3] = ((p[3] as f32) * m).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok(rgba_to_alpha_halfblock(&crisp))
+}
+
 /// Decode a PNG / JPEG / BMP image into a TrueColor half-block (`▀`) pixel grid.
 /// Works on every modern terminal (Windows Terminal, PowerShell, GNOME Terminal, SSH, tmux).
 pub fn decode_image_to_halfblock(
@@ -768,113 +1143,278 @@ pub fn decode_image_to_halfblock(
         width: grid_w,
         height: grid_h,
         cells,
+        alphas: Vec::new(),
     })
 }
 
-fn sprite_to_halfblock(rows: &[&str], palette: &[(char, (u8, u8, u8))]) -> HalfBlockGrid {
-    let px_h = rows.len();
-    let px_w = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
-    let grid_h = px_h.div_ceil(2) as u16;
-    let grid_w = px_w as u16;
-    let lookup = |ch: char| -> Option<(u8, u8, u8)> {
-        palette.iter().find(|(k, _)| *k == ch).map(|(_, rgb)| *rgb)
-    };
-    let char_at = |r: usize, c: usize| -> char {
-        rows.get(r)
-            .and_then(|s| s.chars().nth(c))
-            .unwrap_or('.')
-    };
-
-    let mut cells = Vec::with_capacity((grid_w as usize) * (grid_h as usize));
-    for gr in 0..grid_h as usize {
-        let ty = gr * 2;
-        let by = ty + 1;
-        for gc in 0..grid_w as usize {
-            let top = lookup(char_at(ty, gc));
-            let bot = if by < px_h {
-                lookup(char_at(by, gc))
-            } else {
-                None
-            };
-            cells.push((top, bot));
+/// Add a soft radial alpha glow halo around any crisp bitmap glyph/sprite.
+fn add_alpha_halo(
+    base: &image::RgbaImage,
+    glow_color_fn: impl Fn(u32, u32) -> (u8, u8, u8),
+    halo_strength: f32,
+) -> image::RgbaImage {
+    let (w, h) = base.dimensions();
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let cur = *base.get_pixel(x, y);
+        if cur[3] > 0 {
+            return cur;
         }
-    }
-
-    HalfBlockGrid {
-        width: grid_w,
-        height: grid_h,
-        cells,
-    }
+        let mut best = 0.0f32;
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if nx >= 0 && ny >= 0 && (nx as u32) < w && (ny as u32) < h {
+                    let na = base.get_pixel(nx as u32, ny as u32)[3] as f32 / 255.0;
+                    if na > 0.0 {
+                        let d2 = (dx * dx + dy * dy) as f32;
+                        let fall = (-d2 * 0.62).exp() * na;
+                        if fall > best {
+                            best = fall;
+                        }
+                    }
+                }
+            }
+        }
+        let a = (best * halo_strength * 255.0).round().clamp(0.0, 255.0) as u8;
+        if a < 12 {
+            image::Rgba([0, 0, 0, 0])
+        } else {
+            let gc = glow_color_fn(x, y);
+            image::Rgba([gc.0, gc.1, gc.2, a])
+        }
+    })
 }
 
-/// Built-in compact pixel-art DIY presets (`preset:cat`, `preset:crab`, `preset:bolt`).
-pub fn preset_halfblock_grid(preset: &str) -> Option<HalfBlockGrid> {
+fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let c1 = wx * vx + wy * vy;
+    if c1 <= 0.0 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let c2 = vx * vx + vy * vy;
+    if c2 <= c1 {
+        return ((px - bx).powi(2) + (py - by).powi(2)).sqrt();
+    }
+    let t = c1 / c2;
+    let proj_x = ax + t * vx;
+    let proj_y = ay + t * vy;
+    ((px - proj_x).powi(2) + (py - proj_y).powi(2)).sqrt()
+}
+
+/// Built-in theme-adaptive alpha-composited start-screen banners:
+/// `preset:qcin` | `preset:portal` | `preset:bolt` | `preset:crab` | `preset:cat`.
+pub fn preset_banner_grid(preset: &str, theme: ThemeAccents) -> Option<HalfBlockGrid> {
     match preset.trim().to_ascii_lowercase().as_str() {
-        "preset:cat" => {
-            const SPRITE: &[&str] = &[
-                "..BB..........BB..",
-                ".BPBB........BBPB.",
-                ".BPPBBBBBBBBBBPPB.",
-                ".BBBBBBBBBBBBBBBB.",
-                ".BBBBCCBBBBCCBBBB.",
-                ".BBBBCCBBBBCCBBBB.",
-                "BBBBBBBBPPBBBBBBBB",
-                ".BBWWBBBBBBBBWWBB.",
-                "..BBBBBBBBBBBBBB..",
-                "...BBBBBWWBBBBB...",
+        "preset:qcin" => {
+            const ART: &[&str] = &[
+                "................................................",
+                "....######......######.....######...##....##....",
+                "...##....##....##....##......##.....###...##....",
+                "...##....##....##............##.....####..##....",
+                "...##....##....##............##.....##.##.##....",
+                "...##..#.##....##............##.....##..####....",
+                "...##...###....##....##......##.....##...###....",
+                "....#######.....######.....######...##....##....",
+                ".........##.....................................",
+                "................................................",
+                "...==========================================...",
+                "................................................",
+                "................................................",
+                "................................................",
             ];
-            let pal = [
-                ('B', (42, 48, 72)),
-                ('P', (255, 118, 182)),
-                ('C', (56, 217, 255)),
-                ('W', (148, 198, 255)),
-            ];
-            Some(sprite_to_halfblock(SPRITE, &pal))
+            let w = 48u32;
+            let h = 14u32;
+            let base = image::RgbaImage::from_fn(w, h, |x, y| {
+                let ch = ART
+                    .get(y as usize)
+                    .and_then(|r| r.as_bytes().get(x as usize))
+                    .copied()
+                    .unwrap_or(b'.');
+                let u = x as f32 / (w - 1) as f32;
+                let grad = if u < 0.5 {
+                    lerp_rgb(theme.cyan, theme.violet, u * 2.0)
+                } else {
+                    lerp_rgb(theme.violet, theme.pink, (u - 0.5) * 2.0)
+                };
+                match ch {
+                    b'#' => {
+                        let sheen = if y <= 2 { 0.36 } else if y >= 7 { -0.10 } else { 0.08 };
+                        let col = if sheen >= 0.0 {
+                            lerp_rgb(grad, (250, 252, 255), sheen)
+                        } else {
+                            lerp_rgb(grad, theme.bg, -sheen)
+                        };
+                        image::Rgba([col.0, col.1, col.2, 255])
+                    }
+                    b'=' => {
+                        let edge = 1.0 - ((u - 0.5).abs() * 2.0).powi(2);
+                        let a = (edge.clamp(0.18, 1.0) * 235.0) as u8;
+                        image::Rgba([grad.0, grad.1, grad.2, a])
+                    }
+                    _ => image::Rgba([0, 0, 0, 0]),
+                }
+            });
+            let haloed = add_alpha_halo(
+                &base,
+                |x, _| {
+                    let u = x as f32 / (w - 1) as f32;
+                    if u < 0.5 {
+                        lerp_rgb(theme.cyan, theme.violet, u * 2.0)
+                    } else {
+                        lerp_rgb(theme.violet, theme.pink, (u - 0.5) * 2.0)
+                    }
+                },
+                0.42,
+            );
+            Some(rgba_to_alpha_halfblock(&haloed))
+        }
+        "preset:portal" => {
+            let w = 34u32;
+            let h = 14u32;
+            let img = image::RgbaImage::from_fn(w, h, |x, y| {
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let dx = (u - 0.5) * 2.25;
+                let dy = (v - 0.5) * 2.15;
+                let r = (dx * dx + dy * dy).sqrt();
+                let ang = dy.atan2(dx);
+                let ring = (-((r - 0.56) * 7.8).powi(2)).exp();
+                let swirl = ((ang * 2.0 + r * 5.2).cos() * 0.5 + 0.5).powf(2.0);
+                let inner_core = if r < 0.34 { 1.0 - (r / 0.34).powi(2) } else { 0.0 };
+                let disk = (-((dy * 3.8).powi(2) + (dx * 0.72).powi(2))).exp()
+                    * (if r > 0.30 { 1.0 } else { 0.35 });
+                let col_ring = lerp_rgb(theme.cyan, theme.violet, swirl);
+                let col_disk = lerp_rgb(theme.pink, theme.cyan, (u).clamp(0.0, 1.0));
+                let cr = col_ring.0 as f32 * ring + col_disk.0 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let cg = col_ring.1 as f32 * ring + col_disk.1 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let cb = col_ring.2 as f32 * ring + col_disk.2 as f32 * disk * 0.85
+                    + 255.0 * (ring * swirl * 0.25);
+                let alpha = (ring * 0.95 + disk * 0.82 + inner_core * 0.70).clamp(0.0, 1.0);
+                if inner_core > 0.6 && ring < 0.25 {
+                    let core_c = lerp_rgb(theme.bg, theme.violet, 0.14);
+                    image::Rgba([core_c.0, core_c.1, core_c.2, (alpha * 240.0) as u8])
+                } else {
+                    image::Rgba([
+                        cr.clamp(0.0, 255.0) as u8,
+                        cg.clamp(0.0, 255.0) as u8,
+                        cb.clamp(0.0, 255.0) as u8,
+                        (alpha * 255.0) as u8,
+                    ])
+                }
+            });
+            Some(rgba_to_alpha_halfblock(&img))
+        }
+        "preset:bolt" => {
+            let w = 28u32;
+            let h = 14u32;
+            let img = image::RgbaImage::from_fn(w, h, |x, y| {
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let d1 = dist_to_segment(u, v, 0.58, 0.08, 0.30, 0.50);
+                let d2 = dist_to_segment(u, v, 0.30, 0.50, 0.66, 0.50);
+                let d3 = dist_to_segment(u, v, 0.66, 0.50, 0.40, 0.92);
+                let d = d1.min(d2).min(d3);
+                let core = (-(d * 19.0).powi(2)).exp();
+                let corona = (-(d * 6.5).powi(2)).exp();
+                let grad = lerp_rgb(theme.cyan, theme.violet, v.clamp(0.0, 1.0));
+                let col = lerp_rgb(grad, (248, 252, 255), core * 0.85);
+                let spark = if (x == 4 && y == 4) || (x == 23 && y == 9) || (x == 21 && y == 2) {
+                    0.9
+                } else {
+                    0.0
+                };
+                let a = (core * 0.95 + corona * 0.68 + spark).clamp(0.0, 1.0);
+                let sc = if spark > 0.0 { theme.pink } else { col };
+                image::Rgba([sc.0, sc.1, sc.2, (a * 255.0) as u8])
+            });
+            Some(rgba_to_alpha_halfblock(&img))
         }
         "preset:crab" => {
             const SPRITE: &[&str] = &[
-                "..CC..........CC..",
-                ".CCCC..OOOO..CCCC.",
-                ".CC..OOOOOOOO..CC.",
-                "..OOOOOOOOOOOOOO..",
-                "..OOOWBOOOOBWOOO..",
-                "..OOHHHHHHHHHHOO..",
-                "...OOOOOOOOOOOO...",
-                "..OO..OOOOOO..OO..",
-                ".OO...OO..OO...OO.",
-                "OO...OO....OO...OO",
+                "................................",
+                ".....CCC................CCC.....",
+                "....CCCCC....OOOOOO....CCCCC....",
+                "....CC..CC.OOOOOOOOOO.CC..CC....",
+                "....CC...OOOOOOOOOOOOOO...CC....",
+                ".....OOOOOOOOOOOOOOOOOOOOOO.....",
+                ".....OOOOHHHHHHHHHHHHHHOOOO.....",
+                ".....OOOCCCCCBBBBBBCCCCCOOO.....",
+                ".....OOOOWBOOOOOOOOBWOOOOOO.....",
+                "......OOOOOOOOOOOOOOOOOOOO......",
+                "....OOO...OOOOOOOOOOOO...OOO....",
+                "...OOO....OOO......OOO....OOO...",
+                "..OO......OO........OO......OO..",
+                "................................",
             ];
-            let pal = [
-                ('O', (244, 102, 35)),
-                ('C', (214, 68, 22)),
-                ('H', (255, 152, 92)),
-                ('W', (248, 250, 255)),
-                ('B', (14, 16, 24)),
-            ];
-            Some(sprite_to_halfblock(SPRITE, &pal))
+            let base = image::RgbaImage::from_fn(32, 14, |x, y| {
+                let ch = SPRITE[y as usize].as_bytes()[x as usize];
+                match ch {
+                    b'O' => {
+                        let c = lerp_rgb((250, 118, 52), (214, 68, 26), y as f32 / 13.0);
+                        image::Rgba([c.0, c.1, c.2, 255])
+                    }
+                    b'C' => image::Rgba([theme.cyan.0, theme.cyan.1, theme.cyan.2, 255]),
+                    b'H' => image::Rgba([255, 178, 116, 255]),
+                    b'W' => image::Rgba([248, 250, 255, 255]),
+                    b'B' => image::Rgba([18, 20, 30, 255]),
+                    _ => image::Rgba([0, 0, 0, 0]),
+                }
+            });
+            let haloed = add_alpha_halo(&base, |_, _| (250, 108, 48), 0.34);
+            Some(rgba_to_alpha_halfblock(&haloed))
         }
-        "preset:bolt" => {
+        "preset:cat" => {
             const SPRITE: &[&str] = &[
-                "........CCCC......",
-                ".......CCCCV......",
-                "......CCWWVV......",
-                ".....CCWWVV.......",
-                "...CCCWWWWCCCCCV..",
-                "..CCCCCCCCCCWWVV..",
-                "........VVWWCC....",
-                ".......VVWWC......",
-                "......VVCC........",
-                ".....VVC..........",
+                "..............................",
+                "....BB..................BB....",
+                "...BPBB................BBPB...",
+                "...BPPBBBBBBBBBBBBBBBBBBPPB...",
+                "...BBBBBBBBBBBBBBBBBBBBBBBB...",
+                "..BBBBBBCCCBBBBBBBBCCCBBBBBB..",
+                "..BBBBBBCWCBBBBBBBBCWCBBBBBB..",
+                ".WBBBBBBBBBBBBPPBBBBBBBBBBBBW.",
+                "..BBBBBBBBBBBBBBBBBBBBBBBBBB..",
+                ".W..BBBBBBBBWWBBWWBBBBBBBB..W.",
+                "....BBBBBBBBBBBBBBBBBBBBBB....",
+                ".....BBBBBBBBBBBBBBBBBBBB.....",
+                "......BBBBBBBBBBBBBBBBBB......",
+                "..............................",
             ];
-            let pal = [
-                ('C', (56, 217, 255)),
-                ('V', (186, 130, 255)),
-                ('W', (240, 248, 255)),
-            ];
-            Some(sprite_to_halfblock(SPRITE, &pal))
+            let base = image::RgbaImage::from_fn(30, 14, |x, y| {
+                let ch = SPRITE[y as usize].as_bytes()[x as usize];
+                match ch {
+                    b'B' => {
+                        let rim = if x <= 4 || x >= 25 || y <= 3 { 0.28 } else { 0.08 };
+                        let c = lerp_rgb((28, 30, 48), theme.violet, rim);
+                        image::Rgba([c.0, c.1, c.2, 255])
+                    }
+                    b'P' => image::Rgba([theme.pink.0, theme.pink.1, theme.pink.2, 255]),
+                    b'C' => image::Rgba([theme.cyan.0, theme.cyan.1, theme.cyan.2, 255]),
+                    b'W' => image::Rgba([242, 248, 255, 255]),
+                    _ => image::Rgba([0, 0, 0, 0]),
+                }
+            });
+            let haloed = add_alpha_halo(
+                &base,
+                |x, _| lerp_rgb(theme.violet, theme.cyan, x as f32 / 29.0),
+                0.38,
+            );
+            Some(rgba_to_alpha_halfblock(&haloed))
         }
         _ => None,
     }
+}
+
+/// Built-in compact pixel-art DIY presets (`preset:qcin`, `preset:portal`, `preset:bolt`, `preset:crab`, `preset:cat`).
+#[cfg(test)]
+pub fn preset_halfblock_grid(preset: &str) -> Option<HalfBlockGrid> {
+    preset_banner_grid(preset, ThemeAccents::default())
 }
 
 pub fn load_banner(
@@ -882,12 +1422,13 @@ pub fn load_banner(
     max_cols: u16,
     max_rows: u16,
     kitty_supported: bool,
+    theme: ThemeAccents,
 ) -> RenderedBanner {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return RenderedBanner::None;
     }
-    if let Some(grid) = preset_halfblock_grid(trimmed) {
+    if let Some(grid) = preset_banner_grid(trimmed, theme) {
         return RenderedBanner::HalfBlock(grid);
     }
     let path = crate::config::expand_tilde(trimmed);
@@ -924,7 +1465,7 @@ pub fn load_banner(
         let (cols, rows) = fit_kitty_dims(w, h, max_cols.max(4), max_rows.max(2));
         return RenderedBanner::KittyFile { path, cols, rows };
     }
-    match decode_image_to_halfblock(&path, max_cols, max_rows) {
+    match decode_banner_to_halfblock(&path, max_cols, max_rows) {
         Ok(grid) => RenderedBanner::HalfBlock(grid),
         Err(_) => RenderedBanner::None,
     }
@@ -1646,21 +2187,40 @@ mod tests {
 
     #[test]
     fn preset_banners_and_halfblock_decode_work() {
-        for p in ["preset:cat", "preset:crab", "preset:bolt"] {
+        let alt_theme = ThemeAccents {
+            bg: (20, 12, 24),
+            cyan: (255, 80, 180),
+            violet: (100, 220, 255),
+            pink: (255, 220, 80),
+            working: (80, 255, 160),
+        };
+        for p in [
+            "preset:qcin",
+            "preset:portal",
+            "preset:bolt",
+            "preset:crab",
+            "preset:cat",
+        ] {
             let g = preset_halfblock_grid(p).expect("preset grid");
-            assert!(g.width >= 16 && g.height >= 4);
+            assert!(g.width >= 24 && g.height >= 6, "{p} dims {}x{}", g.width, g.height);
             assert_eq!(g.cells.len(), (g.width as usize) * (g.height as usize));
+            assert_eq!(g.alphas.len(), g.cells.len(), "{p} must include alpha channel");
+            let g_alt = preset_banner_grid(p, alt_theme).expect("alt theme preset");
+            assert_ne!(g.cells, g_alt.cells, "{p} should adapt colors to theme");
             assert!(matches!(
-                load_banner(p, 40, 8, false),
+                load_banner(p, 48, 8, false, ThemeAccents::default()),
                 RenderedBanner::HalfBlock(_)
             ));
         }
-        assert_eq!(load_banner("", 40, 8, false), RenderedBanner::None);
+        assert_eq!(
+            load_banner("", 40, 8, false, ThemeAccents::default()),
+            RenderedBanner::None
+        );
 
         let tmp = std::env::temp_dir().join(format!("qcin-hb-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp);
         let img_path = tmp.join("tiny.png");
-        let img = image::RgbaImage::from_fn(4, 4, |x, y| {
+        let img = image::RgbaImage::from_fn(24, 24, |x, y| {
             if (x + y) % 2 == 0 {
                 image::Rgba([255, 0, 128, 255])
             } else {
@@ -1670,8 +2230,18 @@ mod tests {
         img.save(&img_path).unwrap();
         let hb = decode_image_to_halfblock(&img_path, 20, 6).expect("decode halfblock");
         assert!(hb.width >= 1 && hb.height >= 1);
+        let banner_hb =
+            decode_banner_to_halfblock(&img_path, 20, 6).expect("decode banner halfblock");
+        assert_eq!(banner_hb.alphas.len(), banner_hb.cells.len());
+        assert_eq!(banner_hb.alphas[0].0, 0, "squircle corner must be feathered to transparent");
+        let center_idx =
+            (banner_hb.height as usize / 2) * (banner_hb.width as usize) + (banner_hb.width as usize / 2);
+        assert!(banner_hb.alphas[center_idx].0 > 200, "banner center should stay crisp & opaque");
         let kitty = load_kitty_image_sequence(&img_path, 9043, 20, 6).expect("kitty seq");
         assert!(kitty.starts_with("\x1b_Ga=T,f=100,i=9043,"));
+        let kitty_banner =
+            load_kitty_banner_sequence(&img_path, 9043, 20, 6).expect("kitty banner seq");
+        assert!(kitty_banner.starts_with("\x1b_Ga=T,f=100,i=9043,"));
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1719,9 +2289,17 @@ mod tests {
 
     #[test]
     fn wallpaper_presets_and_truecolor_blend_work() {
-        let bg = (16u8, 18u8, 26u8);
-        for preset in ["preset:nebula", "preset:wave", "preset:sakura"] {
-            let grid = load_wallpaper(preset, 40, 14, 60, bg).expect("preset wallpaper grid");
+        let theme = ThemeAccents::default();
+        let bg = theme.bg;
+        for preset in [
+            "preset:aurora",
+            "preset:nebula",
+            "preset:sunset",
+            "preset:sakura",
+            "preset:topo",
+            "preset:wave",
+        ] {
+            let grid = load_wallpaper(preset, 40, 14, 60, theme).expect("preset wallpaper grid");
             assert_eq!(grid.width, 40);
             assert_eq!(grid.height, 14);
             assert_eq!(grid.cells.len(), 40 * 14);
@@ -1732,8 +2310,8 @@ mod tests {
                 .count();
             assert!(visible > 20, "{preset} had too few visible pixels: {visible}");
         }
-        assert!(load_wallpaper("", 40, 14, 60, bg).is_none());
-        assert!(load_wallpaper("preset:nebula", 4, 2, 60, bg).is_none());
+        assert!(load_wallpaper("", 40, 14, 60, theme).is_none());
+        assert!(load_wallpaper("preset:aurora", 4, 2, 60, theme).is_none());
 
         // Synthetic wide PNG -> cover-crop, blend toward bg based on opacity, preserve transparency
         let tmp = std::env::temp_dir().join(format!("qcin-wp-test-{}", std::process::id()));
@@ -1744,9 +2322,9 @@ mod tests {
         });
         wide.save(&wide_path).unwrap();
 
-        let low = load_wallpaper(&wide_path.to_string_lossy(), 24, 12, 25, bg)
+        let low = load_wallpaper(&wide_path.to_string_lossy(), 24, 12, 25, theme)
             .expect("low opacity wp");
-        let high = load_wallpaper(&wide_path.to_string_lossy(), 24, 12, 95, bg)
+        let high = load_wallpaper(&wide_path.to_string_lossy(), 24, 12, 95, theme)
             .expect("high opacity wp");
         let dist = |c: (u8, u8, u8)| {
             (c.0 as i32 - bg.0 as i32).abs()

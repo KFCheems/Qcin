@@ -94,9 +94,23 @@ pub const THEME_IDS: [&str; 10] = [
     "monochrome",
 ];
 
-pub const BANNER_PRESETS: [&str; 4] = ["", "preset:cat", "preset:crab", "preset:bolt"];
+pub const BANNER_PRESETS: [&str; 6] = [
+    "",
+    "preset:qcin",
+    "preset:portal",
+    "preset:bolt",
+    "preset:crab",
+    "preset:cat",
+];
 
-pub const WALLPAPER_PRESETS: [&str; 4] = ["", "preset:nebula", "preset:wave", "preset:sakura"];
+pub const WALLPAPER_PRESETS: [&str; 6] = [
+    "",
+    "preset:aurora",
+    "preset:nebula",
+    "preset:sunset",
+    "preset:sakura",
+    "preset:topo",
+];
 
 pub fn next_banner_preset(current: &str) -> &'static str {
     let cur = current.trim().to_ascii_lowercase();
@@ -110,14 +124,23 @@ pub fn prev_banner_preset(current: &str) -> &'static str {
     BANNER_PRESETS[(pos + BANNER_PRESETS.len() - 1) % BANNER_PRESETS.len()]
 }
 
-pub fn next_wallpaper_preset(current: &str) -> &'static str {
+fn canonical_wallpaper_preset_key(current: &str) -> String {
     let cur = current.trim().to_ascii_lowercase();
+    if cur == "preset:wave" {
+        "preset:topo".to_string()
+    } else {
+        cur
+    }
+}
+
+pub fn next_wallpaper_preset(current: &str) -> &'static str {
+    let cur = canonical_wallpaper_preset_key(current);
     let pos = WALLPAPER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
     WALLPAPER_PRESETS[(pos + 1) % WALLPAPER_PRESETS.len()]
 }
 
 pub fn prev_wallpaper_preset(current: &str) -> &'static str {
-    let cur = current.trim().to_ascii_lowercase();
+    let cur = canonical_wallpaper_preset_key(current);
     let pos = WALLPAPER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
     WALLPAPER_PRESETS[(pos + WALLPAPER_PRESETS.len() - 1) % WALLPAPER_PRESETS.len()]
 }
@@ -383,7 +406,7 @@ pub struct PromptSnippet {
 }
 
 fn default_banner_height() -> u16 {
-    6
+    7
 }
 
 fn default_wallpaper_opacity() -> u8 {
@@ -909,12 +932,13 @@ mod tests {
         assert_eq!(cfg.banner_image, "preset:crab");
         assert_eq!(cfg.banner_height, 8);
         assert!(cfg.custom_themes.contains_key("demo"));
-        assert_eq!(next_banner_preset(""), "preset:cat");
-        assert_eq!(prev_banner_preset(""), "preset:bolt");
+        assert_eq!(next_banner_preset(""), "preset:qcin");
+        assert_eq!(prev_banner_preset(""), "preset:cat");
         assert_eq!(cfg.wallpaper_image, "preset:nebula");
         assert_eq!(cfg.wallpaper_opacity.clamp(15, 100), 100);
-        assert_eq!(next_wallpaper_preset(""), "preset:nebula");
-        assert_eq!(prev_wallpaper_preset(""), "preset:sakura");
+        assert_eq!(next_wallpaper_preset(""), "preset:aurora");
+        assert_eq!(prev_wallpaper_preset(""), "preset:topo");
+        assert_eq!(next_wallpaper_preset("preset:wave"), "");
         assert_eq!(next_wallpaper_opacity(55), 75);
         assert_eq!(next_wallpaper_opacity(90), 35);
 
