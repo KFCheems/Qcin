@@ -1366,6 +1366,7 @@ impl App {
             diff_scroll: 0,
             log_mode: false,
             commit_input: None,
+            discard_confirm: None,
             hover_target: None,
         };
     }
@@ -1412,6 +1413,7 @@ impl App {
             diff_scroll,
             log_mode,
             commit_input,
+            discard_confirm,
             hover_target,
         } = &mut self.modal
         {
@@ -1420,6 +1422,7 @@ impl App {
             *file_scroll = 0;
             *diff_scroll = 0;
             *commit_input = None;
+            *discard_confirm = None;
             *hover_target = None;
         }
     }
@@ -1532,6 +1535,54 @@ impl App {
                 ));
             }
             Err(e) => self.set_toast(format!("全部暂存失败: {e}")),
+        }
+    }
+
+    fn execute_git_diff_discard(&mut self, target_path: &str) {
+        let Some(file) = self
+            .git_diff
+            .files
+            .iter()
+            .find(|f| f.path == target_path)
+            .cloned()
+        else {
+            self.set_toast("目标文件已不在变更列表中");
+            return;
+        };
+        let repo_root = PathBuf::from(&self.git_diff.repo_root);
+        match gitdiff::discard_file_changes(&repo_root, &file) {
+            Ok(()) => {
+                let keep_sel = match self.modal {
+                    ModalState::GitDiff { selected, .. } => selected,
+                    _ => 0,
+                };
+                let next_sel = self.refresh_git_diff(keep_sel);
+                if let ModalState::GitDiff {
+                    selected,
+                    file_scroll,
+                    diff_scroll,
+                    discard_confirm,
+                    hover_target,
+                    ..
+                } = &mut self.modal
+                {
+                    *selected = next_sel;
+                    *file_scroll = (*file_scroll).min(next_sel);
+                    *diff_scroll = 0;
+                    *discard_confirm = None;
+                    *hover_target = None;
+                }
+                self.set_toast(format!("⌫ 已丢弃改动: {target_path}"));
+            }
+            Err(err) => {
+                if let ModalState::GitDiff {
+                    discard_confirm, ..
+                } = &mut self.modal
+                {
+                    *discard_confirm = None;
+                }
+                self.set_toast(format!("丢弃改动失败: {err}"));
+            }
         }
     }
 
@@ -2585,6 +2636,7 @@ impl App {
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
         let mut do_commit_git_diff: Option<String> = None;
+        let mut do_discard_git_diff: Option<String> = None;
         let mut do_toggle_git_log_mode = false;
         let mut do_load_git_commit_idx: Option<usize> = None;
         let mut do_copy_git_commit_idx: Option<usize> = None;
@@ -3070,6 +3122,7 @@ impl App {
                 diff_scroll,
                 log_mode,
                 commit_input,
+                discard_confirm,
                 ..
             } => {
                 let is_log = *log_mode;
@@ -3103,6 +3156,19 @@ impl App {
                         }
                         KeyCode::Char(c) if !alt && !ctrl => {
                             msg.push(c);
+                        }
+                        _ => {}
+                    }
+                } else if let Some(target_path) = discard_confirm.clone() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                            *discard_confirm = None;
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                            next_modal = Some(ModalState::None);
+                        }
+                        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                            do_discard_git_diff = Some(target_path);
                         }
                         _ => {}
                     }
@@ -3175,6 +3241,11 @@ impl App {
                                 *commit_input = Some(String::new());
                             } else {
                                 do_git_diff_toast = Some("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
+                            }
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('D') if !alt && !is_log && len > 0 => {
+                            if let Some(f) = self.git_diff.files.get(*selected) {
+                                *discard_confirm = Some(f.path.clone());
                             }
                         }
                         KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
@@ -3706,6 +3777,9 @@ impl App {
         }
         if let Some(msg) = do_commit_git_diff {
             self.execute_git_diff_commit(&msg);
+        }
+        if let Some(target_path) = do_discard_git_diff {
+            self.execute_git_diff_discard(&target_path);
         }
         if let Some(tip) = do_git_diff_toast {
             self.set_toast(tip);
@@ -4487,11 +4561,14 @@ impl App {
             diff_scroll,
             log_mode,
             ref commit_input,
+            ref discard_confirm,
             hover_target,
         } = self.modal
         {
             let is_committing = commit_input.is_some();
             let commit_draft_snapshot = commit_input.clone();
+            let is_discarding = discard_confirm.is_some();
+            let discard_target_snapshot = discard_confirm.clone();
             let gd = git_diff_modal_rects(self.last_frame);
             let len = if log_mode {
                 self.git_commits.len()
@@ -4511,12 +4588,22 @@ impl App {
                         } else {
                             None
                         }
+                    } else if is_discarding {
+                        if in_rect(gd.commit_confirm_btn, mouse.column, mouse.row) {
+                            Some(18)
+                        } else if in_rect(gd.commit_cancel_btn, mouse.column, mouse.row) {
+                            Some(16)
+                        } else {
+                            None
+                        }
                     } else if in_rect(gd.log_toggle_btn, mouse.column, mouse.row) {
                         Some(17)
                     } else if !log_mode && in_rect(gd.stage_btn, mouse.column, mouse.row) {
                         Some(14)
                     } else if !log_mode && in_rect(gd.commit_btn, mouse.column, mouse.row) {
                         Some(15)
+                    } else if !log_mode && in_rect(gd.discard_btn, mouse.column, mouse.row) {
+                        Some(18)
                     } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         Some(13)
                     } else if in_rect(gd.refresh_btn, mouse.column, mouse.row) {
@@ -4560,6 +4647,22 @@ impl App {
                                 }
                             }
                         }
+                    } else if is_discarding {
+                        if in_rect(gd.commit_cancel_btn, mouse.column, mouse.row) {
+                            if let ModalState::GitDiff {
+                                discard_confirm: dc,
+                                hover_target: ht,
+                                ..
+                            } = &mut self.modal
+                            {
+                                *dc = None;
+                                *ht = None;
+                            }
+                        } else if in_rect(gd.commit_confirm_btn, mouse.column, mouse.row) {
+                            if let Some(target_path) = discard_target_snapshot {
+                                self.execute_git_diff_discard(&target_path);
+                            }
+                        }
                     } else if in_rect(gd.close_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
                     } else if in_rect(gd.log_toggle_btn, mouse.column, mouse.row) {
@@ -4579,6 +4682,21 @@ impl App {
                             }
                         } else {
                             self.set_toast("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
+                        }
+                    } else if !log_mode && in_rect(gd.discard_btn, mouse.column, mouse.row) {
+                        if let Some(f) = self.git_diff.files.get(selected) {
+                            let target = f.path.clone();
+                            if let ModalState::GitDiff {
+                                discard_confirm: dc,
+                                hover_target: ht,
+                                ..
+                            } = &mut self.modal
+                            {
+                                *dc = Some(target);
+                                *ht = None;
+                            }
+                        } else {
+                            self.set_toast("当前无选中变更文件");
                         }
                     } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;

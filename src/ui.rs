@@ -325,7 +325,9 @@ pub enum ModalState {
         log_mode: bool,
         /// Some(draft_msg) when inline commit message bar is active
         commit_input: Option<String>,
-        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel_commit, 17=log_toggle
+        /// Some(file_path) when inline two-step discard confirmation bar is active
+        discard_confirm: Option<String>,
+        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel, 17=log_toggle, 18=discard
         hover_target: Option<u8>,
     },
     AttachFolder {
@@ -1525,6 +1527,7 @@ pub struct GitDiffModalRects {
     pub log_toggle_btn: Rect,
     pub stage_btn: Rect,
     pub commit_btn: Rect,
+    pub discard_btn: Rect,
     pub inject_btn: Rect,
     pub refresh_btn: Rect,
     pub copy_btn: Rect,
@@ -1570,7 +1573,10 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     let commit_x = stage_x.saturating_add(stage_w + 1).min(right_edge);
     let commit_w = 14.min(right_edge.saturating_sub(commit_x));
     let commit_btn = Rect::new(commit_x, btn_y, commit_w, if commit_w > 0 { btn_h } else { 0 });
-    let inject_x = commit_x.saturating_add(commit_w + 1).min(right_edge);
+    let discard_x = commit_x.saturating_add(commit_w + 1).min(right_edge);
+    let discard_w = 14.min(right_edge.saturating_sub(discard_x));
+    let discard_btn = Rect::new(discard_x, btn_y, discard_w, if discard_w > 0 { btn_h } else { 0 });
+    let inject_x = discard_x.saturating_add(discard_w + 1).min(right_edge);
     let inject_w = 12.min(right_edge.saturating_sub(inject_x));
     let inject_btn = Rect::new(inject_x, btn_y, inject_w, if inject_w > 0 { btn_h } else { 0 });
     let refresh_x = inject_x.saturating_add(inject_w + 1).min(right_edge);
@@ -1606,6 +1612,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         log_toggle_btn,
         stage_btn,
         commit_btn,
+        discard_btn,
         inject_btn,
         refresh_btn,
         copy_btn,
@@ -2132,6 +2139,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             diff_scroll,
             log_mode,
             commit_input,
+            discard_confirm,
             hover_target,
         } => {
             draw_git_diff_modal(
@@ -2140,7 +2148,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.git_diff_lines,
                 *selected,
                 (*file_scroll, *diff_scroll, *log_mode),
-                commit_input.as_deref(),
+                (commit_input.as_deref(), discard_confirm.as_deref()),
                 *hover_target,
             );
         }
@@ -4733,7 +4741,7 @@ fn draw_git_diff_modal(
     diff_lines: &[String],
     selected: usize,
     (file_scroll, diff_scroll, log_mode): (usize, usize, bool),
-    commit_input: Option<&str>,
+    (commit_input, discard_confirm): (Option<&str>, Option<&str>),
     hover_target: Option<u8>,
 ) {
     let r = git_diff_modal_rects(frame.area());
@@ -5016,6 +5024,50 @@ fn draw_git_diff_modal(
             ))),
             r.commit_cancel_btn,
         );
+    } else if let Some(target_path) = discard_confirm {
+        let prompt_text = format!(" ⚠ 确认丢弃改动? {target_path} (y/↵ 确认 · Esc 取消)");
+        let (clipped_prompt, _) =
+            truncate_display_width(&prompt_text, r.commit_input_bar.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clipped_prompt,
+                Style::default()
+                    .fg(pal().accent_pink)
+                    .bg(pal().bg_selected)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .style(Style::default().bg(pal().bg_selected)),
+            r.commit_input_bar,
+        );
+        let cf_hover = hover_target == Some(18);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↵ 确认丢弃 ] ",
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(if cf_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().accent_pink
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.commit_confirm_btn,
+        );
+        let cc_hover = hover_target == Some(16);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ Esc 取消 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cc_hover {
+                        pal().accent_violet
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.commit_cancel_btn,
+        );
     } else {
         let lt_hover = hover_target == Some(17);
         let lt_label = if log_mode {
@@ -5092,6 +5144,28 @@ fn draw_git_diff_modal(
                         .add_modifier(Modifier::BOLD),
                 ))),
                 r.commit_btn,
+            );
+
+            let dc_hover = hover_target == Some(18);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [ ⌫ 丢弃(d) ] ",
+                    Style::default()
+                        .fg(if sel_file.is_some() {
+                            pal().bg_panel
+                        } else {
+                            pal().text_muted
+                        })
+                        .bg(if sel_file.is_none() {
+                            pal().bg_panel
+                        } else if dc_hover {
+                            pal().accent_cyan
+                        } else {
+                            pal().accent_pink
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                r.discard_btn,
             );
         }
 
@@ -6635,6 +6709,7 @@ mod tests {
                 g.log_toggle_btn,
                 g.stage_btn,
                 g.commit_btn,
+                g.discard_btn,
                 g.inject_btn,
                 g.refresh_btn,
                 g.copy_btn,

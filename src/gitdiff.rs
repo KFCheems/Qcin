@@ -577,8 +577,8 @@ fn git_branch_exists(root: &Path, branch: &str) -> bool {
             "--quiet",
             &format!("refs/heads/{branch}"),
         ])
-        .status()
-        .map(|s| s.success())
+        .output()
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
@@ -646,6 +646,85 @@ pub fn prune_orphan_worktrees(
         .args(["-C", &root.to_string_lossy(), "worktree", "prune"])
         .output();
     Ok(report)
+}
+
+/// Safely discard working-tree / staged changes for a single file inside `repo_dir`.
+/// - Tracked files present in `HEAD` are atomically restored via `git checkout HEAD -- <path>`.
+/// - Newly staged or untracked files are unstaged and removed strictly inside the canonical repo root.
+/// - Rejects absolute paths, parent traversal (`..`), and flag-like paths starting with `-`.
+pub fn discard_file_changes(repo_dir: &Path, file: &GitChangedFile) -> Result<(), String> {
+    let rel = file.path.trim();
+    if rel.is_empty() || rel.starts_with('-') {
+        return Err("无效的文件路径".to_string());
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+    {
+        return Err("拒绝越界文件路径".to_string());
+    }
+    let root = git_repo_root(repo_dir)
+        .ok_or_else(|| "当前目录不是 Git 仓库".to_string())?;
+
+    let in_head = Command::new("git")
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "cat-file",
+            "-e",
+            &format!("HEAD:{rel}"),
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if in_head {
+        let out = Command::new("git")
+            .args(["-C", &root.to_string_lossy(), "checkout", "HEAD", "--", rel])
+            .output()
+            .map_err(|e| format!("执行 git checkout 失败: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "恢复文件至 HEAD 失败".to_string()
+            } else {
+                stderr
+            });
+        }
+        return Ok(());
+    }
+
+    // Newly added (staged, not in HEAD) or untracked file: unstage then safely delete inside repo root
+    let _ = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "reset", "-q", "HEAD", "--", rel])
+        .output();
+
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let target = root.join(rel_path);
+    let meta = match std::fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("读取目标文件失败: {e}")),
+    };
+    if meta.file_type().is_symlink() {
+        std::fs::remove_file(&target).map_err(|e| format!("删除符号链接失败: {e}"))?;
+        return Ok(());
+    }
+    let canonical_target = std::fs::canonicalize(&target)
+        .map_err(|e| format!("解析目标路径失败: {e}"))?;
+    if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
+        return Err("拒绝删除仓库目录之外的路径".to_string());
+    }
+    if canonical_target.is_dir() {
+        std::fs::remove_dir_all(&canonical_target)
+            .map_err(|e| format!("删除未跟踪目录失败: {e}"))?;
+    } else {
+        std::fs::remove_file(&canonical_target)
+            .map_err(|e| format!("删除未跟踪文件失败: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -936,5 +1015,69 @@ badline
         assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "hello\n");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn discard_file_changes_restores_tracked_removes_untracked_and_blocks_traversal() {
+        let tmp = std::env::temp_dir().join(format!("qcin_discard_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-C", &tmp.to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@qcin.dev"]);
+        run(&["config", "user.name", "Qcin Test"]);
+        fs::write(tmp.join("tracked.txt"), "orig\n").unwrap();
+        run(&["add", "tracked.txt"]);
+        run(&["commit", "-m", "init"]);
+
+        // 1. Modify & stage tracked file, then discard -> restored to HEAD
+        fs::write(tmp.join("tracked.txt"), "bad edit\n").unwrap();
+        run(&["add", "tracked.txt"]);
+        let tracked_entry = GitChangedFile {
+            status: "M ".to_string(),
+            path: "tracked.txt".to_string(),
+            staged: true,
+            untracked: false,
+            added: 1,
+            deleted: 1,
+        };
+        discard_file_changes(&tmp, &tracked_entry).unwrap();
+        assert_eq!(fs::read_to_string(tmp.join("tracked.txt")).unwrap(), "orig\n");
+
+        // 2. Create untracked file, then discard -> deleted
+        fs::write(tmp.join("junk.txt"), "temp\n").unwrap();
+        let untracked_entry = GitChangedFile {
+            status: "??".to_string(),
+            path: "junk.txt".to_string(),
+            staged: false,
+            untracked: true,
+            added: 1,
+            deleted: 0,
+        };
+        discard_file_changes(&tmp, &untracked_entry).unwrap();
+        assert!(!tmp.join("junk.txt").exists());
+
+        // 3. Path traversal & flag injection must be rejected
+        for bad in ["../outside.txt", "/etc/passwd", "-rf"] {
+            let bad_entry = GitChangedFile {
+                status: "??".to_string(),
+                path: bad.to_string(),
+                staged: false,
+                untracked: true,
+                added: 0,
+                deleted: 0,
+            };
+            assert!(discard_file_changes(&tmp, &bad_entry).is_err(), "should reject {bad}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
