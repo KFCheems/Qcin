@@ -80,10 +80,11 @@ use ui::{
     code_blocks_modal_rects, compute_layout,
     confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
     file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
-    fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
-    import_modal_rects, media_modal_rects, palette_modal_rects, prompt_queue_modal_rects,
-    rename_modal_rects, scrollback_modal_rects, settings_modal_rects_for_modal, snippet_modal_rects,
-    subshell_modal_rects, swarm_modal_rects, color_to_rgb, resolve_theme_display_name,
+    fork_modal_rects, format_file_refs_for_inject, git_diff_modal_rects, help_modal_rects,
+    import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
+    prompt_queue_modal_rects, rename_modal_rects, scrollback_modal_rects,
+    settings_modal_rects_for_modal, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
+    toggle_picked_file, color_to_rgb, resolve_theme_display_name,
     resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
     PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
     CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
@@ -2174,8 +2175,51 @@ impl App {
                 return;
             }
         }
-        let snippet = format!("@{rel} ");
+        let snippet = format_file_refs_for_inject(&[rel.to_string()]);
         self.inject_text_to_active(&snippet, &format!("@{rel}"));
+    }
+
+    fn inject_rel_file_refs(&mut self, rels: &[String]) {
+        if rels.is_empty() {
+            return;
+        }
+        if rels.len() == 1 {
+            self.inject_rel_file_ref(&rels[0]);
+            return;
+        }
+        if self.active_view == ActiveView::Draft {
+            let mut added = 0usize;
+            for rel in rels {
+                let full = self.project_files_root.join(rel);
+                if full.is_file() && self.add_draft_attachment(&full, false) {
+                    added += 1;
+                }
+            }
+            self.focus = FocusPane::Main;
+            self.set_toast(format!("已批量附加 {added}/{} 个文件", rels.len()));
+            return;
+        }
+        let snippet = format_file_refs_for_inject(rels);
+        self.inject_text_to_active(&snippet, &format!("批量@引用 {} 个文件", rels.len()));
+    }
+
+    fn copy_rel_file_refs(&mut self, rels: &[String]) {
+        if rels.is_empty() {
+            return;
+        }
+        if rels.len() == 1 {
+            let full = self.project_files_root.join(&rels[0]);
+            copy_to_clipboard_osc52(&full.to_string_lossy());
+            self.set_toast(format!("已复制文件路径: {}", rels[0]));
+            return;
+        }
+        let joined = rels
+            .iter()
+            .map(|r| self.project_files_root.join(r).to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        copy_to_clipboard_osc52(&joined);
+        self.set_toast(format!("已批量复制 {} 个文件路径", rels.len()));
     }
 
     fn open_snippet_modal(&mut self) {
@@ -2555,6 +2599,7 @@ impl App {
             query: String::new(),
             selected: 0,
             scroll: 0,
+            picked: Vec::new(),
             hover_target: None,
         };
     }
@@ -3555,8 +3600,8 @@ impl App {
         let mut do_git_diff_toast: Option<&'static str> = None;
         let mut do_refresh_dir_input: Option<String> = None;
         let mut do_attach_dir: Option<PathBuf> = None;
-        let mut do_inject_rel_file: Option<String> = None;
-        let mut do_copy_rel_file: Option<String> = None;
+        let mut do_inject_rel_files: Option<Vec<String>> = None;
+        let mut do_copy_rel_files: Option<Vec<String>> = None;
         let mut do_inject_snippet: Option<(String, String)> = None;
         let mut do_queue_snippet: Option<(String, String)> = None;
         let mut do_broadcast_snippet: Option<String> = None;
@@ -4370,6 +4415,7 @@ impl App {
                 query,
                 selected,
                 scroll,
+                picked,
                 ..
             } => {
                 let filtered = filter_project_files(&self.project_files, query);
@@ -4384,9 +4430,30 @@ impl App {
                     KeyCode::Char('a') | KeyCode::Char('A') if alt => {
                         next_modal = Some(ModalState::None);
                     }
-                    KeyCode::Char('c') | KeyCode::Char('C') if alt => {
+                    KeyCode::Tab => {
                         if let Some(rel) = filtered.get(*selected) {
-                            do_copy_rel_file = Some((*rel).to_string());
+                            toggle_picked_file(picked, rel);
+                            if len > 1 && *selected + 1 < len {
+                                *selected += 1;
+                                if *selected >= *scroll + fp_list_h {
+                                    *scroll = *selected + 1 - fp_list_h;
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char(' ') if alt => {
+                        if let Some(rel) = filtered.get(*selected) {
+                            toggle_picked_file(picked, rel);
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('X') if alt => {
+                        picked.clear();
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('C') if alt => {
+                        if !picked.is_empty() {
+                            do_copy_rel_files = Some(picked.clone());
+                        } else if let Some(rel) = filtered.get(*selected) {
+                            do_copy_rel_files = Some(vec![(*rel).to_string()]);
                         }
                     }
                     KeyCode::Up => {
@@ -4410,8 +4477,11 @@ impl App {
                         }
                     }
                     KeyCode::Enter => {
-                        if let Some(rel) = filtered.get(*selected) {
-                            do_inject_rel_file = Some((*rel).to_string());
+                        if !picked.is_empty() {
+                            do_inject_rel_files = Some(picked.clone());
+                            next_modal = Some(ModalState::None);
+                        } else if let Some(rel) = filtered.get(*selected) {
+                            do_inject_rel_files = Some(vec![(*rel).to_string()]);
                             next_modal = Some(ModalState::None);
                         }
                     }
@@ -5176,13 +5246,11 @@ impl App {
         if let Some(dir) = do_attach_dir {
             self.attach_external_dir(&dir);
         }
-        if let Some(rel) = do_inject_rel_file {
-            self.inject_rel_file_ref(&rel);
+        if let Some(rels) = do_inject_rel_files {
+            self.inject_rel_file_refs(&rels);
         }
-        if let Some(rel) = do_copy_rel_file {
-            let full = self.project_files_root.join(&rel);
-            copy_to_clipboard_osc52(&full.to_string_lossy());
-            self.set_toast(format!("已复制文件路径: {rel}"));
+        if let Some(rels) = do_copy_rel_files {
+            self.copy_rel_file_refs(&rels);
         }
         if let Some((title, body)) = do_inject_snippet {
             self.inject_text_to_active(&body, &title);
@@ -6330,11 +6398,12 @@ impl App {
             return;
         }
 
-        // -7. FilePicker modal mouse hover, click select/inject, copy path, wheel scroll
+        // -7. FilePicker modal mouse hover, click select/multi-pick/inject, copy path, wheel scroll
         if let ModalState::FilePicker {
             query,
             selected,
             scroll,
+            mut picked,
             hover_target,
         } = self.modal.clone()
         {
@@ -6362,8 +6431,24 @@ impl App {
                             query,
                             selected,
                             scroll,
+                            picked,
                             hover_target: next_hover,
                         };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if in_rect(list_rect, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                        if idx < len {
+                            toggle_picked_file(&mut picked, &filtered[idx]);
+                            self.modal = ModalState::FilePicker {
+                                query,
+                                selected: idx,
+                                scroll,
+                                picked,
+                                hover_target,
+                            };
+                        }
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -6372,27 +6457,45 @@ impl App {
                     {
                         self.modal = ModalState::None;
                     } else if in_rect(inject_btn, mouse.column, mouse.row) {
-                        if let Some(rel) = filtered.get(selected) {
+                        if !picked.is_empty() {
+                            self.modal = ModalState::None;
+                            self.inject_rel_file_refs(&picked);
+                        } else if let Some(rel) = filtered.get(selected) {
                             self.modal = ModalState::None;
                             self.inject_rel_file_ref(rel);
                         }
                     } else if in_rect(copy_btn, mouse.column, mouse.row) {
-                        if let Some(rel) = filtered.get(selected) {
-                            let full = self.project_files_root.join(rel);
-                            copy_to_clipboard_osc52(&full.to_string_lossy());
-                            self.set_toast(format!("已复制文件路径: {rel}"));
+                        if !picked.is_empty() {
+                            self.copy_rel_file_refs(&picked);
+                        } else if let Some(rel) = filtered.get(selected) {
+                            self.copy_rel_file_refs(std::slice::from_ref(rel));
                         }
                     } else if in_rect(list_rect, mouse.column, mouse.row) {
                         let idx = scroll + (mouse.row - list_rect.y) as usize;
                         if idx < len {
-                            if idx == selected {
+                            let clicked_checkbox = mouse.column < list_rect.x.saturating_add(7);
+                            if clicked_checkbox {
+                                toggle_picked_file(&mut picked, &filtered[idx]);
+                                self.modal = ModalState::FilePicker {
+                                    query,
+                                    selected: idx,
+                                    scroll,
+                                    picked,
+                                    hover_target,
+                                };
+                            } else if idx == selected {
                                 self.modal = ModalState::None;
-                                self.inject_rel_file_ref(&filtered[idx]);
+                                if !picked.is_empty() {
+                                    self.inject_rel_file_refs(&picked);
+                                } else {
+                                    self.inject_rel_file_ref(&filtered[idx]);
+                                }
                             } else {
                                 self.modal = ModalState::FilePicker {
                                     query,
                                     selected: idx,
                                     scroll,
+                                    picked,
                                     hover_target,
                                 };
                             }
@@ -6406,6 +6509,7 @@ impl App {
                             query,
                             selected: selected.min(ns + list_h - 1),
                             scroll: ns,
+                            picked,
                             hover_target,
                         };
                     }
@@ -6416,6 +6520,7 @@ impl App {
                         query,
                         selected: selected.max(ns),
                         scroll: ns,
+                        picked,
                         hover_target,
                     };
                 }

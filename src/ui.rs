@@ -572,6 +572,8 @@ pub enum ModalState {
         query: String,
         selected: usize,
         scroll: usize,
+        /// Multi-selected relative file paths (order-preserved) for batch `@` context injection.
+        picked: Vec<String>,
         /// Some(10) = inject btn, Some(11) = copy path btn, Some(12) = close btn
         hover_target: Option<u8>,
     },
@@ -1207,6 +1209,39 @@ pub fn filter_project_files<'a>(files: &'a [String], query: &str) -> Vec<&'a str
             .then_with(|| a.1.cmp(&b.1))
     });
     scored.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// Toggle a relative file path in the FilePicker multi-selection list, preserving insertion order.
+/// Returns `true` if added, `false` if removed.
+pub fn toggle_picked_file(picked: &mut Vec<String>, rel: &str) -> bool {
+    if let Some(pos) = picked.iter().position(|p| p == rel) {
+        picked.remove(pos);
+        false
+    } else {
+        picked.push(rel.to_string());
+        true
+    }
+}
+
+/// Format one or more relative file paths as Coding Agent `@` context references (`@a @b `),
+/// quoting paths that contain whitespace (`@"dir/my file.rs"`).
+pub fn format_file_refs_for_inject(rels: &[String]) -> String {
+    if rels.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for rel in rels {
+        if rel.chars().any(char::is_whitespace) {
+            out.push_str("@\"");
+            out.push_str(rel);
+            out.push_str("\" ");
+        } else {
+            out.push('@');
+            out.push_str(rel);
+            out.push(' ');
+        }
+    }
+    out
 }
 
 pub fn filter_snippets<'a>(snippets: &'a [PromptSnippet], query: &str) -> Vec<&'a PromptSnippet> {
@@ -2633,7 +2668,7 @@ pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Re
 
     let left_limit = close_x.saturating_sub(1);
     let inject_x = inner_x.saturating_add(1).min(left_limit);
-    let inject_w = 20.min(left_limit.saturating_sub(inject_x));
+    let inject_w = 22.min(left_limit.saturating_sub(inject_x));
     let inject_btn = Rect::new(
         inject_x,
         btn_y,
@@ -3496,6 +3531,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             query,
             selected,
             scroll,
+            picked,
             hover_target,
         } => {
             draw_file_picker_modal(
@@ -3504,6 +3540,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.project_files,
                 *selected,
                 *scroll,
+                picked,
                 *hover_target,
             );
         }
@@ -8077,12 +8114,14 @@ fn draw_attach_folder_modal(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_file_picker_modal(
     frame: &mut Frame,
     query: &str,
     all_files: &[String],
     selected: usize,
     scroll: usize,
+    picked: &[String],
     hover_target: Option<u8>,
 ) {
     let (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn) =
@@ -8090,6 +8129,11 @@ fn draw_file_picker_modal(
     frame.render_widget(Clear, modal);
 
     let filtered = filter_project_files(all_files, query);
+    let picked_badge = if picked.is_empty() {
+        String::new()
+    } else {
+        format!(" · ★已选 {} 个 (Alt+X 清空)", picked.len())
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -8097,9 +8141,10 @@ fn draw_file_picker_modal(
         .style(Style::default().bg(pal().bg_modal()))
         .title(Span::styled(
             format!(
-                " @ 项目文件模糊定位 ({}/{}) · Enter/双击 @引用 · Alt+C 复制 · Esc 关闭 ",
+                " @ 项目文件模糊定位 ({}/{}){} · Tab/右击多选 · Enter @引用 · Alt+C 复制 · Esc 关闭 ",
                 filtered.len(),
-                all_files.len()
+                all_files.len(),
+                picked_badge
             ),
             Style::default()
                 .fg(pal().accent_cyan)
@@ -8135,38 +8180,71 @@ fn draw_file_picker_modal(
     } else {
         for (idx, rel) in filtered.iter().enumerate().skip(scroll).take(list_h) {
             let is_sel = idx == selected;
+            let is_picked = picked.iter().any(|p| p == rel);
             let bg = if is_sel {
                 pal().bg_selected
             } else {
                 pal().bg_header
             };
-            let (clipped_p, _) = truncate_display_width(rel, lw.saturating_sub(6));
-            lines.push(Line::from(vec![
+            let (clipped_p, _) = truncate_display_width(rel, lw.saturating_sub(10));
+            let base_style = Style::default()
+                .fg(if is_picked {
+                    pal().accent_cyan
+                } else {
+                    pal().text_main
+                })
+                .bg(bg)
+                .add_modifier(if is_sel || is_picked {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                });
+            let hl_style = Style::default()
+                .fg(pal().bg_panel)
+                .bg(pal().status_working)
+                .add_modifier(Modifier::BOLD);
+            let mut spans = vec![
                 Span::styled(
-                    if is_sel { " ▶ " } else { "   " },
+                    if is_sel { " ▶" } else { "  " },
                     Style::default().fg(pal().accent_cyan).bg(bg),
                 ),
-                Span::styled("@", Style::default().fg(pal().status_working).bg(bg)),
                 Span::styled(
-                    clipped_p,
+                    if is_picked { "[✓] " } else { "[ ] " },
                     Style::default()
-                        .fg(pal().text_main)
+                        .fg(if is_picked {
+                            pal().accent_cyan
+                        } else {
+                            pal().text_muted
+                        })
                         .bg(bg)
-                        .add_modifier(if is_sel {
+                        .add_modifier(if is_picked {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         }),
                 ),
-            ]));
+                Span::styled("@", Style::default().fg(pal().status_working).bg(bg)),
+            ];
+            for (seg, is_match) in split_ascii_ci_highlights(&clipped_p, query) {
+                spans.push(Span::styled(
+                    seg.to_string(),
+                    if is_match { hl_style } else { base_style },
+                ));
+            }
+            lines.push(Line::from(spans));
         }
     }
     frame.render_widget(Paragraph::new(lines), list_rect);
 
     let inj_hover = hover_target == Some(10);
+    let inj_label = if picked.is_empty() {
+        " [ ↵ @引用到对话 ] ".to_string()
+    } else {
+        format!(" [ ↵ 批量@引用({}) ] ", picked.len())
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " [ ↵ @引用到对话 ] ",
+            inj_label,
             Style::default()
                 .fg(pal().bg_panel)
                 .bg(if inj_hover {
@@ -8179,9 +8257,14 @@ fn draw_file_picker_modal(
         inject_btn,
     );
     let cp_hover = hover_target == Some(11);
+    let cp_label = if picked.is_empty() {
+        " [ ⎘ 复制路径 ] ".to_string()
+    } else {
+        format!(" [ ⎘ 复制{}路径 ] ", picked.len())
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " [ ⎘ 复制路径 ] ",
+            cp_label,
             Style::default()
                 .fg(pal().text_main)
                 .bg(if cp_hover {
@@ -10674,5 +10757,30 @@ mod tests {
         assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "SCROLL"), Some(100));
         assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "SEARCH"), Some(80));
         assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "zzz"), None);
+    }
+
+    #[test]
+    fn file_picker_toggle_and_batch_format_preserves_order_and_quotes_spaces() {
+        let mut picked = Vec::new();
+        assert!(toggle_picked_file(&mut picked, "src/session.rs"));
+        assert!(toggle_picked_file(&mut picked, "docs/设计 规范.md"));
+        assert!(toggle_picked_file(&mut picked, "src/ui.rs"));
+        assert_eq!(
+            picked,
+            vec!["src/session.rs", "docs/设计 规范.md", "src/ui.rs"]
+        );
+        // Toggle existing removes it while preserving order of others
+        assert!(!toggle_picked_file(&mut picked, "src/session.rs"));
+        assert_eq!(picked, vec!["docs/设计 规范.md", "src/ui.rs"]);
+
+        assert_eq!(
+            format_file_refs_for_inject(&picked),
+            "@\"docs/设计 规范.md\" @src/ui.rs "
+        );
+        assert_eq!(format_file_refs_for_inject(&[]), "");
+        assert_eq!(
+            format_file_refs_for_inject(&["Cargo.toml".to_string()]),
+            "@Cargo.toml "
+        );
     }
 }
