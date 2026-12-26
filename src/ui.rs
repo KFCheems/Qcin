@@ -365,7 +365,11 @@ pub enum ModalState {
         src_idx: usize,
         harnesses: Vec<String>,
         selected: usize,
-        /// Some(10) = fork btn, Some(11) = cancel btn
+        /// true = create isolated Git Worktree (`git worktree add`), false = shared directory
+        use_worktree: bool,
+        /// Whether the source session directory is inside a Git repo
+        is_git_repo: bool,
+        /// Some(10) = fork btn, Some(11) = cancel btn, Some(12) = worktree toggle, Some(13) = prune orphan WT
         hover_target: Option<u8>,
     },
     CodeBlocks {
@@ -1789,14 +1793,16 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
 #[derive(Debug, Clone, Copy)]
 pub struct ForkModalRects {
     pub modal: Rect,
+    pub worktree_toggle_btn: Rect,
     pub list: Rect,
     pub fork_btn: Rect,
+    pub prune_wt_btn: Rect,
     pub cancel_btn: Rect,
 }
 
 pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
-    let w = 62u16.min(frame.width);
-    let h = 14u16.min(frame.height);
+    let w = 68u16.min(frame.width);
+    let h = 16u16.min(frame.height);
     let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
     let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 2);
     let modal = Rect::new(x, y, w, h);
@@ -1805,22 +1811,33 @@ pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
     let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
     let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
-    let list_y = modal.y.saturating_add(4).min(modal_bottom);
+    let wt_y = modal.y.saturating_add(3).min(modal_bottom);
+    let wt_h = if wt_y < modal_bottom.saturating_sub(2) && inner_w > 0 { 1 } else { 0 };
+    let worktree_toggle_btn = Rect::new(inner_x, wt_y, inner_w, wt_h);
+    let list_y = modal.y.saturating_add(5).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
     let list = Rect::new(inner_x, list_y, inner_w, list_h);
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
-    let fork_x = inner_x.saturating_add(1).min(right_edge);
-    let fork_w = 18.min(right_edge.saturating_sub(fork_x));
-    let fork_btn = Rect::new(fork_x, btn_y, fork_w, if fork_w > 0 { btn_h } else { 0 });
     let cancel_w = 12.min(inner_w);
     let cancel_x = right_edge.saturating_sub(cancel_w + 1).max(inner_x).min(right_edge);
     let cancel_w = cancel_w.min(right_edge.saturating_sub(cancel_x));
     let cancel_btn = Rect::new(cancel_x, btn_y, cancel_w, if cancel_w > 0 { btn_h } else { 0 });
+
+    let fork_x = inner_x.saturating_add(1).min(cancel_x);
+    let fork_w = 18.min(cancel_x.saturating_sub(fork_x));
+    let fork_btn = Rect::new(fork_x, btn_y, fork_w, if fork_w > 0 { btn_h } else { 0 });
+
+    let prune_x = fork_x.saturating_add(fork_w + 1).min(cancel_x);
+    let prune_w = 18.min(cancel_x.saturating_sub(prune_x.saturating_add(1)));
+    let prune_wt_btn = Rect::new(prune_x, btn_y, prune_w, if prune_w > 0 { btn_h } else { 0 });
+
     ForkModalRects {
         modal,
+        worktree_toggle_btn,
         list,
         fork_btn,
+        prune_wt_btn,
         cancel_btn,
     }
 }
@@ -2195,6 +2212,8 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             src_idx,
             harnesses,
             selected,
+            use_worktree,
+            is_git_repo,
             hover_target,
         } => {
             draw_fork_modal(
@@ -2202,6 +2221,8 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.sessions.get(*src_idx),
                 harnesses,
                 *selected,
+                *use_worktree,
+                *is_git_repo,
                 *hover_target,
             );
         }
@@ -5821,18 +5842,33 @@ fn draw_fork_modal(
     src: Option<&SessionItem>,
     harnesses: &[String],
     selected: usize,
+    use_worktree: bool,
+    is_git_repo: bool,
     hover_target: Option<u8>,
 ) {
     let r = fork_modal_rects(frame.area());
     frame.render_widget(Clear, r.modal);
+    let title = if use_worktree {
+        " 🌿 独立 Git Worktree 分叉 · [w] 切换模式 · Enter 启动 "
+    } else {
+        " ⑂ 同仓分叉新 Agent · [w] 切换 Worktree · Enter 启动 "
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(pal().accent_violet))
+        .border_style(Style::default().fg(if use_worktree {
+            pal().status_working
+        } else {
+            pal().accent_violet
+        }))
         .style(Style::default().bg(pal().bg_header))
         .title(Span::styled(
-            " ⑂ 同目录分叉新 Agent · 选择 Harness · Enter 启动 ",
+            title,
             Style::default()
-                .fg(pal().accent_cyan)
+                .fg(if use_worktree {
+                    pal().status_working
+                } else {
+                    pal().accent_cyan
+                })
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, r.modal);
@@ -5851,16 +5887,64 @@ fn draw_fork_modal(
             ))),
             Rect::new(inner_x, r.modal.y + 1, inner_w, 1),
         );
-        let (note, _) = truncate_display_width(
-            " 共享同目录并行开发 · 删除分叉会话仅移除侧栏，绝不删除目录文件",
-            inner_w as usize,
-        );
+        let hint = if use_worktree {
+            " 自动 git worktree add 物理隔离分支，并行改代码互不踩脏 · Alt+D 审阅合并"
+        } else {
+            " 共享同目录并行开发 · 删除分叉会话仅移除侧栏，绝不删除目录文件"
+        };
+        let (note, _) = truncate_display_width(hint, inner_w as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 note,
                 Style::default().fg(pal().text_muted),
             ))),
             Rect::new(inner_x, r.modal.y + 2, inner_w, 1),
+        );
+    }
+
+    if r.worktree_toggle_btn.height > 0 && r.worktree_toggle_btn.width > 2 {
+        let wt_hover = hover_target == Some(12);
+        let toggle_label = if !is_git_repo {
+            " [w] 模式: ○ 共享同目录 (当前非 Git 仓库，Worktree 不可用)"
+        } else if use_worktree {
+            " [w] 模式: 🌿 独立 Git Worktree (物理隔离 · 点击或按 w 切回共享)"
+        } else {
+            " [w] 模式: ○ 共享同目录 (点击或按 w 开启 Git Worktree 隔离)"
+        };
+        let (clipped_toggle, _) =
+            truncate_display_width(toggle_label, r.worktree_toggle_btn.width as usize);
+        let toggle_bg = if !is_git_repo {
+            pal().bg_header
+        } else if wt_hover {
+            pal().accent_cyan
+        } else if use_worktree {
+            pal().bg_selected
+        } else {
+            pal().bg_panel
+        };
+        let toggle_fg = if !is_git_repo {
+            pal().text_muted
+        } else if wt_hover {
+            pal().bg_panel
+        } else if use_worktree {
+            pal().status_working
+        } else {
+            pal().accent_cyan
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clipped_toggle,
+                Style::default()
+                    .fg(toggle_fg)
+                    .bg(toggle_bg)
+                    .add_modifier(if use_worktree || wt_hover {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            )))
+            .style(Style::default().bg(toggle_bg)),
+            r.worktree_toggle_btn,
         );
     }
 
@@ -5914,6 +5998,27 @@ fn draw_fork_modal(
         ))),
         r.fork_btn,
     );
+
+    if is_git_repo && r.prune_wt_btn.width > 0 && r.prune_wt_btn.height > 0 {
+        let prune_hover = hover_target == Some(13);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [p] 清理孤立WT ",
+                Style::default()
+                    .fg(if prune_hover {
+                        pal().bg_panel
+                    } else {
+                        pal().status_blocked
+                    })
+                    .bg(if prune_hover {
+                        pal().status_blocked
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.prune_wt_btn,
+        );
+    }
 
     let cancel_hover = hover_target == Some(11);
     frame.render_widget(
@@ -6548,6 +6653,26 @@ mod tests {
             }
             if g.commit_confirm_btn.width > 0 && g.commit_cancel_btn.width > 0 {
                 assert!(g.commit_confirm_btn.x + g.commit_confirm_btn.width <= g.commit_cancel_btn.x);
+            }
+            let fk = fork_modal_rects(f);
+            for r in [
+                fk.modal,
+                fk.worktree_toggle_btn,
+                fk.list,
+                fk.fork_btn,
+                fk.prune_wt_btn,
+                fk.cancel_btn,
+            ] {
+                assert!(
+                    r.x + r.width <= w && r.y + r.height <= h,
+                    "fork_modal overflow at {w}x{h}: {r:?}"
+                );
+            }
+            if fk.fork_btn.width > 0 && fk.prune_wt_btn.width > 0 {
+                assert!(fk.fork_btn.x + fk.fork_btn.width <= fk.prune_wt_btn.x);
+            }
+            if fk.prune_wt_btn.width > 0 && fk.cancel_btn.width > 0 {
+                assert!(fk.prune_wt_btn.x + fk.prune_wt_btn.width <= fk.cancel_btn.x);
             }
         }
     }

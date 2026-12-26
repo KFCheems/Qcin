@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "qcin"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "crossterm",
  "dirs",

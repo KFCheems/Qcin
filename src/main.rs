@@ -1628,6 +1628,7 @@ impl App {
             self.set_toast("请先选中一个会话再分叉");
             return;
         };
+        let is_git_repo = gitdiff::git_repo_root(&src.path).is_some();
         let mut harnesses = self.config.harness_names();
         if harnesses.is_empty() {
             harnesses.push(src.meta.harness.clone());
@@ -1640,16 +1641,36 @@ impl App {
             src_idx,
             harnesses,
             selected: default_sel,
+            use_worktree: false,
+            is_git_repo,
             hover_target: None,
         };
     }
 
-    fn execute_fork_session(&mut self, src_idx: usize, harness: &str) {
+    fn execute_fork_session(&mut self, src_idx: usize, harness: &str, use_worktree: bool) {
         let Some(src) = self.sessions.get(src_idx) else {
             self.set_toast("源会话不存在");
             return;
         };
-        let item = build_forked_session_item(src, harness, &self.sessions, now_secs());
+        let now = now_secs();
+        let mut item = build_forked_session_item(src, harness, &self.sessions, now);
+        let created_branch = if use_worktree {
+            let wt_base = self.config.resolved_workspace_dir().join(".qcin-worktrees");
+            match gitdiff::create_fork_worktree(&src.path, &wt_base, &item.meta.name) {
+                Ok(wt) => {
+                    item.path = wt.path.clone();
+                    item.meta.custom_path = Some(wt.path.to_string_lossy().to_string());
+                    item.meta.title = format!("{} [wt]", item.meta.title);
+                    Some(wt.branch)
+                }
+                Err(err) => {
+                    self.set_toast(format!("Worktree 创建失败: {err}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let new_name = item.meta.name.clone();
         let new_title = item.meta.title.clone();
         self.sessions.push(item);
@@ -1660,7 +1681,36 @@ impl App {
             self.ensure_session_running(new_idx, false);
             self.resize_active_pty();
             self.focus = FocusPane::Main;
-            self.set_toast(format!("⑂ 已在同目录分叉启动 [{harness}]: {new_title}"));
+            if let Some(branch) = created_branch {
+                self.set_toast(format!(
+                    "🌿 已在隔离 Worktree ({branch}) 启动 [{harness}]: {new_title}"
+                ));
+            } else {
+                self.set_toast(format!("⑂ 已在同目录分叉启动 [{harness}]: {new_title}"));
+            }
+        }
+    }
+
+    fn prune_fork_worktrees(&mut self, src_idx: usize) {
+        let Some(src) = self.sessions.get(src_idx) else {
+            return;
+        };
+        let wt_base = self.config.resolved_workspace_dir().join(".qcin-worktrees");
+        let active_paths: Vec<PathBuf> = self.sessions.iter().map(|s| s.path.clone()).collect();
+        match gitdiff::prune_orphan_worktrees(&src.path, &wt_base, &active_paths) {
+            Ok(rep) => {
+                if rep.removed_clean == 0 && rep.skipped_dirty == 0 {
+                    self.set_toast("🌿 暂无孤立 Worktree 需要清理（已同步元数据）");
+                } else if rep.skipped_dirty > 0 {
+                    self.set_toast(format!(
+                        "🌿 已清理 {} 个干净孤立 WT，保留 {} 个含未提交改动的 WT",
+                        rep.removed_clean, rep.skipped_dirty
+                    ));
+                } else {
+                    self.set_toast(format!("🌿 已安全清理 {} 个孤立 Worktree", rep.removed_clean));
+                }
+            }
+            Err(err) => self.set_toast(format!("清理 Worktree 失败: {err}")),
         }
     }
 
@@ -2548,7 +2598,8 @@ impl App {
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
-        let mut do_fork_session: Option<(usize, String)> = None;
+        let mut do_fork_session: Option<(usize, String, bool)> = None;
+        let mut do_prune_worktrees: Option<usize> = None;
         let mut do_copy_code_block: Option<(String, String)> = None;
         let mut do_shell_code_block: Option<String> = None;
         let active_session = self.active_session_index();
@@ -3448,6 +3499,8 @@ impl App {
                 src_idx,
                 harnesses,
                 selected,
+                use_worktree,
+                is_git_repo,
                 ..
             } => {
                 let len = harnesses.len();
@@ -3460,6 +3513,16 @@ impl App {
                     KeyCode::Char('y') | KeyCode::Char('Y') if alt => {
                         next_modal = Some(ModalState::None);
                     }
+                    KeyCode::Char('w') | KeyCode::Char('W') | KeyCode::Char(' ') => {
+                        if *is_git_repo {
+                            *use_worktree = !*use_worktree;
+                        }
+                    }
+                    KeyCode::Char('p') | KeyCode::Char('P') => {
+                        if *is_git_repo {
+                            do_prune_worktrees = Some(*src_idx);
+                        }
+                    }
                     KeyCode::Up | KeyCode::Char('k') if len > 0 => {
                         *selected = (*selected + len - 1) % len;
                     }
@@ -3469,13 +3532,13 @@ impl App {
                     KeyCode::Char(d @ '1'..='9') => {
                         let i = (d as u8 - b'1') as usize;
                         if let Some(h) = harnesses.get(i) {
-                            do_fork_session = Some((*src_idx, h.clone()));
+                            do_fork_session = Some((*src_idx, h.clone(), *use_worktree));
                             next_modal = Some(ModalState::None);
                         }
                     }
                     KeyCode::Enter => {
                         if let Some(h) = harnesses.get(*selected) {
-                            do_fork_session = Some((*src_idx, h.clone()));
+                            do_fork_session = Some((*src_idx, h.clone(), *use_worktree));
                             next_modal = Some(ModalState::None);
                         }
                     }
@@ -3674,8 +3737,11 @@ impl App {
         if let Some((prompt, targets, auto_submit)) = do_broadcast_send {
             self.execute_broadcast(&prompt, &targets, auto_submit);
         }
-        if let Some((src_idx, harness)) = do_fork_session {
-            self.execute_fork_session(src_idx, &harness);
+        if let Some((src_idx, harness, use_wt)) = do_fork_session {
+            self.execute_fork_session(src_idx, &harness, use_wt);
+        }
+        if let Some(src_idx) = do_prune_worktrees {
+            self.prune_fork_worktrees(src_idx);
         }
         if let Some((lang, body)) = do_copy_code_block {
             copy_to_clipboard_osc52(&body);
@@ -3922,11 +3988,13 @@ impl App {
             return;
         }
 
-        // -10. ForkSession modal mouse hover, click select/fork, cancel
+        // -10. ForkSession modal mouse hover, worktree toggle, prune, click select/fork, cancel
         if let ModalState::ForkSession {
             src_idx,
             harnesses,
             selected,
+            use_worktree,
+            is_git_repo,
             hover_target,
         } = self.modal.clone()
         {
@@ -3937,6 +4005,10 @@ impl App {
                         Some(10)
                     } else if in_rect(r.cancel_btn, mouse.column, mouse.row) {
                         Some(11)
+                    } else if is_git_repo && in_rect(r.worktree_toggle_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else if is_git_repo && in_rect(r.prune_wt_btn, mouse.column, mouse.row) {
+                        Some(13)
                     } else {
                         None
                     };
@@ -3945,6 +4017,8 @@ impl App {
                             src_idx,
                             harnesses,
                             selected,
+                            use_worktree,
+                            is_git_repo,
                             hover_target: next_hover,
                         };
                     }
@@ -3954,10 +4028,25 @@ impl App {
                         || !in_rect(r.modal, mouse.column, mouse.row)
                     {
                         self.modal = ModalState::None;
+                    } else if in_rect(r.worktree_toggle_btn, mouse.column, mouse.row) {
+                        if is_git_repo {
+                            self.modal = ModalState::ForkSession {
+                                src_idx,
+                                harnesses,
+                                selected,
+                                use_worktree: !use_worktree,
+                                is_git_repo,
+                                hover_target,
+                            };
+                        } else {
+                            self.set_toast("当前目录不是 Git 仓库，仅支持共享目录分叉");
+                        }
+                    } else if is_git_repo && in_rect(r.prune_wt_btn, mouse.column, mouse.row) {
+                        self.prune_fork_worktrees(src_idx);
                     } else if in_rect(r.fork_btn, mouse.column, mouse.row) {
                         if let Some(h) = harnesses.get(selected) {
                             self.modal = ModalState::None;
-                            self.execute_fork_session(src_idx, h);
+                            self.execute_fork_session(src_idx, h, use_worktree);
                         }
                     } else if in_rect(r.list, mouse.column, mouse.row) {
                         let idx = (mouse.row - r.list.y) as usize;
@@ -3965,12 +4054,14 @@ impl App {
                             if idx == selected {
                                 let h = harnesses[idx].clone();
                                 self.modal = ModalState::None;
-                                self.execute_fork_session(src_idx, &h);
+                                self.execute_fork_session(src_idx, &h, use_worktree);
                             } else {
                                 self.modal = ModalState::ForkSession {
                                     src_idx,
                                     harnesses,
                                     selected: idx,
+                                    use_worktree,
+                                    is_git_repo,
                                     hover_target,
                                 };
                             }

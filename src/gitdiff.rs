@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MAX_FILES: usize = 200;
@@ -470,6 +470,184 @@ pub fn load_commit_diff(repo_root: &Path, short_sha: &str) -> Vec<String> {
     lines
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeCreated {
+    pub path: PathBuf,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorktreePruneReport {
+    pub removed_clean: usize,
+    pub skipped_dirty: usize,
+}
+
+/// Return the canonical top-level Git repository root if `dir` is inside a Git work tree.
+pub fn git_repo_root(dir: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["-C", &dir.to_string_lossy(), "rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if root.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(root))
+    }
+}
+
+/// Create an isolated Git Worktree under `worktrees_base` branched from `HEAD` of `repo_dir`.
+/// Picks a collision-free `qcin/<slug>` branch and directory name.
+pub fn create_fork_worktree(
+    repo_dir: &Path,
+    worktrees_base: &Path,
+    slug: &str,
+) -> Result<WorktreeCreated, String> {
+    let root = git_repo_root(repo_dir)
+        .ok_or_else(|| "当前目录不是 Git 仓库，无法创建独立 Worktree".to_string())?;
+    std::fs::create_dir_all(worktrees_base)
+        .map_err(|e| format!("无法创建 Worktree 目录 {}: {e}", worktrees_base.display()))?;
+
+    let clean_slug: String = slug
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base_slug = if clean_slug.trim_matches('-').is_empty() {
+        "fork".to_string()
+    } else {
+        clean_slug.trim_matches('-').to_string()
+    };
+
+    let mut chosen_dir = worktrees_base.join(&base_slug);
+    let mut chosen_branch = format!("qcin/{base_slug}");
+    let mut suffix = 2usize;
+    while chosen_dir.exists() || git_branch_exists(&root, &chosen_branch) {
+        chosen_dir = worktrees_base.join(format!("{base_slug}-{suffix}"));
+        chosen_branch = format!("qcin/{base_slug}-{suffix}");
+        suffix += 1;
+        if suffix > 200 {
+            return Err("无法生成唯一 Worktree 分支名".to_string());
+        }
+    }
+
+    let out = Command::new("git")
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "worktree",
+            "add",
+            "-b",
+            &chosen_branch,
+            &chosen_dir.to_string_lossy(),
+            "HEAD",
+        ])
+        .output()
+        .map_err(|e| format!("执行 git worktree add 失败: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git worktree add 返回非零状态（请确保仓库已有至少一次提交）".to_string()
+        } else {
+            stderr
+        });
+    }
+    let canonical = std::fs::canonicalize(&chosen_dir).unwrap_or(chosen_dir);
+    Ok(WorktreeCreated {
+        path: canonical,
+        branch: chosen_branch,
+    })
+}
+
+fn git_branch_exists(root: &Path, branch: &str) -> bool {
+    Command::new("git")
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Safely prune clean orphan worktrees strictly inside `worktrees_base` that are no longer
+/// referenced by any active Qcin session. Never removes dirty worktrees or external directories.
+pub fn prune_orphan_worktrees(
+    repo_dir: &Path,
+    worktrees_base: &Path,
+    active_paths: &[PathBuf],
+) -> Result<WorktreePruneReport, String> {
+    let root = git_repo_root(repo_dir)
+        .ok_or_else(|| "当前目录不是 Git 仓库".to_string())?;
+    let mut report = WorktreePruneReport::default();
+    let canonical_base = match std::fs::canonicalize(worktrees_base) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = Command::new("git")
+                .args(["-C", &root.to_string_lossy(), "worktree", "prune"])
+                .output();
+            return Ok(report);
+        }
+    };
+    let canonical_active: Vec<PathBuf> = active_paths
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+
+    let out = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "worktree", "list", "--porcelain"])
+        .output()
+        .map_err(|e| format!("读取 git worktree list 失败: {e}"))?;
+    if out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            let Some(raw_path) = line.strip_prefix("worktree ") else {
+                continue;
+            };
+            let wt_path = PathBuf::from(raw_path.trim());
+            let canonical_wt = std::fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
+            // Safety iron law: ONLY touch worktrees strictly inside Qcin's own worktrees_base
+            if !canonical_wt.starts_with(&canonical_base) || canonical_wt == canonical_base {
+                continue;
+            }
+            if canonical_active.iter().any(|a| a == &canonical_wt) {
+                continue;
+            }
+            // Safe removal without --force: dirty worktrees with uncommitted changes are preserved
+            let rm_out = Command::new("git")
+                .args([
+                    "-C",
+                    &root.to_string_lossy(),
+                    "worktree",
+                    "remove",
+                    &canonical_wt.to_string_lossy(),
+                ])
+                .output();
+            match rm_out {
+                Ok(o) if o.status.success() => report.removed_clean += 1,
+                _ => report.skipped_dirty += 1,
+            }
+        }
+    }
+
+    let _ = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "worktree", "prune"])
+        .output();
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,5 +888,53 @@ badline
         assert_eq!(entries[0].author, "KFCheems");
         assert_eq!(entries[0].subject, "feat(git): 支持提交历史 🚀");
         assert_eq!(entries[2].short_sha, "9f8e7d6");
+    }
+
+    #[test]
+    fn create_and_prune_fork_worktree_isolates_repo_and_protects_dirty_worktrees() {
+        let base = std::env::temp_dir().join(format!("qcin_wt_test_{}", std::process::id()));
+        let repo = base.join("main_repo");
+        let wt_base = base.join(".qcin-worktrees");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&repo).unwrap();
+
+        let run = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-C", &dir.to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&repo, &["init"]);
+        run(&repo, &["config", "user.email", "test@qcin.dev"]);
+        run(&repo, &["config", "user.name", "Qcin Test"]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run(&repo, &["add", "README.md"]);
+        run(&repo, &["commit", "-m", "init"]);
+
+        assert!(git_repo_root(&repo).is_some());
+        let wt1 = create_fork_worktree(&repo, &wt_base, "demo-codex").unwrap();
+        let wt2 = create_fork_worktree(&repo, &wt_base, "demo-codex").unwrap();
+        assert_ne!(wt1.path, wt2.path);
+        assert_ne!(wt1.branch, wt2.branch);
+        assert!(wt1.path.join("README.md").is_file());
+        assert!(wt2.path.join("README.md").is_file());
+
+        // Dirty wt2 so safe prune must preserve it while removing clean wt1
+        fs::write(wt2.path.join("README.md"), "dirty edit\n").unwrap();
+        let report = prune_orphan_worktrees(&repo, &wt_base, &[]).unwrap();
+        assert_eq!(report.removed_clean, 1);
+        assert_eq!(report.skipped_dirty, 1);
+        assert!(!wt1.path.exists());
+        assert!(wt2.path.exists());
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "hello\n");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
