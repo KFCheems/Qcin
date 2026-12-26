@@ -86,15 +86,18 @@ impl Osc133Scanner {
     const MAX_TAIL: usize = 64;
 
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<Osc133Event> {
+        if self.tail.is_empty() && !chunk.contains(&0x1b) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
-        let combined: Vec<u8> = if self.tail.is_empty() {
-            chunk.to_vec()
+        let combined: std::borrow::Cow<'_, [u8]> = if self.tail.is_empty() {
+            std::borrow::Cow::Borrowed(chunk)
         } else {
             let mut v = Vec::with_capacity(self.tail.len() + chunk.len());
             v.extend_from_slice(&self.tail);
             v.extend_from_slice(chunk);
             self.tail.clear();
-            v
+            std::borrow::Cow::Owned(v)
         };
 
         let mut i = 0;
@@ -1047,10 +1050,18 @@ pub fn collect_terminal_query_replies(
     chunk: &[u8],
     cursor_pos: (u16, u16),
 ) -> Vec<u8> {
-    let mut combined = Vec::with_capacity(tail.len() + chunk.len());
-    combined.extend_from_slice(tail);
-    combined.extend_from_slice(chunk);
-    tail.clear();
+    if tail.is_empty() && !chunk.contains(&0x1b) {
+        return Vec::new();
+    }
+    let combined: std::borrow::Cow<'_, [u8]> = if tail.is_empty() {
+        std::borrow::Cow::Borrowed(chunk)
+    } else {
+        let mut v = Vec::with_capacity(tail.len() + chunk.len());
+        v.extend_from_slice(tail);
+        v.extend_from_slice(chunk);
+        tail.clear();
+        std::borrow::Cow::Owned(v)
+    };
 
     let mut out = Vec::new();
     let len = combined.len();
@@ -3061,5 +3072,50 @@ mod tests {
             resolve_status_with_osc133(OSC133_NONE, 200, &["$ "]),
             SessionStatus::Working
         );
+    }
+
+    #[test]
+    fn redteam_osc133_streaming_10k_chunks_and_adversarial_escapes() {
+        let mut sc = Osc133Scanner::default();
+        let plain = "普通中文日志🚀 pure ascii output line\n".as_bytes();
+        let mut total_events = 0usize;
+        for idx in 0..10_000usize {
+            assert!(sc.feed(plain).is_empty());
+            if idx % 250 == 0 {
+                // Split OSC 133;C (ST) and OSC 133;D;2 (BEL) across chunks
+                total_events += sc.feed(b"prefix\x1b]133").len();
+                total_events += sc.feed(b";C\x1b").len();
+                total_events += sc.feed(b"\\running\x1b]133;D;2\x07").len();
+            } else if idx % 333 == 0 {
+                // Adversarial nested ESC + overlong unterminated OSC
+                let mut bad = b"\x1b\x1b]133;".to_vec();
+                bad.extend_from_slice(&[b'Z'; 128]);
+                assert!(sc.feed(&bad).is_empty());
+            }
+            assert!(sc.tail.len() <= Osc133Scanner::MAX_TAIL);
+        }
+        // 10_000 / 250 = 40 iterations, each emitting 2 events (C + D;2) = 80
+        assert_eq!(total_events, 80);
+    }
+
+    #[test]
+    fn redteam_terminal_query_replies_split_and_adversarial_escapes() {
+        let mut tail = Vec::new();
+        // Fast path: no ESC bytes at all
+        for _ in 0..2_000 {
+            assert!(collect_terminal_query_replies(&mut tail, "plain log output 中文\n".as_bytes(), (3, 7)).is_empty());
+            assert!(tail.is_empty());
+        }
+        // Split DSR 6n + DEC 2026 query + OSC 10;? across chunk boundaries
+        assert!(collect_terminal_query_replies(&mut tail, b"abc\x1b[6", (4, 9)).is_empty());
+        let r1 = collect_terminal_query_replies(&mut tail, b"n\x1b[?2026$p\x1b]10;?", (4, 9));
+        assert!(r1.starts_with(b"\x1b[5;10R\x1b[?2026;1$y"));
+        let r2 = collect_terminal_query_replies(&mut tail, b"\x07", (4, 9));
+        assert_eq!(r2, b"\x1b]10;rgb:ecec/f0f0/fafa\x1b\\");
+        // Adversarial overlong unterminated CSI/OSC must not bloat tail
+        let mut bad = b"\x1b[".to_vec();
+        bad.extend_from_slice(&[b'1'; 256]);
+        assert!(collect_terminal_query_replies(&mut tail, &bad, (0, 0)).is_empty());
+        assert!(tail.len() <= 24);
     }
 }

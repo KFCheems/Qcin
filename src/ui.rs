@@ -4918,7 +4918,9 @@ fn draw_git_diff_modal(
         let bar_w = r.commit_input_bar.width as usize;
         let prefix_w = unicode_width::UnicodeWidthStr::width(prefix.as_str());
         let avail_w = bar_w.saturating_sub(prefix_w + 2);
-        let shown_draft = if unicode_width::UnicodeWidthStr::width(draft) > avail_w && avail_w > 0 {
+        let shown_draft = if avail_w == 0 {
+            ""
+        } else if unicode_width::UnicodeWidthStr::width(draft) > avail_w {
             let mut acc = 0usize;
             let mut start_byte = draft.len();
             for (bi, ch) in draft.char_indices().rev() {
@@ -6512,6 +6514,40 @@ mod tests {
             let (hm, hc) = help_modal_rects(f);
             for r in [hm, hc] {
                 assert!(r.x + r.width <= w && r.y + r.height <= h, "help overflow at {w}x{h}: {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn redteam_git_diff_commit_bar_and_log_mode_rects_zero_to_wide() {
+        for (w, h) in [(0u16, 0u16), (1, 1), (6, 3), (20, 6), (40, 12), (80, 24), (120, 40)] {
+            let f = Rect::new(0, 0, w, h);
+            let g = git_diff_modal_rects(f);
+            for r in [
+                g.modal,
+                g.list,
+                g.diff,
+                g.log_toggle_btn,
+                g.stage_btn,
+                g.commit_btn,
+                g.inject_btn,
+                g.refresh_btn,
+                g.copy_btn,
+                g.close_btn,
+                g.commit_input_bar,
+                g.commit_confirm_btn,
+                g.commit_cancel_btn,
+            ] {
+                assert!(
+                    r.x + r.width <= w && r.y + r.height <= h,
+                    "git_diff overflow at {w}x{h}: {r:?}"
+                );
+            }
+            if g.commit_input_bar.width > 0 && g.commit_confirm_btn.width > 0 {
+                assert!(g.commit_input_bar.x + g.commit_input_bar.width <= g.commit_confirm_btn.x);
+            }
+            if g.commit_confirm_btn.width > 0 && g.commit_cancel_btn.width > 0 {
+                assert!(g.commit_confirm_btn.x + g.commit_confirm_btn.width <= g.commit_cancel_btn.x);
             }
         }
     }

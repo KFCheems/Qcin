@@ -418,7 +418,7 @@ impl App {
 
     fn upsert_imported_session(&mut self, conv: ImportableConversation) -> (usize, bool) {
         let dir = if conv.cwd.is_dir() {
-            fs::canonicalize(&conv.cwd).unwrap_or(conv.cwd.clone())
+            fs::canonicalize(&conv.cwd).unwrap_or_else(|_| conv.cwd.clone())
         } else {
             self.config.resolved_workspace_dir()
         };
