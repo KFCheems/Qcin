@@ -653,43 +653,66 @@ pub fn import_filter_harness(idx: usize) -> Option<&'static str> {
 pub fn import_modal_rects(frame: Rect) -> (Rect, Rect, [Rect; 4], Rect, Rect, Rect) {
     let w: u16 = 86.min(frame.width.saturating_sub(4)).max(46.min(frame.width));
     let h: u16 = 22.min(frame.height.saturating_sub(2)).max(11.min(frame.height));
-    let x = frame.x + frame.width.saturating_sub(w) / 2;
-    let y = frame.y + (frame.height.saturating_sub(h) / 3);
+    let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
+    let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 3);
     let modal = Rect::new(x, y, w, h);
-    let input_rect = Rect::new(modal.x + 1, modal.y + 1, modal.width.saturating_sub(2), 1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
 
-    let tab_y = modal.y + 2;
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom && inner_w > 0 { 1 } else { 0 };
+    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+
+    let tab_y = modal.y.saturating_add(2).min(modal_bottom);
+    let tab_h = if tab_y < modal_bottom { 1 } else { 0 };
     let mut tabs = [Rect::default(); 4];
-    let mut tx = modal.x + 2;
+    let mut tx = modal.x.saturating_add(2).min(right_edge);
     let tab_widths: [u16; 4] = [8, 6, 9, 10];
     for i in 0..4 {
         let tw = tab_widths[i];
-        if tx + tw <= modal.x + modal.width.saturating_sub(1) {
+        if tab_h > 0 && tx.saturating_add(tw) <= right_edge {
             tabs[i] = Rect::new(tx, tab_y, tw, 1);
-            tx += tw + 1;
+            tx = tx.saturating_add(tw + 1);
         }
     }
 
-    let list_rect = Rect::new(
-        modal.x + 1,
-        modal.y + 4,
-        modal.width.saturating_sub(2),
-        modal.height.saturating_sub(6),
-    );
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let cancel_w = 12u16.min(modal.width.saturating_sub(4));
-    let import_w = 16u16.min(modal.width.saturating_sub(cancel_w + 5));
+    let list_y = modal.y.saturating_add(4).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
+
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
+    let cancel_w = 12u16.min(inner_w);
+    let cancel_x = right_edge
+        .saturating_sub(cancel_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let cancel_w = cancel_w.min(right_edge.saturating_sub(cancel_x));
     let cancel_btn = Rect::new(
-        modal.x + modal.width.saturating_sub(cancel_w + 1),
+        cancel_x,
         btn_y,
         cancel_w,
-        1,
+        if cancel_w > 0 { btn_h } else { 0 },
     );
+    let import_limit = cancel_x.saturating_sub(1);
+    let import_avail = import_limit.saturating_sub(inner_x);
+    let import_w = 16u16.min(import_avail);
+    let import_x = import_limit.saturating_sub(import_w);
     let import_btn = Rect::new(
-        cancel_btn.x.saturating_sub(import_w + 1),
+        import_x,
         btn_y,
         import_w,
-        1,
+        if import_w > 0 { btn_h } else { 0 },
     );
     (modal, input_rect, tabs, list_rect, import_btn, cancel_btn)
 }
@@ -2231,36 +2254,60 @@ pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
 
 pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rect) {
     let modal = centered_rect(84, 78, frame);
-    let inner_x = modal.x.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
-    let filter_y = modal.y.saturating_add(1).min(modal.y + modal.height.saturating_sub(1));
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let filter_y = modal.y.saturating_add(1).min(modal_bottom);
+    let filter_h = if filter_y < modal_bottom { 1 } else { 0 };
     let mut pills = [Rect::default(); 4];
-    let mut px = inner_x.saturating_add(1);
+    let mut px = inner_x.saturating_add(1).min(right_edge);
     let widths: [u16; 4] = [8, 10, 10, 12];
     for i in 0..4 {
-        let avail = (inner_x + inner_w).saturating_sub(px);
+        let avail = right_edge.saturating_sub(px);
         let w = widths[i].min(avail);
-        pills[i] = Rect::new(px, filter_y, w, if w > 0 { 1 } else { 0 });
-        px = px.saturating_add(w + 1);
+        pills[i] = Rect::new(px, filter_y, w, if w > 0 { filter_h } else { 0 });
+        px = px.saturating_add(w.saturating_add(1)).min(right_edge);
     }
-    let list_y = modal.y.saturating_add(3);
-    let list_h = modal.height.saturating_sub(6);
+    let list_y = modal.y.saturating_add(3).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(3));
     let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let takeover_btn = Rect::new(inner_x.saturating_add(1), btn_y, 16.min(inner_w), 1);
-    let refresh_x = takeover_btn.x.saturating_add(takeover_btn.width + 2);
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
+    let close_w = 12.min(inner_w);
+    let close_x = right_edge
+        .saturating_sub(close_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    let left_limit = close_x.saturating_sub(1);
+    let takeover_x = inner_x.saturating_add(1).min(left_limit);
+    let takeover_w = 16.min(left_limit.saturating_sub(takeover_x));
+    let takeover_btn = Rect::new(
+        takeover_x,
+        btn_y,
+        takeover_w,
+        if takeover_w > 0 { btn_h } else { 0 },
+    );
+    let refresh_x = takeover_x
+        .saturating_add(takeover_w.saturating_add(2))
+        .min(left_limit);
+    let refresh_w = 12.min(left_limit.saturating_sub(refresh_x));
     let refresh_btn = Rect::new(
         refresh_x,
         btn_y,
-        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
-        1,
-    );
-    let close_w = 12.min(inner_w);
-    let close_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(close_w + 1),
-        btn_y,
-        close_w,
-        1,
+        refresh_w,
+        if refresh_w > 0 { btn_h } else { 0 },
     );
     (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn)
 }
@@ -2429,58 +2476,102 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
 
 pub fn attach_folder_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
     let modal = centered_rect(76, 74, frame);
-    let inner_x = modal.x.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
-    let input_rect = Rect::new(
-        inner_x,
-        modal.y.saturating_add(1),
-        inner_w,
-        1.min(modal.height.saturating_sub(2)),
-    );
-    let list_y = modal.y.saturating_add(3);
-    let list_h = modal.height.saturating_sub(6);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom && inner_w > 0 {
+        1.min(modal.height.saturating_sub(2))
+    } else {
+        0
+    };
+    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+    let list_y = modal.y.saturating_add(3).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(3));
     let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let attach_btn = Rect::new(inner_x.saturating_add(1), btn_y, 25.min(inner_w), 1);
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
     let cancel_w = 18.min(inner_w);
+    let cancel_x = right_edge
+        .saturating_sub(cancel_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let cancel_w = cancel_w.min(right_edge.saturating_sub(cancel_x));
     let cancel_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(cancel_w + 1),
+        cancel_x,
         btn_y,
         cancel_w,
-        1,
+        if cancel_w > 0 { btn_h } else { 0 },
+    );
+    let left_limit = cancel_x.saturating_sub(1);
+    let attach_x = inner_x.saturating_add(1).min(left_limit);
+    let attach_w = 25.min(left_limit.saturating_sub(attach_x));
+    let attach_btn = Rect::new(
+        attach_x,
+        btn_y,
+        attach_w,
+        if attach_w > 0 { btn_h } else { 0 },
     );
     (modal, input_rect, list_rect, attach_btn, cancel_btn)
 }
 
 pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     let modal = centered_rect(78, 76, frame);
-    let inner_x = modal.x.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
-    let input_rect = Rect::new(
-        inner_x,
-        modal.y.saturating_add(1),
-        inner_w,
-        1.min(modal.height.saturating_sub(2)),
-    );
-    let list_y = modal.y.saturating_add(3);
-    let list_h = modal.height.saturating_sub(6);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom && inner_w > 0 {
+        1.min(modal.height.saturating_sub(2))
+    } else {
+        0
+    };
+    let input_rect = Rect::new(inner_x, input_y, inner_w, input_h);
+    let list_y = modal.y.saturating_add(3).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(3));
     let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 20.min(inner_w), 1);
-    let copy_x = inject_btn.x.saturating_add(inject_btn.width + 2);
-    let copy_btn = Rect::new(
-        copy_x,
-        btn_y,
-        16.min((inner_x + inner_w).saturating_sub(copy_x)),
-        1,
-    );
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
     let close_w = 12.min(inner_w);
-    let close_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(close_w + 1),
+    let close_x = right_edge
+        .saturating_sub(close_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    let left_limit = close_x.saturating_sub(1);
+    let inject_x = inner_x.saturating_add(1).min(left_limit);
+    let inject_w = 20.min(left_limit.saturating_sub(inject_x));
+    let inject_btn = Rect::new(
+        inject_x,
         btn_y,
-        close_w,
-        1,
+        inject_w,
+        if inject_w > 0 { btn_h } else { 0 },
     );
+    let copy_x = inject_x
+        .saturating_add(inject_w.saturating_add(2))
+        .min(left_limit);
+    let copy_w = 16.min(left_limit.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
     (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn)
 }
 
@@ -2820,17 +2911,18 @@ pub fn code_blocks_modal_rects(frame: Rect) -> CodeBlocksModalRects {
         (lr, pr)
     };
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
-    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
-    let copy_x = inner_x.saturating_add(1).min(right_edge);
-    let copy_w = 18.min(right_edge.saturating_sub(copy_x));
-    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
-    let shell_x = copy_x.saturating_add(copy_w + 2).min(right_edge);
-    let shell_w = 21.min(right_edge.saturating_sub(shell_x));
-    let shell_btn = Rect::new(shell_x, btn_y, shell_w, if shell_w > 0 { btn_h } else { 0 });
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 { 1 } else { 0 };
     let close_w = 12.min(inner_w);
     let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
     let close_w = close_w.min(right_edge.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    let left_limit = close_x.saturating_sub(1);
+    let copy_x = inner_x.saturating_add(1).min(left_limit);
+    let copy_w = 18.min(left_limit.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
+    let shell_x = copy_x.saturating_add(copy_w.saturating_add(2)).min(left_limit);
+    let shell_w = 21.min(left_limit.saturating_sub(shell_x));
+    let shell_btn = Rect::new(shell_x, btn_y, shell_w, if shell_w > 0 { btn_h } else { 0 });
     CodeBlocksModalRects {
         modal,
         list,
@@ -9907,6 +9999,72 @@ mod tests {
                     assert!(b.width >= 10 && b.height == 1, "expected full button at {w}x{h}: {b:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn redteam_all_legacy_modals_zero_overlap_and_bounds() {
+        let assert_row_no_overlap = |name: &str, w: u16, h: u16, rects: &[Rect]| {
+            for r in rects {
+                assert!(
+                    r.x.saturating_add(r.width) <= w && r.y.saturating_add(r.height) <= h,
+                    "{name} rect overflow at {w}x{h}: {r:?}"
+                );
+            }
+            for i in 0..rects.len() {
+                for j in (i + 1)..rects.len() {
+                    let a = rects[i];
+                    let b = rects[j];
+                    if a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.y == b.y {
+                        assert!(
+                            a.x + a.width <= b.x || b.x + b.width <= a.x,
+                            "{name} overlap at {w}x{h}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        };
+
+        for (w, h) in [
+            (0u16, 0u16),
+            (1, 1),
+            (10, 4),
+            (30, 8),
+            (45, 12),
+            (60, 18),
+            (80, 24),
+            (240, 80),
+        ] {
+            let f = Rect::new(0, 0, w, h);
+            let (im, ii, itabs, il, ib, ic) = import_modal_rects(f);
+            assert_row_no_overlap("import_modal", w, h, &[im]);
+            assert_row_no_overlap("import_input", w, h, &[ii]);
+            assert_row_no_overlap("import_tabs", w, h, &itabs);
+            assert_row_no_overlap("import_list", w, h, &[il]);
+            assert_row_no_overlap("import_btns", w, h, &[ib, ic]);
+
+            let (sm, sp, sl, st, sr, sc) = swarm_modal_rects(f);
+            assert_row_no_overlap("swarm_modal", w, h, &[sm]);
+            assert_row_no_overlap("swarm_pills", w, h, &sp);
+            assert_row_no_overlap("swarm_list", w, h, &[sl]);
+            assert_row_no_overlap("swarm_btns", w, h, &[st, sr, sc]);
+
+            let (am, ai, al, aa, ac) = attach_folder_modal_rects(f);
+            assert_row_no_overlap("attach_modal", w, h, &[am]);
+            assert_row_no_overlap("attach_input", w, h, &[ai]);
+            assert_row_no_overlap("attach_list", w, h, &[al]);
+            assert_row_no_overlap("attach_btns", w, h, &[aa, ac]);
+
+            let (fm, fi, fl, finj, fcp, fcl) = file_picker_modal_rects(f);
+            assert_row_no_overlap("file_picker_modal", w, h, &[fm]);
+            assert_row_no_overlap("file_picker_input", w, h, &[fi]);
+            assert_row_no_overlap("file_picker_list", w, h, &[fl]);
+            assert_row_no_overlap("file_picker_btns", w, h, &[finj, fcp, fcl]);
+
+            let cb = code_blocks_modal_rects(f);
+            assert_row_no_overlap("code_blocks_modal", w, h, &[cb.modal]);
+            assert_row_no_overlap("code_blocks_body", w, h, &[cb.list, cb.preview]);
+            assert_row_no_overlap("code_blocks_btns", w, h, &[cb.copy_btn, cb.shell_btn, cb.close_btn]);
         }
     }
 }

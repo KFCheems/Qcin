@@ -3107,4 +3107,30 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn redteam_kitty_wallpaper_extreme_dims_and_c1_invariant() {
+        let theme = ThemeAccents::default();
+        // Below minimum viable terminal dimensions must cleanly return None without panic
+        for &(c, r) in &[(0u16, 0u16), (1, 1), (7, 4), (8, 3)] {
+            assert!(
+                load_kitty_wallpaper_sequence("preset:aurora", KITTY_WALLPAPER_IMAGE_ID, c, r, 80, theme).is_none(),
+                "expected None for tiny wallpaper {c}x{r}"
+            );
+        }
+        // All 5 built-in presets at minimum valid size must emit C=1 and negative z-layer
+        for preset in [
+            "preset:aurora",
+            "preset:sunset",
+            "preset:topo",
+            "preset:nebula",
+            "preset:sakura",
+        ] {
+            let seq = load_kitty_wallpaper_sequence(preset, KITTY_WALLPAPER_IMAGE_ID, 8, 4, 80, theme)
+                .expect("valid preset wallpaper seq");
+            assert!(seq.contains(",C=1,"), "{preset} missing C=1 cursor protection");
+            assert!(seq.contains(",z=-1073741825,"), "{preset} missing negative z-layer");
+            assert!(seq.ends_with("\x1b\\"), "{preset} missing ST terminator");
+        }
+    }
 }
