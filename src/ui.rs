@@ -587,9 +587,11 @@ pub enum ModalState {
         targets: Vec<String>,
         /// Whether to append `\r` after injecting prompt into each target PTY
         auto_submit: bool,
+        /// When true, Working/Blocked targets receive the prompt via their Prompt Queue instead of interrupting their active turn
+        queue_if_busy: bool,
         selected: usize,
         scroll: usize,
-        /// Some(0..=2) = quick target pills, Some(3) = auto_submit toggle,
+        /// Some(0..=2) = quick target pills, Some(3) = auto_submit toggle, Some(4) = queue_if_busy toggle,
         /// Some(10) = send btn, Some(11) = close btn
         hover_target: Option<u8>,
     },
@@ -2542,6 +2544,7 @@ pub struct BroadcastModalRects {
     pub modal: Rect,
     pub input: Rect,
     pub pills: [Rect; 3],
+    pub queue_toggle: Rect,
     pub submit_toggle: Rect,
     pub list: Rect,
     pub send_btn: Rect,
@@ -2570,11 +2573,22 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
         cx = cx.saturating_add(pw + 1).min(right_edge);
     }
     let toggle_w = 18.min(right_edge.saturating_sub(cx));
+    let submit_x = right_edge.saturating_sub(toggle_w + 1).max(cx).min(right_edge);
+    let submit_w = toggle_w.min(right_edge.saturating_sub(submit_x));
     let submit_toggle = Rect::new(
-        right_edge.saturating_sub(toggle_w + 1).max(cx).min(right_edge),
+        submit_x,
         bar_y,
-        toggle_w,
-        if bar_h > 0 && toggle_w >= 8 { 1 } else { 0 },
+        submit_w,
+        if bar_h > 0 && submit_w >= 8 { 1 } else { 0 },
+    );
+    let q_avail = submit_x.saturating_sub(cx.saturating_add(1));
+    let q_w = 18.min(q_avail);
+    let q_x = submit_x.saturating_sub(q_w + 1).max(cx).min(submit_x);
+    let queue_toggle = Rect::new(
+        q_x,
+        bar_y,
+        q_w,
+        if bar_h > 0 && q_w >= 8 { 1 } else { 0 },
     );
     let list_y = modal.y.saturating_add(5).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
@@ -2592,6 +2606,7 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
         modal,
         input,
         pills,
+        queue_toggle,
         submit_toggle,
         list,
         send_btn,
@@ -3279,6 +3294,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             prompt,
             targets,
             auto_submit,
+            queue_if_busy,
             selected,
             scroll,
             hover_target,
@@ -3288,6 +3304,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 prompt,
                 targets,
                 *auto_submit,
+                *queue_if_busy,
                 state.sessions,
                 *selected,
                 *scroll,
@@ -8077,6 +8094,7 @@ fn draw_broadcast_modal(
     prompt: &str,
     targets: &[String],
     auto_submit: bool,
+    queue_if_busy: bool,
     sessions: &[SessionItem],
     selected: usize,
     scroll: usize,
@@ -8161,6 +8179,31 @@ fn draw_broadcast_modal(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(*label, style))),
             r.pills[i],
+        );
+    }
+    if r.queue_toggle.width > 0 && r.queue_toggle.height > 0 {
+        let is_hover = hover_target == Some(4);
+        let label = if queue_if_busy {
+            " [✓] 忙时入队 Alt+E "
+        } else {
+            " [ ] 强行直发 Alt+E "
+        };
+        let style = if is_hover {
+            Style::default()
+                .fg(pal().bg_panel)
+                .bg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD)
+        } else if queue_if_busy {
+            Style::default()
+                .fg(pal().accent_cyan)
+                .bg(pal().bg_panel)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal().status_blocked).bg(pal().bg_panel)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(label, style))),
+            r.queue_toggle,
         );
     }
     if r.submit_toggle.width > 0 && r.submit_toggle.height > 0 {

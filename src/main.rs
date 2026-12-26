@@ -2194,6 +2194,7 @@ impl App {
             prompt: String::new(),
             targets,
             auto_submit: true,
+            queue_if_busy: true,
             selected: 0,
             scroll: 0,
             hover_target: None,
@@ -2407,7 +2408,13 @@ impl App {
         }
     }
 
-    fn execute_broadcast(&mut self, prompt: &str, targets: &[String], auto_submit: bool) {
+    fn execute_broadcast(
+        &mut self,
+        prompt: &str,
+        targets: &[String],
+        auto_submit: bool,
+        queue_if_busy: bool,
+    ) {
         let trimmed = prompt.trim();
         if trimmed.is_empty() {
             self.set_toast("请先输入要群发的指令");
@@ -2425,8 +2432,24 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         let mut sent = 0usize;
+        let mut queued = 0usize;
+        let mut queue_full = 0usize;
         let now = now_secs();
         for idx in target_indices {
+            let status_and_slug = self
+                .sessions
+                .get(idx)
+                .map(|s| (s.cached_status, s.meta.name.clone()));
+            if let Some((status, slug)) = status_and_slug {
+                if should_queue_broadcast_for_status(status, queue_if_busy) {
+                    if self.prompt_queues.enqueue(&slug, trimmed, now) {
+                        queued += 1;
+                    } else {
+                        queue_full += 1;
+                    }
+                    continue;
+                }
+            }
             self.ensure_session_running(idx, false);
             if let Some(item) = self.sessions.get_mut(idx) {
                 if let Some(rt) = item.runtime.as_ref() {
@@ -2439,8 +2462,19 @@ impl App {
                 }
             }
         }
-        if sent == 0 {
-            self.set_toast("未找到可派发的活跃 Agent");
+        if queued > 0 {
+            self.persist_prompt_queues();
+        }
+        if sent == 0 && queued == 0 {
+            if queue_full > 0 {
+                self.set_toast(format!("目标队列已满（{queue_full} 个未入队）"));
+            } else {
+                self.set_toast("未找到可派发的活跃 Agent");
+            }
+        } else if sent > 0 && queued > 0 {
+            self.set_toast(format!("⚡ 已派发 {sent} 个 · 忙碌入队 {queued} 个"));
+        } else if queued > 0 {
+            self.set_toast(format!("⏳ 目标忙碌中，已入队 {queued} 个 Agent（空闲后自动派发）"));
         } else if auto_submit {
             self.set_toast(format!("⚡ 已并行派发至 {sent} 个 Agent"));
         } else {
@@ -3471,7 +3505,7 @@ impl App {
         let mut do_inject_snippet: Option<(String, String)> = None;
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
-        let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
+        let mut do_broadcast_send: Option<(String, Vec<String>, bool, bool)> = None;
         let mut do_fork_session: Option<(usize, String, bool, bool, bool)> = None;
         let mut do_queue_send_now: Option<String> = None;
         let mut do_prune_worktrees: Option<usize> = None;
@@ -4398,6 +4432,7 @@ impl App {
                 prompt,
                 targets,
                 auto_submit,
+                queue_if_busy,
                 selected,
                 scroll,
                 ..
@@ -4415,6 +4450,9 @@ impl App {
                     }
                     KeyCode::Char('r') | KeyCode::Char('R') if alt => {
                         *auto_submit = !*auto_submit;
+                    }
+                    KeyCode::Char('e') | KeyCode::Char('E') if alt => {
+                        *queue_if_busy = !*queue_if_busy;
                     }
                     KeyCode::Char('a') | KeyCode::Char('A') if alt => {
                         let live = select_broadcast_targets(&self.sessions, 0);
@@ -4460,8 +4498,12 @@ impl App {
                         } else if targets.is_empty() {
                             toast_msg = Some("请至少勾选一个目标 Agent (Alt+Space / 点击)".to_string());
                         } else {
-                            do_broadcast_send =
-                                Some((prompt.clone(), targets.clone(), *auto_submit));
+                            do_broadcast_send = Some((
+                                prompt.clone(),
+                                targets.clone(),
+                                *auto_submit,
+                                *queue_if_busy,
+                            ));
                             next_modal = Some(ModalState::None);
                         }
                     }
@@ -4987,8 +5029,8 @@ impl App {
         if let Some(idx) = do_toggle_broadcast_idx {
             self.toggle_broadcast_target(idx);
         }
-        if let Some((prompt, targets, auto_submit)) = do_broadcast_send {
-            self.execute_broadcast(&prompt, &targets, auto_submit);
+        if let Some((prompt, targets, auto_submit, queue_if_busy)) = do_broadcast_send {
+            self.execute_broadcast(&prompt, &targets, auto_submit, queue_if_busy);
         }
         if let Some((src_idx, harness, use_wt, carry_ctx, open_split)) = do_fork_session {
             self.execute_fork_session(src_idx, &harness, use_wt, carry_ctx, open_split);
@@ -5667,11 +5709,12 @@ impl App {
             return;
         }
 
-        // -9. Broadcast modal mouse hover, quick target pills, auto_submit toggle, row check, send, wheel scroll
+        // -9. Broadcast modal mouse hover, quick target pills, queue/submit toggles, row check, send, wheel scroll
         if let ModalState::Broadcast {
             prompt,
             targets,
             auto_submit,
+            queue_if_busy,
             selected,
             scroll,
             hover_target,
@@ -5690,6 +5733,8 @@ impl App {
                         Some(2)
                     } else if in_rect(r.submit_toggle, mouse.column, mouse.row) {
                         Some(3)
+                    } else if in_rect(r.queue_toggle, mouse.column, mouse.row) {
+                        Some(4)
                     } else if in_rect(r.send_btn, mouse.column, mouse.row) {
                         Some(10)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
@@ -5702,6 +5747,7 @@ impl App {
                             prompt,
                             targets,
                             auto_submit,
+                            queue_if_busy,
                             selected,
                             scroll,
                             hover_target: next_hover,
@@ -5718,6 +5764,7 @@ impl App {
                             prompt,
                             targets: select_broadcast_targets(&self.sessions, 0),
                             auto_submit,
+                            queue_if_busy,
                             selected,
                             scroll,
                             hover_target,
@@ -5727,6 +5774,7 @@ impl App {
                             prompt,
                             targets: select_broadcast_targets(&self.sessions, 1),
                             auto_submit,
+                            queue_if_busy,
                             selected,
                             scroll,
                             hover_target,
@@ -5736,6 +5784,7 @@ impl App {
                             prompt,
                             targets: Vec::new(),
                             auto_submit,
+                            queue_if_busy,
                             selected,
                             scroll,
                             hover_target,
@@ -5745,6 +5794,17 @@ impl App {
                             prompt,
                             targets,
                             auto_submit: !auto_submit,
+                            queue_if_busy,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.queue_toggle, mouse.column, mouse.row) {
+                        self.modal = ModalState::Broadcast {
+                            prompt,
+                            targets,
+                            auto_submit,
+                            queue_if_busy: !queue_if_busy,
                             selected,
                             scroll,
                             hover_target,
@@ -5752,7 +5812,7 @@ impl App {
                     } else if in_rect(r.send_btn, mouse.column, mouse.row) {
                         if !prompt.trim().is_empty() && !targets.is_empty() {
                             self.modal = ModalState::None;
-                            self.execute_broadcast(&prompt, &targets, auto_submit);
+                            self.execute_broadcast(&prompt, &targets, auto_submit, queue_if_busy);
                         } else if prompt.trim().is_empty() {
                             self.set_toast("请先输入要群发的指令");
                         } else {
@@ -5765,6 +5825,7 @@ impl App {
                                 prompt,
                                 targets,
                                 auto_submit,
+                                queue_if_busy,
                                 selected: idx,
                                 scroll,
                                 hover_target,
@@ -5780,6 +5841,7 @@ impl App {
                             prompt,
                             targets,
                             auto_submit,
+                            queue_if_busy,
                             selected: selected.min(ns + list_h - 1),
                             scroll: ns,
                             hover_target,
@@ -5792,6 +5854,7 @@ impl App {
                         prompt,
                         targets,
                         auto_submit,
+                        queue_if_busy,
                         selected: selected.max(ns),
                         scroll: ns,
                         hover_target,
@@ -9119,6 +9182,12 @@ fn build_forked_session_item(
     }
 }
 
+/// Route busy (Working / Blocked) broadcast targets into their Prompt Queue when `queue_if_busy`
+/// is enabled so parallel broadcasts never interrupt an in-flight Agent turn.
+fn should_queue_broadcast_for_status(status: SessionStatus, queue_if_busy: bool) -> bool {
+    queue_if_busy && matches!(status, SessionStatus::Working | SessionStatus::Blocked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9383,5 +9452,33 @@ mod tests {
         assert_eq!(prompt, "看看这张图");
         let _ = fs::remove_dir_all(&dir);
     }
-}
 
+    #[test]
+    fn broadcast_busy_routing_queues_working_and_blocked_only_when_enabled() {
+        assert!(should_queue_broadcast_for_status(SessionStatus::Working, true));
+        assert!(should_queue_broadcast_for_status(SessionStatus::Blocked, true));
+        assert!(!should_queue_broadcast_for_status(SessionStatus::Idle, true));
+        assert!(!should_queue_broadcast_for_status(SessionStatus::Dormant, true));
+        assert!(!should_queue_broadcast_for_status(SessionStatus::Exited, true));
+
+        for st in [
+            SessionStatus::Working,
+            SessionStatus::Blocked,
+            SessionStatus::Idle,
+            SessionStatus::Dormant,
+            SessionStatus::Exited,
+        ] {
+            assert!(!should_queue_broadcast_for_status(st, false));
+        }
+
+        // Verify BroadcastModalRects queue_toggle & submit_toggle never overlap across widths
+        for &(w, h) in &[(0u16, 0u16), (20, 8), (60, 18), (80, 24), (160, 48)] {
+            let r = broadcast_modal_rects(Rect::new(0, 0, w, h));
+            assert!(r.queue_toggle.x + r.queue_toggle.width <= w);
+            assert!(r.submit_toggle.x + r.submit_toggle.width <= w);
+            if r.queue_toggle.width > 0 && r.submit_toggle.width > 0 {
+                assert!(r.queue_toggle.x + r.queue_toggle.width <= r.submit_toggle.x);
+            }
+        }
+    }
+}
