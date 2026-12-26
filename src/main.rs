@@ -2189,9 +2189,13 @@ impl App {
     }
 
     fn open_broadcast_modal(&mut self) {
+        self.open_broadcast_modal_with_prompt(String::new());
+    }
+
+    fn open_broadcast_modal_with_prompt(&mut self, initial_prompt: String) {
         let targets = select_broadcast_targets(&self.sessions, 0);
         self.modal = ModalState::Broadcast {
-            prompt: String::new(),
+            prompt: initial_prompt,
             targets,
             auto_submit: true,
             queue_if_busy: true,
@@ -2199,6 +2203,24 @@ impl App {
             scroll: 0,
             hover_target: None,
         };
+    }
+
+    fn enqueue_snippet_to_active(&mut self, title: &str, body: &str) {
+        let Some(slug) = self
+            .active_session_index()
+            .and_then(|idx| self.sessions.get(idx))
+            .map(|s| s.meta.name.clone())
+        else {
+            self.set_toast("当前无活跃会话，无法加入 Prompt 队列");
+            return;
+        };
+        if self.prompt_queues.enqueue(&slug, body, now_secs()) {
+            self.persist_prompt_queues();
+            let q_len = self.prompt_queues.pending_count(&slug);
+            self.set_toast(format!("已加入 [{slug}] 队列: {title} (待发 {q_len} 条)"));
+        } else {
+            self.set_toast("模板内容为空或当前会话队列已满");
+        }
     }
 
     fn open_fork_modal(&mut self, src_idx: usize) {
@@ -3503,6 +3525,8 @@ impl App {
         let mut do_inject_rel_file: Option<String> = None;
         let mut do_copy_rel_file: Option<String> = None;
         let mut do_inject_snippet: Option<(String, String)> = None;
+        let mut do_queue_snippet: Option<(String, String)> = None;
+        let mut do_broadcast_snippet: Option<String> = None;
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool, bool)> = None;
@@ -3527,7 +3551,7 @@ impl App {
             .height
             .max(1) as usize;
         let fp_list_h = file_picker_modal_rects(self.last_frame).2.height.max(1) as usize;
-        let sp_list_h = snippet_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let sp_list_h = snippet_modal_rects(self.last_frame).list.height.max(1) as usize;
         let bc_list_h = broadcast_modal_rects(self.last_frame).list.height.max(1) as usize;
         let cb_list_h = code_blocks_modal_rects(self.last_frame).list.height.max(1) as usize;
         let cl_list_h = changelog_modal_rects(self.last_frame).list.height.max(1) as usize;
@@ -4384,6 +4408,17 @@ impl App {
                             do_copy_snippet = Some((s.title.clone(), s.body.clone()));
                         }
                     }
+                    KeyCode::Char('q') | KeyCode::Char('Q') if alt => {
+                        if let Some(s) = filtered.get(*selected) {
+                            do_queue_snippet = Some((s.title.clone(), s.body.clone()));
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
+                    KeyCode::Char('b') | KeyCode::Char('B') if alt => {
+                        if let Some(s) = filtered.get(*selected) {
+                            do_broadcast_snippet = Some(s.body.clone());
+                        }
+                    }
                     KeyCode::Up => {
                         if len > 0 {
                             *selected = (*selected + len - 1) % len;
@@ -5021,6 +5056,12 @@ impl App {
         }
         if let Some((title, body)) = do_inject_snippet {
             self.inject_text_to_active(&body, &title);
+        }
+        if let Some((title, body)) = do_queue_snippet {
+            self.enqueue_snippet_to_active(&title, &body);
+        }
+        if let Some(body) = do_broadcast_snippet {
+            self.open_broadcast_modal_with_prompt(body);
         }
         if let Some((title, body)) = do_copy_snippet {
             copy_to_clipboard_osc52(&body);
@@ -5873,21 +5914,24 @@ impl App {
             hover_target,
         } = self.modal.clone()
         {
-            let (modal, _, list_rect, _, inject_btn, copy_btn, close_btn) =
-                snippet_modal_rects(self.last_frame);
+            let r = snippet_modal_rects(self.last_frame);
             let filtered: Vec<PromptSnippet> = filter_snippets(&self.snippets, &query)
                 .into_iter()
                 .cloned()
                 .collect();
             let len = filtered.len();
-            let list_h = (list_rect.height as usize).max(1);
+            let list_h = (r.list.height as usize).max(1);
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    let next_hover = if in_rect(inject_btn, mouse.column, mouse.row) {
+                    let next_hover = if in_rect(r.inject_btn, mouse.column, mouse.row) {
                         Some(10)
-                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                    } else if in_rect(r.queue_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(r.broadcast_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
                         Some(11)
-                    } else if in_rect(close_btn, mouse.column, mouse.row) {
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
                         Some(12)
                     } else {
                         None
@@ -5902,22 +5946,31 @@ impl App {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(close_btn, mouse.column, mouse.row)
-                        || !in_rect(modal, mouse.column, mouse.row)
+                    if in_rect(r.close_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
                     {
                         self.modal = ModalState::None;
-                    } else if in_rect(inject_btn, mouse.column, mouse.row) {
+                    } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
                         if let Some(s) = filtered.get(selected) {
                             self.modal = ModalState::None;
                             self.inject_text_to_active(&s.body, &s.title);
                         }
-                    } else if in_rect(copy_btn, mouse.column, mouse.row) {
+                    } else if in_rect(r.queue_btn, mouse.column, mouse.row) {
+                        if let Some(s) = filtered.get(selected) {
+                            self.modal = ModalState::None;
+                            self.enqueue_snippet_to_active(&s.title, &s.body);
+                        }
+                    } else if in_rect(r.broadcast_btn, mouse.column, mouse.row) {
+                        if let Some(s) = filtered.get(selected) {
+                            self.open_broadcast_modal_with_prompt(s.body.clone());
+                        }
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
                         if let Some(s) = filtered.get(selected) {
                             copy_to_clipboard_osc52(&s.body);
                             self.set_toast(format!("已复制模板: {}", s.title));
                         }
-                    } else if in_rect(list_rect, mouse.column, mouse.row) {
-                        let idx = scroll + (mouse.row - list_rect.y) as usize;
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
                         if idx < len {
                             if idx == selected {
                                 self.modal = ModalState::None;

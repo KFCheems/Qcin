@@ -2484,59 +2484,93 @@ pub fn file_picker_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Re
     (modal, input_rect, list_rect, inject_btn, copy_btn, close_btn)
 }
 
-pub fn snippet_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
+#[derive(Debug, Clone, Copy)]
+pub struct SnippetModalRects {
+    pub modal: Rect,
+    pub input: Rect,
+    pub list: Rect,
+    pub preview: Rect,
+    pub inject_btn: Rect,
+    pub queue_btn: Rect,
+    pub broadcast_btn: Rect,
+    pub copy_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn snippet_modal_rects(frame: Rect) -> SnippetModalRects {
     let modal = centered_rect(82, 78, frame);
-    let inner_x = modal.x.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
-    let input_rect = Rect::new(
-        inner_x,
-        modal.y.saturating_add(1),
-        inner_w,
-        1.min(modal.height.saturating_sub(2)),
-    );
-    let body_y = modal.y.saturating_add(3);
-    let body_h = modal.height.saturating_sub(6);
-    let (list_rect, preview_rect) = if inner_w >= 62 {
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom {
+        1.min(modal.height.saturating_sub(2))
+    } else {
+        0
+    };
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let body_y = modal.y.saturating_add(3).min(modal_bottom);
+    let body_h = modal_bottom.saturating_sub(body_y.saturating_add(3));
+    let (list, preview) = if inner_w >= 62 {
         let left_w = ((inner_w as u32 * 40) / 100) as u16;
         let left_w = left_w.clamp(22.min(inner_w), 38.min(inner_w));
         let lr = Rect::new(inner_x, body_y, left_w, body_h);
-        let rx = inner_x.saturating_add(left_w + 1);
-        let rw = inner_w.saturating_sub(left_w + 1);
+        let rx = inner_x.saturating_add(left_w + 1).min(right_edge);
+        let rw = right_edge.saturating_sub(rx);
         let pr = Rect::new(rx, body_y, rw, body_h);
         (lr, pr)
     } else {
         let top_h = (body_h / 2).max(3.min(body_h));
         let lr = Rect::new(inner_x, body_y, inner_w, top_h);
-        let by = body_y.saturating_add(top_h + 1);
+        let by = body_y.saturating_add(top_h + 1).min(modal_bottom);
         let bh = body_h.saturating_sub(top_h + 1);
         let pr = Rect::new(inner_x, by, inner_w, bh);
         (lr, pr)
     };
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let inject_btn = Rect::new(inner_x.saturating_add(1), btn_y, 18.min(inner_w), 1);
-    let copy_x = inject_btn.x.saturating_add(inject_btn.width + 2);
-    let copy_btn = Rect::new(
-        copy_x,
-        btn_y,
-        16.min((inner_x + inner_w).saturating_sub(copy_x)),
-        1,
-    );
-    let close_w = 12.min(inner_w);
-    let close_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(close_w + 1),
-        btn_y,
-        close_w,
-        1,
-    );
-    (
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
+    let close_w = 10.min(inner_w);
+    let close_x = right_edge
+        .saturating_sub(close_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    let left_limit = close_x.saturating_sub(1);
+    let mut cx = inner_x.saturating_add(1).min(left_limit);
+    let mut next_btn = |want: u16| -> Rect {
+        let avail = left_limit.saturating_sub(cx);
+        let w = want.min(avail);
+        let r = Rect::new(cx, btn_y, w, if w > 0 { btn_h } else { 0 });
+        cx = cx.saturating_add(w.saturating_add(1)).min(left_limit);
+        r
+    };
+    let inject_btn = next_btn(10);
+    let queue_btn = next_btn(10);
+    let broadcast_btn = next_btn(10);
+    let copy_btn = next_btn(10);
+
+    SnippetModalRects {
         modal,
-        input_rect,
-        list_rect,
-        preview_rect,
+        input,
+        list,
+        preview,
         inject_btn,
+        queue_btn,
+        broadcast_btn,
         copy_btn,
         close_btn,
-    )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -5979,7 +6013,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+V", "打开 Kitty Graphics 终端内联图片预览与桌面截屏"),
         ("Alt+D", "打开当前会话 Git 变更列表与彩色 Diff 审查面板"),
         ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
-        ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
+        ("Alt+S", "打开快捷 Prompt 模板库（支持注入、Alt+Q 入队、Alt+B 广播及 config.toml [[snippets]]）"),
         ("Alt+X", "多 Agent 并行群发指令（批量派发/注入到多个并发会话）"),
         ("Alt+Y", "同目录/Worktree/上下文接力/右侧分屏分叉新 Agent"),
         ("Alt+\\ / Alt+[ ]", "开启/关闭双栏分屏对比 · 调整分屏比例"),
@@ -7932,9 +7966,8 @@ fn draw_snippet_modal(
     scroll: usize,
     hover_target: Option<u8>,
 ) {
-    let (modal, input_rect, list_rect, preview_rect, inject_btn, copy_btn, close_btn) =
-        snippet_modal_rects(frame.area());
-    frame.render_widget(Clear, modal);
+    let r = snippet_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
 
     let filtered = filter_snippets(snippets, query);
     let block = Block::default()
@@ -7944,7 +7977,7 @@ fn draw_snippet_modal(
         .style(Style::default().bg(pal().bg_modal()))
         .title(Span::styled(
             format!(
-                " ✦ 快捷 Prompt 模板库 ({}/{}) · Enter/双击 注入 · Alt+C 复制 · Esc 关闭 ",
+                " ✦ 快捷 Prompt 模板库 ({}/{}) · Enter 注入 · Alt+Q 入队 · Alt+B 广播 · Alt+C 复制 · Esc 关闭 ",
                 filtered.len(),
                 snippets.len()
             ),
@@ -7952,9 +7985,9 @@ fn draw_snippet_modal(
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
-    frame.render_widget(block, modal);
+    frame.render_widget(block, r.modal);
 
-    let iw = input_rect.width as usize;
+    let iw = r.input.width as usize;
     let (clipped_q, _) = truncate_display_width(query, iw.saturating_sub(12));
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -7968,11 +8001,11 @@ fn draw_snippet_modal(
             Span::styled("▏", Style::default().fg(pal().accent_cyan)),
         ]))
         .style(Style::default().bg(pal().bg_surface)),
-        input_rect,
+        r.input,
     );
 
-    let list_h = list_rect.height as usize;
-    let lw = list_rect.width as usize;
+    let list_h = r.list.height as usize;
+    let lw = r.list.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     if filtered.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -8007,7 +8040,7 @@ fn draw_snippet_modal(
             ]));
         }
     }
-    frame.render_widget(Paragraph::new(lines), list_rect);
+    frame.render_widget(Paragraph::new(lines), r.list);
 
     // Right/Bottom preview of full snippet body
     let preview_lines = if let Some(s) = filtered.get(selected) {
@@ -8025,7 +8058,7 @@ fn draw_snippet_modal(
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "提示：可在 ~/.config/qcin/config.toml 添加 [[snippets]] 自定义模板（自动热加载）。",
+                "提示：Enter 立即注入 · Alt+Q 加入当前会话队列 · Alt+B 多会话广播 · config.toml [[snippets]] 热加载。",
                 Style::default().fg(pal().text_muted),
             )),
         ]
@@ -8039,53 +8072,100 @@ fn draw_snippet_modal(
         Paragraph::new(preview_lines)
             .wrap(Wrap { trim: false })
             .style(Style::default().bg(pal().bg_surface)),
-        preview_rect,
+        r.preview,
     );
 
-    let inj_hover = hover_target == Some(10);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↵ 注入到对话 ] ",
-            Style::default()
-                .fg(pal().bg_panel)
-                .bg(if inj_hover {
-                    pal().accent_cyan
-                } else {
-                    pal().status_working
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        inject_btn,
-    );
-    let cp_hover = hover_target == Some(11);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ⎘ 复制模板 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cp_hover {
-                    pal().accent_violet
-                } else {
-                    pal().bg_selected
-                })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        copy_btn,
-    );
-    let cl_hover = hover_target == Some(12);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ✕ 关闭 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cl_hover {
-                    pal().accent_pink
-                } else {
-                    pal().bg_selected
-                }),
-        ))),
-        close_btn,
-    );
+    let has_sel = filtered.get(selected).is_some();
+    if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
+        let inj_hover = hover_target == Some(10);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [↵ 注入] ",
+                Style::default()
+                    .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if inj_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_working
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.inject_btn,
+        );
+    }
+    if r.queue_btn.width > 0 && r.queue_btn.height > 0 {
+        let q_hover = hover_target == Some(13);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [+ 入队] ",
+                Style::default()
+                    .fg(if has_sel { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if q_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_blocked
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.queue_btn,
+        );
+    }
+    if r.broadcast_btn.width > 0 && r.broadcast_btn.height > 0 {
+        let bc_hover = hover_target == Some(14);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [» 广播] ",
+                Style::default()
+                    .fg(if has_sel { pal().text_main } else { pal().text_muted })
+                    .bg(if !has_sel {
+                        pal().bg_panel
+                    } else if bc_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().accent_violet
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.broadcast_btn,
+        );
+    }
+    if r.copy_btn.width > 0 && r.copy_btn.height > 0 {
+        let cp_hover = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⎘ 复制] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cp_hover {
+                        pal().accent_violet
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.copy_btn,
+        );
+    }
+    if r.close_btn.width > 0 && r.close_btn.height > 0 {
+        let cl_hover = hover_target == Some(12);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [✕ 关闭] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cl_hover {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    }),
+            ))),
+            r.close_btn,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9334,7 +9414,7 @@ mod tests {
             assert!(af.x + af.width <= w && af.y + af.height <= h);
             let (fp, _, _, _, _, _) = file_picker_modal_rects(frame);
             assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
-            let (sp, _, _, _, _, _, _) = snippet_modal_rects(frame);
+            let sp = snippet_modal_rects(frame).modal;
             assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
             let sr = settings_modal_rects(frame);
             let sm = sr.modal;
@@ -9400,7 +9480,7 @@ mod tests {
             assert!(af.x + af.width <= w && af.y + af.height <= h);
             let (fp, _, _, _, _, _) = file_picker_modal_rects(f);
             assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
-            let (sp, _, _, _, _, _, _) = snippet_modal_rects(f);
+            let sp = snippet_modal_rects(f).modal;
             assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
             let gd = git_diff_modal_rects(f);
             assert!(gd.modal.x + gd.modal.width <= w && gd.modal.y + gd.modal.height <= h);
@@ -9780,6 +9860,51 @@ mod tests {
                         s.wallpaper_browse_btn.x + s.wallpaper_browse_btn.width <= s.reset_btns[8].x,
                         "wallpaper browse overlaps reset at {w}x{h}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snippet_modal_rects_zero_overlap_and_bounds() {
+        for (w, h) in [
+            (0u16, 0u16),
+            (1, 1),
+            (10, 4),
+            (30, 10),
+            (55, 16),
+            (80, 24),
+            (160, 50),
+            (240, 80),
+        ] {
+            let f = Rect::new(0, 0, w, h);
+            let r = snippet_modal_rects(f);
+            let inside = |x: Rect| x.x.saturating_add(x.width) <= w && x.y.saturating_add(x.height) <= h;
+            let btns = [
+                r.inject_btn,
+                r.queue_btn,
+                r.broadcast_btn,
+                r.copy_btn,
+                r.close_btn,
+            ];
+            for rect in [r.modal, r.input, r.list, r.preview].into_iter().chain(btns) {
+                assert!(inside(rect), "snippet rect overflow at {w}x{h}: {rect:?}");
+            }
+            for i in 0..btns.len() {
+                for j in (i + 1)..btns.len() {
+                    let a = btns[i];
+                    let b = btns[j];
+                    if a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.y == b.y {
+                        assert!(
+                            a.x + a.width <= b.x || b.x + b.width <= a.x,
+                            "snippet buttons {i} and {j} overlap at {w}x{h}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+            if w >= 80 && h >= 24 {
+                for b in btns {
+                    assert!(b.width >= 10 && b.height == 1, "expected full button at {w}x{h}: {b:?}");
                 }
             }
         }
