@@ -661,7 +661,7 @@ pub fn discard_file_changes(repo_dir: &Path, file: &GitChangedFile) -> Result<()
     if rel_path.is_absolute()
         || rel_path
             .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
     {
         return Err("拒绝越界文件路径".to_string());
     }
@@ -1012,7 +1012,7 @@ badline
         assert_eq!(report.skipped_dirty, 1);
         assert!(!wt1.path.exists());
         assert!(wt2.path.exists());
-        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "hello\n");
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap().replace("\r\n", "\n"), "hello\n");
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -1050,7 +1050,7 @@ badline
             deleted: 1,
         };
         discard_file_changes(&tmp, &tracked_entry).unwrap();
-        assert_eq!(fs::read_to_string(tmp.join("tracked.txt")).unwrap(), "orig\n");
+        assert_eq!(fs::read_to_string(tmp.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "orig\n");
 
         // 2. Create untracked file, then discard -> deleted
         fs::write(tmp.join("junk.txt"), "temp\n").unwrap();
