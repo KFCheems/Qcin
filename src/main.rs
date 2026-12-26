@@ -7585,7 +7585,37 @@ impl App {
                 prompt.push_str(&clean_single);
                 return;
             }
-            ModalState::PromptQueue { input, .. } => {
+            ModalState::PromptQueue {
+                session_name,
+                input,
+                editing_id,
+                ..
+            } => {
+                if editing_id.is_none() {
+                    let batch = PromptQueueManager::parse_batch_lines(text);
+                    if batch.len() >= 2 {
+                        let slug = session_name.clone();
+                        let (added, skipped) =
+                            self.prompt_queues.enqueue_batch_lines(&slug, &batch, now_secs());
+                        if added > 0 {
+                            let _ = self
+                                .prompt_queues
+                                .save_to_path(&QcinConfig::prompt_queues_path());
+                            let total = self.prompt_queues.pending_count(&slug);
+                            let msg = if skipped > 0 {
+                                format!(
+                                    "⚡ 已批量入队 {added} 条（{skipped} 条超出上限，共 {total} 条）"
+                                )
+                            } else {
+                                format!("⚡ 已批量入队 {added} 条指令（共 {total} 条）")
+                            };
+                            self.set_toast(msg);
+                        } else {
+                            self.set_toast("队列已满（最多 32 条）");
+                        }
+                        return;
+                    }
+                }
                 input.push_str(&clean_single);
                 return;
             }

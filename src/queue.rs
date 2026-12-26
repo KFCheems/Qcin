@@ -75,6 +75,64 @@ impl PromptQueueManager {
         true
     }
 
+    /// Parse multi-line text (including Markdown checklists / bullets / numbered lists) into
+    /// individual non-empty prompt lines.
+    pub fn parse_batch_lines(raw: &str) -> Vec<String> {
+        raw.lines()
+            .filter_map(|line| {
+                let mut s = line.trim();
+                if s.is_empty() {
+                    return None;
+                }
+                // Strip common Markdown bullet / task-list prefixes
+                for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] ", "- ", "* ", "• "] {
+                    if let Some(rest) = s.strip_prefix(prefix) {
+                        s = rest.trim();
+                        break;
+                    }
+                }
+                // Strip simple numbered list prefix like "1. " or "2) "
+                let bytes = s.as_bytes();
+                let mut digit_end = 0;
+                while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+                    digit_end += 1;
+                }
+                if digit_end > 0
+                    && digit_end <= 3
+                    && digit_end + 1 < bytes.len()
+                    && (bytes[digit_end] == b'.' || bytes[digit_end] == b')')
+                    && bytes[digit_end + 1] == b' '
+                {
+                    s = s[digit_end + 2..].trim();
+                }
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s.to_string())
+                }
+            })
+            .collect()
+    }
+
+    /// Batch-enqueue multiple parsed lines in order. Returns `(added, skipped_due_to_cap)`.
+    pub fn enqueue_batch_lines(
+        &mut self,
+        session_name: &str,
+        lines: &[String],
+        now_secs: u64,
+    ) -> (usize, usize) {
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for line in lines {
+            if self.enqueue(session_name, line, now_secs) {
+                added += 1;
+            } else if !line.trim().is_empty() {
+                skipped += 1;
+            }
+        }
+        (added, skipped)
+    }
+
     pub fn items(&self, session_name: &str) -> Vec<QueuedPrompt> {
         self.queues
             .get(session_name)
@@ -653,5 +711,32 @@ mod tests {
         assert_eq!(items[1].created_at, 20);
         assert_eq!(items[1].text, "第二步：修正命令 🚀");
         assert_eq!(items[2].text, "step three");
+    }
+
+    #[test]
+    fn enqueue_batch_lines_parses_markdown_checklists_and_respects_cap() {
+        let raw = "
+            - [ ] 第一步：运行 cargo test
+            - [x] 第二步：检查 clippy 警告
+            1. 第三步：同步 CHANGELOG.md
+            2) 第四步：推送并触发 Release 🚀
+            * 第五步：验证热安装
+        ";
+        let lines = PromptQueueManager::parse_batch_lines(raw);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "第一步：运行 cargo test");
+        assert_eq!(lines[1], "第二步：检查 clippy 警告");
+        assert_eq!(lines[2], "第三步：同步 CHANGELOG.md");
+        assert_eq!(lines[3], "第四步：推送并触发 Release 🚀");
+        assert_eq!(lines[4], "第五步：验证热安装");
+
+        let mut mgr = PromptQueueManager::default();
+        for i in 0..(MAX_QUEUE_LEN_PER_SESSION - 2) {
+            assert!(mgr.enqueue("s-batch", &format!("existing {i}"), 1));
+        }
+        let (added, skipped) = mgr.enqueue_batch_lines("s-batch", &lines, 2);
+        assert_eq!(added, 2);
+        assert_eq!(skipped, 3);
+        assert_eq!(mgr.pending_count("s-batch"), MAX_QUEUE_LEN_PER_SESSION);
     }
 }
