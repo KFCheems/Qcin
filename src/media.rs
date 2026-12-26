@@ -1791,7 +1791,7 @@ mod tests {
         assert_eq!(parse_picker_stdout("   \n"), None);
         assert_eq!(
             parse_picker_stdout(&format!("  {}\n", tall_path.display())),
-            Some(tall_path.clone())
+            Some(tall_path)
         );
         assert_eq!(
             parse_picker_stdout(&format!("{}\n", tmp.join("nonexistent.png").display())),

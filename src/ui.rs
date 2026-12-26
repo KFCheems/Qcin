@@ -2555,17 +2555,17 @@ pub fn prompt_queue_modal_rects(frame: Rect) -> PromptQueueModalRects {
     let inner_x = modal.x.saturating_add(1).min(modal_right);
     let inner_w = modal.width.saturating_sub(2);
     let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && inner_w > 0 { 1 } else { 0 };
     let input_y = modal.y.saturating_add(1).min(modal_bottom);
-    let input_h = if input_y < modal_bottom { 1 } else { 0 };
+    let input_h = if input_y < btn_y && inner_w > 0 { 1 } else { 0 };
     let input = Rect::new(inner_x, input_y, inner_w, input_h);
     let status_y = modal.y.saturating_add(3).min(modal_bottom);
-    let status_h = if status_y < modal_bottom { 1 } else { 0 };
+    let status_h = if status_y < btn_y && inner_w > 0 { 1 } else { 0 };
     let status_bar = Rect::new(inner_x, status_y, inner_w, status_h);
     let list_y = modal.y.saturating_add(5).min(modal_bottom);
-    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list_h = btn_y.saturating_sub(list_y);
     let list = Rect::new(inner_x, list_y, inner_w, list_h);
-    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
-    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
 
     let enq_x = inner_x.saturating_add(1).min(right_edge);
     let enq_w = 13.min(right_edge.saturating_sub(enq_x));
@@ -9225,6 +9225,49 @@ mod tests {
                 }
                 for r in sr.tabs.into_iter().chain(sr.fields) {
                     assert!(r.x + r.width <= w && r.y + r.height <= h, "settings tab {tab} child overflow at {w}x{h}: {r:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn redteam_ui_v2_queue_changelog_split_and_help_rects_zero_to_wide() {
+        for (w, h) in [(0u16, 0u16), (1, 1), (6, 3), (20, 5), (40, 12), (60, 10), (80, 24), (120, 40)] {
+            let f = Rect::new(0, 0, w, h);
+
+            let pq = prompt_queue_modal_rects(f);
+            for r in [
+                pq.modal,
+                pq.input,
+                pq.status_bar,
+                pq.list,
+                pq.enqueue_btn,
+                pq.send_now_btn,
+                pq.pause_btn,
+                pq.delete_btn,
+                pq.close_btn,
+            ] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "queue overflow at {w}x{h}: {r:?}");
+            }
+            if pq.status_bar.height > 0 && pq.enqueue_btn.height > 0 {
+                assert!(pq.status_bar.y < pq.enqueue_btn.y, "queue status overlaps footer at {w}x{h}");
+            }
+
+            let cl = changelog_modal_rects(f);
+            for r in [cl.modal, cl.search, cl.list, cl.detail, cl.copy_btn, cl.close_btn] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "changelog overflow at {w}x{h}: {r:?}");
+            }
+
+            let (hm, hlog, hclose) = help_modal_rects(f);
+            for r in [hm, hlog, hclose] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "help overflow at {w}x{h}: {r:?}");
+            }
+
+            for ratio in [0u8, 25, 50, 75, 100] {
+                if let Some((left, div_x, right)) = compute_split_areas(f, ratio) {
+                    assert!(left.x + left.width <= div_x);
+                    assert!(div_x < right.x);
+                    assert!(right.x + right.width <= w && right.y + right.height <= h);
                 }
             }
         }

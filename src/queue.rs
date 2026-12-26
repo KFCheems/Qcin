@@ -296,4 +296,66 @@ mod tests {
         assert_eq!(manual.text, "step 2");
         assert!(mgr.badge_map().is_empty());
     }
+
+    #[test]
+    fn redteam_prompt_queue_cjk_emoji_cap_and_rapid_churn() {
+        let mut mgr = PromptQueueManager::default();
+        // Whitespace-only / empty inputs must be rejected
+        assert!(!mgr.enqueue("s-rt", "", 1));
+        assert!(!mgr.enqueue("s-rt", "   \t\n  ", 2));
+        assert_eq!(mgr.pending_count("s-rt"), 0);
+
+        // Enforce per-session cap (MAX_QUEUE_LEN_PER_SESSION = 32) with CJK + emoji payloads
+        for i in 0..MAX_QUEUE_LEN_PER_SESSION {
+            let payload = format!("任务 #{i:02} 🚀 检查边界与中文宽度");
+            assert!(mgr.enqueue("s-rt", &payload, 10 + i as u64));
+        }
+        assert_eq!(mgr.pending_count("s-rt"), MAX_QUEUE_LEN_PER_SESSION);
+        assert!(!mgr.enqueue("s-rt", "overflow-item", 999));
+        assert_eq!(mgr.pending_count("s-rt"), MAX_QUEUE_LEN_PER_SESSION);
+
+        // Out-of-bounds reorder / removal must never panic
+        assert!(!mgr.move_up("s-rt", 0));
+        assert!(!mgr.move_up("s-rt", 999));
+        assert!(!mgr.move_down("s-rt", MAX_QUEUE_LEN_PER_SESSION - 1));
+        assert!(!mgr.move_down("s-rt", 999));
+        assert!(mgr.remove("s-rt", 999).is_none());
+        assert!(mgr.remove("missing-session", 0).is_none());
+
+        // Valid swap & removal
+        assert!(mgr.move_down("s-rt", 0));
+        assert!(mgr.move_up("s-rt", 1));
+        let removed = mgr.remove("s-rt", 0).expect("remove head");
+        assert!(removed.text.starts_with("任务 #00"));
+        assert_eq!(mgr.pending_count("s-rt"), MAX_QUEUE_LEN_PER_SESSION - 1);
+
+        // Rapid status churn: Working / Stopped / Idle never premature-dispatches
+        let t0 = Instant::now();
+        assert_eq!(
+            mgr.poll_ready_dispatch("s-rt", SessionStatus::Idle, t0, 1200),
+            QueuePollOutcome::Idle
+        );
+        assert!(mgr.has_any_active_idle_wait());
+        assert_eq!(
+            mgr.poll_ready_dispatch("s-rt", SessionStatus::Working, t0 + Duration::from_millis(600), 1200),
+            QueuePollOutcome::Idle
+        );
+        assert!(!mgr.has_any_active_idle_wait());
+        // Fresh idle settle timer starts anew after Working
+        assert_eq!(
+            mgr.poll_ready_dispatch("s-rt", SessionStatus::Idle, t0 + Duration::from_millis(1300), 1200),
+            QueuePollOutcome::Idle
+        );
+        match mgr.poll_ready_dispatch("s-rt", SessionStatus::Idle, t0 + Duration::from_millis(2600), 1200) {
+            QueuePollOutcome::Dispatch(item) => assert!(item.text.starts_with("任务 #01")),
+            other => panic!("expected dispatch after fresh settle, got {other:?}"),
+        }
+
+        // Clear and remove_session leave zero leaked state
+        mgr.clear("s-rt");
+        assert_eq!(mgr.pending_count("s-rt"), 0);
+        mgr.remove_session("s-rt");
+        assert!(mgr.badge_map().is_empty());
+        assert!(!mgr.has_any_active_idle_wait());
+    }
 }
