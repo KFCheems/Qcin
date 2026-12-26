@@ -542,19 +542,47 @@ pub fn extract_screen_selection(
     lines.join("\n")
 }
 
-/// Filter scrollback lines newest-first using case-insensitive substring matching.
+/// Zero-allocation ASCII case-insensitive substring search returning the byte offset in `haystack`.
+/// Preserves UTF-8 char boundaries: ASCII bytes never appear inside multi-byte UTF-8 sequences,
+/// and non-ASCII bytes match exact byte-for-byte.
+pub fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(0);
+    }
+    let h = haystack.as_bytes();
+    if n.len() > h.len() {
+        return None;
+    }
+    let first_lo = n[0].to_ascii_lowercase();
+    let last_start = h.len() - n.len();
+    for i in 0..=last_start {
+        if h[i].to_ascii_lowercase() == first_lo && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Zero-allocation ASCII case-insensitive substring check.
+#[inline]
+pub fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    find_ascii_ci(haystack, needle).is_some()
+}
+
+/// Filter scrollback lines newest-first using zero-allocation ASCII case-insensitive substring matching.
 pub fn search_scrollback_lines<'a>(
     lines: &'a [ScrollbackLine],
     query: &str,
 ) -> Vec<&'a ScrollbackLine> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     if q.is_empty() {
         return lines.iter().rev().collect();
     }
     lines
         .iter()
         .rev()
-        .filter(|l| l.text.to_ascii_lowercase().contains(&q))
+        .filter(|l| contains_ascii_ci(&l.text, q))
         .collect()
 }
 

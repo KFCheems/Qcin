@@ -779,16 +779,15 @@ pub fn scrollback_modal_rects(frame: Rect) -> ScrollbackModalRects {
 /// Split `text` into `(slice, is_match)` segments using ASCII case-insensitive matching
 /// (exact 1-to-1 semantics with `search_scrollback_lines`, preserving UTF-8 char boundaries).
 pub fn split_ascii_ci_highlights<'a>(text: &'a str, needle: &str) -> Vec<(&'a str, bool)> {
-    let q = needle.trim().to_ascii_lowercase();
+    let q = needle.trim();
     if q.is_empty() || text.is_empty() {
         return vec![(text, false)];
     }
-    let hay = text.to_ascii_lowercase();
     let q_len = q.len();
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    while cursor < hay.len() {
-        let Some(rel) = hay[cursor..].find(&q) else {
+    while cursor < text.len() {
+        let Some(rel) = crate::session::find_ascii_ci(&text[cursor..], q) else {
             break;
         };
         let start = cursor + rel;
@@ -834,17 +833,17 @@ fn fuzzy_score(haystack: &str, needle: &str) -> Option<u8> {
     if needle.is_empty() {
         return Some(100);
     }
-    let h = haystack.to_ascii_lowercase();
-    let n = needle.to_ascii_lowercase();
-    if h.starts_with(&n) {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if hb.len() >= nb.len() && hb[..nb.len()].eq_ignore_ascii_case(nb) {
         return Some(100);
     }
-    if h.contains(&n) {
+    if crate::session::contains_ascii_ci(haystack, needle) {
         return Some(80);
     }
-    // Subsequence fuzzy match
-    let mut n_chars = n.chars().peekable();
-    for ch in h.chars() {
+    // Zero-allocation ASCII case-insensitive subsequence fuzzy match
+    let mut n_chars = needle.chars().map(|c| c.to_ascii_lowercase()).peekable();
+    for ch in haystack.chars().map(|c| c.to_ascii_lowercase()) {
         if let Some(&nc) = n_chars.peek() {
             if ch == nc {
                 n_chars.next();
@@ -2486,31 +2485,34 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     };
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
-    let log_x = inner_x.saturating_add(1).min(right_edge);
-    let log_w = 14.min(right_edge.saturating_sub(log_x));
-    let log_toggle_btn = Rect::new(log_x, btn_y, log_w, if log_w > 0 { btn_h } else { 0 });
-    let stage_x = log_x.saturating_add(log_w + 1).min(right_edge);
-    let stage_w = 15.min(right_edge.saturating_sub(stage_x));
-    let stage_btn = Rect::new(stage_x, btn_y, stage_w, if stage_w > 0 { btn_h } else { 0 });
-    let commit_x = stage_x.saturating_add(stage_w + 1).min(right_edge);
-    let commit_w = 14.min(right_edge.saturating_sub(commit_x));
-    let commit_btn = Rect::new(commit_x, btn_y, commit_w, if commit_w > 0 { btn_h } else { 0 });
-    let discard_x = commit_x.saturating_add(commit_w + 1).min(right_edge);
-    let discard_w = 14.min(right_edge.saturating_sub(discard_x));
-    let discard_btn = Rect::new(discard_x, btn_y, discard_w, if discard_w > 0 { btn_h } else { 0 });
-    let inject_x = discard_x.saturating_add(discard_w + 1).min(right_edge);
-    let inject_w = 12.min(right_edge.saturating_sub(inject_x));
-    let inject_btn = Rect::new(inject_x, btn_y, inject_w, if inject_w > 0 { btn_h } else { 0 });
-    let refresh_x = inject_x.saturating_add(inject_w + 1).min(right_edge);
-    let refresh_w = 11.min(right_edge.saturating_sub(refresh_x));
-    let refresh_btn = Rect::new(refresh_x, btn_y, refresh_w, if refresh_w > 0 { btn_h } else { 0 });
-    let copy_x = refresh_x.saturating_add(refresh_w + 1).min(right_edge);
-    let copy_w = 11.min(right_edge.saturating_sub(copy_x));
-    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
+    // Reserve close_btn on the right first so left-side action buttons never collide with it on narrow/80-col frames.
     let close_w = 11.min(inner_w);
     let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
     let close_w = close_w.min(right_edge.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    let left_limit = close_x.saturating_sub(1).max(inner_x);
+
+    let log_x = inner_x.saturating_add(1).min(left_limit);
+    let log_w = 14.min(left_limit.saturating_sub(log_x));
+    let log_toggle_btn = Rect::new(log_x, btn_y, log_w, if log_w > 0 { btn_h } else { 0 });
+    let stage_x = log_x.saturating_add(log_w + 1).min(left_limit);
+    let stage_w = 15.min(left_limit.saturating_sub(stage_x));
+    let stage_btn = Rect::new(stage_x, btn_y, stage_w, if stage_w > 0 { btn_h } else { 0 });
+    let commit_x = stage_x.saturating_add(stage_w + 1).min(left_limit);
+    let commit_w = 14.min(left_limit.saturating_sub(commit_x));
+    let commit_btn = Rect::new(commit_x, btn_y, commit_w, if commit_w > 0 { btn_h } else { 0 });
+    let discard_x = commit_x.saturating_add(commit_w + 1).min(left_limit);
+    let discard_w = 14.min(left_limit.saturating_sub(discard_x));
+    let discard_btn = Rect::new(discard_x, btn_y, discard_w, if discard_w > 0 { btn_h } else { 0 });
+    let inject_x = discard_x.saturating_add(discard_w + 1).min(left_limit);
+    let inject_w = 12.min(left_limit.saturating_sub(inject_x));
+    let inject_btn = Rect::new(inject_x, btn_y, inject_w, if inject_w > 0 { btn_h } else { 0 });
+    let refresh_x = inject_x.saturating_add(inject_w + 1).min(left_limit);
+    let refresh_w = 11.min(left_limit.saturating_sub(refresh_x));
+    let refresh_btn = Rect::new(refresh_x, btn_y, refresh_w, if refresh_w > 0 { btn_h } else { 0 });
+    let copy_x = refresh_x.saturating_add(refresh_w + 1).min(left_limit);
+    let copy_w = 11.min(left_limit.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
 
     // Inline commit bar layout (occupies the same footer row when commit_input is active)
     let cancel_w = 14.min(inner_w);
@@ -2812,13 +2814,14 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
     let list = Rect::new(inner_x, list_y, inner_w, list_h);
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
-    let send_x = inner_x.saturating_add(1).min(right_edge);
-    let send_w = 20.min(right_edge.saturating_sub(send_x));
-    let send_btn = Rect::new(send_x, btn_y, send_w, if send_w > 0 { btn_h } else { 0 });
     let close_w = 12.min(inner_w);
     let close_x = right_edge.saturating_sub(close_w + 1).max(inner_x).min(right_edge);
     let close_w = close_w.min(right_edge.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    let left_limit = close_x.saturating_sub(1).max(inner_x);
+    let send_x = inner_x.saturating_add(1).min(left_limit);
+    let send_w = 20.min(left_limit.saturating_sub(send_x));
+    let send_btn = Rect::new(send_x, btn_y, send_w, if send_w > 0 { btn_h } else { 0 });
     BroadcastModalRects {
         modal,
         input,
@@ -10505,5 +10508,171 @@ mod tests {
         assert_eq!(split_ascii_ci_highlights("中文测试", "   "), vec![("中文测试", false)]);
         assert_eq!(split_ascii_ci_highlights("中文测试", "不存在"), vec![("中文测试", false)]);
         assert_eq!(split_ascii_ci_highlights("修复中文Bug", "中文"), vec![("修复", false), ("中文", true), ("Bug", false)]);
+    }
+
+    #[test]
+    fn redteam_all_remaining_modals_zero_overlap_and_bounds() {
+        let frames = [
+            (0u16, 0u16),
+            (1, 1),
+            (5, 3),
+            (12, 6),
+            (24, 10),
+            (40, 14),
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (160, 48),
+        ];
+        for (w, h) in frames {
+            let f = Rect::new(0, 0, w, h);
+
+            let check_row = |name: &str, modal: Rect, rects: &[Rect]| {
+                assert!(
+                    modal.x.saturating_add(modal.width) <= w
+                        && modal.y.saturating_add(modal.height) <= h,
+                    "{name} modal out of frame ({w}x{h}): {modal:?}"
+                );
+                let mx2 = modal.x.saturating_add(modal.width);
+                let my2 = modal.y.saturating_add(modal.height);
+                for (i, r) in rects.iter().enumerate() {
+                    if r.width == 0 || r.height == 0 {
+                        continue;
+                    }
+                    assert!(
+                        r.x >= modal.x
+                            && r.y >= modal.y
+                            && r.x.saturating_add(r.width) <= mx2
+                            && r.y.saturating_add(r.height) <= my2,
+                        "{name}[{i}] out of modal ({w}x{h}): {r:?} vs {modal:?}"
+                    );
+                    for (j, o) in rects.iter().enumerate().skip(i + 1) {
+                        if o.width == 0 || o.height == 0 {
+                            continue;
+                        }
+                        let x_ov = r.x < o.x.saturating_add(o.width)
+                            && o.x < r.x.saturating_add(r.width);
+                        let y_ov = r.y < o.y.saturating_add(o.height)
+                            && o.y < r.y.saturating_add(r.height);
+                        assert!(
+                            !(x_ov && y_ov),
+                            "{name} overlap [{i}]={r:?} vs [{j}]={o:?} at ({w}x{h})"
+                        );
+                    }
+                }
+            };
+
+            let gd = git_diff_modal_rects(f);
+            check_row(
+                "git_diff_btns",
+                gd.modal,
+                &[
+                    gd.log_toggle_btn,
+                    gd.stage_btn,
+                    gd.commit_btn,
+                    gd.discard_btn,
+                    gd.inject_btn,
+                    gd.refresh_btn,
+                    gd.copy_btn,
+                    gd.close_btn,
+                ],
+            );
+            check_row(
+                "git_diff_commit_bar",
+                gd.modal,
+                &[gd.commit_input_bar, gd.commit_confirm_btn, gd.commit_cancel_btn],
+            );
+
+            let bc = broadcast_modal_rects(f);
+            check_row(
+                "broadcast_top",
+                bc.modal,
+                &[bc.pills[0], bc.pills[1], bc.pills[2], bc.queue_toggle, bc.submit_toggle],
+            );
+            check_row("broadcast_btns", bc.modal, &[bc.send_btn, bc.close_btn]);
+
+            let md = media_modal_rects(f);
+            check_row(
+                "media_btns",
+                md.modal,
+                &[md.shot_btn, md.wallpaper_btn, md.banner_btn, md.refresh_btn, md.close_btn],
+            );
+
+            let cl = changelog_modal_rects(f);
+            check_row("changelog_btns", cl.modal, &[cl.copy_btn, cl.close_btn]);
+
+            let fk = fork_modal_rects(f);
+            check_row("fork_toggles", fk.modal, &[fk.handoff_toggle_btn, fk.split_toggle_btn]);
+            check_row("fork_btns", fk.modal, &[fk.fork_btn, fk.prune_wt_btn, fk.cancel_btn]);
+
+            let pq = prompt_queue_modal_rects(f);
+            check_row(
+                "prompt_queue_btns",
+                pq.modal,
+                &[
+                    pq.enqueue_btn,
+                    pq.send_now_btn,
+                    pq.pause_btn,
+                    pq.edit_btn,
+                    pq.delete_btn,
+                    pq.close_btn,
+                ],
+            );
+
+            let (hm, hlog, hclose) = help_modal_rects(f);
+            check_row("help_btns", hm, &[hlog, hclose]);
+
+            let (rm, rsave, rcancel) = rename_modal_rects(f);
+            check_row("rename_btns", rm, &[rsave, rcancel]);
+
+            let sb = scrollback_modal_rects(f);
+            check_row("scrollback_btns", sb.modal, &[sb.inject_btn, sb.copy_btn]);
+        }
+    }
+
+    #[test]
+    fn redteam_zero_alloc_ascii_ci_search_highlight_and_fuzzy_2000_lines() {
+        use crate::session::{ScrollbackLine, find_ascii_ci, search_scrollback_lines};
+
+        let mut lines = Vec::with_capacity(2000);
+        for i in 0..2000usize {
+            let text = if i % 4 == 0 {
+                format!("🔥 [{i:04}] Warning: 编译超时 Warning -> 重试")
+            } else {
+                format!("✅ [{i:04}] 正常输出 ok status=200 🚀")
+            };
+            lines.push(ScrollbackLine {
+                line_no: i + 1,
+                scrollback_offset: 2000 - i,
+                text,
+            });
+        }
+
+        let hits = search_scrollback_lines(&lines, "WARNING");
+        assert_eq!(hits.len(), 500);
+        assert_eq!(hits[0].line_no, 1997);
+        assert_eq!(hits[499].line_no, 1);
+
+        // Every hit must reconstruct losslessly via split_ascii_ci_highlights with >= 2 highlighted segments
+        for hit in &hits {
+            let segs = split_ascii_ci_highlights(&hit.text, "warning");
+            let rebuilt: String = segs.iter().map(|(s, _)| *s).collect();
+            assert_eq!(rebuilt, hit.text);
+            let match_count = segs.iter().filter(|(_, m)| *m).count();
+            assert_eq!(match_count, 2);
+        }
+
+        // Edge cases: overlapping pattern, needle longer than haystack, empty needle, CJK + ASCII mix
+        assert_eq!(find_ascii_ci("aaaaa", "aaa"), Some(0));
+        assert_eq!(
+            split_ascii_ci_highlights("aaaaa", "aa"),
+            vec![("aa", true), ("aa", true), ("a", false)]
+        );
+        assert_eq!(find_ascii_ci("ab", "abcd"), None);
+        assert_eq!(find_ascii_ci("中文AbC🚀", "abc"), Some("中文".len()));
+        assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "scrl"), Some(50));
+        assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "SCROLL"), Some(100));
+        assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "SEARCH"), Some(80));
+        assert_eq!(fuzzy_score("Scrollback Search (回溯搜索)", "zzz"), None);
     }
 }
