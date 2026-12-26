@@ -613,8 +613,10 @@ pub enum ModalState {
         input: String,
         selected: usize,
         scroll: usize,
-        /// Some(10) = enqueue, Some(11) = send now, Some(12) = pause/resume,
-        /// Some(13) = delete, Some(14) = close
+        /// When `Some(id)`, the input bar edits the queued prompt with that ID in-place.
+        editing_id: Option<u64>,
+        /// Some(10) = enqueue/save, Some(11) = send now, Some(12) = pause/resume,
+        /// Some(13) = delete, Some(14) = close, Some(15) = edit/cancel
         hover_target: Option<u8>,
     },
     CodeBlocks {
@@ -2544,6 +2546,7 @@ pub struct PromptQueueModalRects {
     pub enqueue_btn: Rect,
     pub send_now_btn: Rect,
     pub pause_btn: Rect,
+    pub edit_btn: Rect,
     pub delete_btn: Rect,
     pub close_btn: Rect,
 }
@@ -2579,7 +2582,11 @@ pub fn prompt_queue_modal_rects(frame: Rect) -> PromptQueueModalRects {
     let ps_w = 12.min(right_edge.saturating_sub(ps_x));
     let pause_btn = Rect::new(ps_x, btn_y, ps_w, if ps_w > 0 { btn_h } else { 0 });
 
-    let dl_x = ps_x.saturating_add(ps_w + 1).min(right_edge);
+    let ed_x = ps_x.saturating_add(ps_w + 1).min(right_edge);
+    let ed_w = 11.min(right_edge.saturating_sub(ed_x));
+    let edit_btn = Rect::new(ed_x, btn_y, ed_w, if ed_w > 0 { btn_h } else { 0 });
+
+    let dl_x = ed_x.saturating_add(ed_w + 1).min(right_edge);
     let dl_w = 11.min(right_edge.saturating_sub(dl_x));
     let delete_btn = Rect::new(dl_x, btn_y, dl_w, if dl_w > 0 { btn_h } else { 0 });
 
@@ -2597,6 +2604,7 @@ pub fn prompt_queue_modal_rects(frame: Rect) -> PromptQueueModalRects {
         enqueue_btn,
         send_now_btn,
         pause_btn,
+        edit_btn,
         delete_btn,
         close_btn,
     }
@@ -3188,6 +3196,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             input,
             selected,
             scroll,
+            editing_id,
             hover_target,
         } => {
             let title = state
@@ -3205,6 +3214,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.queue_pause_reason,
                 *selected,
                 *scroll,
+                *editing_id,
                 *hover_target,
             );
         }
@@ -8286,6 +8296,7 @@ fn draw_prompt_queue_modal(
     pause_reason: Option<&str>,
     selected: usize,
     scroll: usize,
+    editing_id: Option<u64>,
     hover_target: Option<u8>,
 ) {
     let r = prompt_queue_modal_rects(frame.area());
@@ -8296,7 +8307,7 @@ fn draw_prompt_queue_modal(
         .border_style(Style::default().fg(pal().accent_cyan))
         .style(Style::default().bg(pal().bg_modal()))
         .title(Span::styled(
-            format!(" ⏳ 自动排队队列 · {session_title} ({}) · Alt+↑/↓ 调序 · Esc 关闭 ", items.len()),
+            format!(" ⏳ 自动排队队列 · {session_title} ({}) · Ctrl+E 编辑 · Alt+↑/↓ 调序 · Esc 关闭 ", items.len()),
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -8305,17 +8316,26 @@ fn draw_prompt_queue_modal(
 
     if r.input.height > 0 && r.input.width > 2 {
         let iw = r.input.width as usize;
+        let is_editing = editing_id.is_some();
         let (clipped, _) = truncate_display_width(input, iw.saturating_sub(14));
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(" 入队指令: ", Style::default().fg(pal().text_muted)),
+                Span::styled(
+                    if is_editing { " ✎ 编辑中: " } else { " 入队指令: " },
+                    Style::default()
+                        .fg(if is_editing { pal().status_blocked } else { pal().text_muted })
+                        .add_modifier(if is_editing { Modifier::BOLD } else { Modifier::empty() }),
+                ),
                 Span::styled(
                     clipped,
                     Style::default()
                         .fg(pal().text_main)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+                Span::styled(
+                    "▏",
+                    Style::default().fg(if is_editing { pal().status_blocked } else { pal().accent_cyan }),
+                ),
             ]))
             .style(Style::default().bg(pal().bg_surface)),
             r.input,
@@ -8369,7 +8389,15 @@ fn draw_prompt_queue_modal(
         for (idx, q) in items.iter().enumerate().skip(scroll).take(list_h) {
             let is_sel = idx == sel;
             let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
-            let prefix = format!("{} {}. ", if is_sel { " ▶" } else { "  " }, idx + 1);
+            let is_editing_row = editing_id == Some(q.id);
+            let marker = if is_editing_row {
+                " ✎"
+            } else if is_sel {
+                " ▶"
+            } else {
+                "  "
+            };
+            let prefix = format!("{marker} {}. ", idx + 1);
             let pw = unicode_width::UnicodeWidthStr::width(prefix.as_str());
             let (body, _) = truncate_display_width(&q.text, lw.saturating_sub(pw + 2));
             lines.push(Line::from(vec![
@@ -8409,10 +8437,10 @@ fn draw_prompt_queue_modal(
     draw_btn(
         frame,
         r.enqueue_btn,
-        "[ ↵ 入队 ]",
+        if editing_id.is_some() { "[ ✓ 保存 ]" } else { "[ ↵ 入队 ]" },
         hover_target == Some(10),
         pal().bg_panel,
-        pal().status_working,
+        if editing_id.is_some() { pal().status_blocked } else { pal().status_working },
     );
     draw_btn(
         frame,
@@ -8428,6 +8456,14 @@ fn draw_prompt_queue_modal(
         if paused { "[ ▶ 恢复 ]" } else { "[ ⏸ 暂停 ]" },
         hover_target == Some(12),
         if paused { pal().status_working } else { pal().status_blocked },
+        pal().bg_selected,
+    );
+    draw_btn(
+        frame,
+        r.edit_btn,
+        if editing_id.is_some() { "[ ✕ 取消 ]" } else { "[ ✎ 编辑 ]" },
+        hover_target == Some(15),
+        if editing_id.is_some() { pal().status_blocked } else { pal().accent_cyan },
         pal().bg_selected,
     );
     draw_btn(
@@ -9165,6 +9201,7 @@ mod tests {
                 pq.enqueue_btn,
                 pq.send_now_btn,
                 pq.pause_btn,
+                pq.edit_btn,
                 pq.delete_btn,
                 pq.close_btn,
             ] {
@@ -9244,6 +9281,7 @@ mod tests {
                 pq.enqueue_btn,
                 pq.send_now_btn,
                 pq.pause_btn,
+                pq.edit_btn,
                 pq.delete_btn,
                 pq.close_btn,
             ] {

@@ -1422,6 +1422,7 @@ impl App {
             input: String::new(),
             selected: 0,
             scroll: 0,
+            editing_id: None,
             hover_target: None,
         };
     }
@@ -4490,6 +4491,7 @@ impl App {
                 input,
                 selected,
                 scroll,
+                editing_id,
                 ..
             } => {
                 let len = self.prompt_queues.pending_count(session_name);
@@ -4501,7 +4503,15 @@ impl App {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let mut queue_mutated = false;
                 match key.code {
-                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Esc => {
+                        if editing_id.is_some() {
+                            *editing_id = None;
+                            input.clear();
+                            toast_msg = Some("已取消编辑".to_string());
+                        } else {
+                            next_modal = Some(ModalState::None);
+                        }
+                    }
                     KeyCode::Char(';') if alt => next_modal = Some(ModalState::None),
                     KeyCode::Up if alt && len > 1 => {
                         if self.prompt_queues.move_up(session_name, *selected) {
@@ -4549,21 +4559,44 @@ impl App {
                     KeyCode::Char('s') | KeyCode::Char('S') if ctrl => {
                         do_queue_send_now = Some(session_name.clone());
                     }
+                    KeyCode::Char('e') | KeyCode::Char('E') if ctrl => {
+                        if editing_id.is_some() {
+                            *editing_id = None;
+                            input.clear();
+                            toast_msg = Some("已取消编辑".to_string());
+                        } else if let Some(q) = self.prompt_queues.get(session_name, *selected) {
+                            *editing_id = Some(q.id);
+                            *input = q.text;
+                            toast_msg = Some(format!(
+                                "✎ 编辑第 {} 条（Enter 保存 · Esc 取消）",
+                                *selected + 1
+                            ));
+                        }
+                    }
                     KeyCode::Char('d') | KeyCode::Char('D') if ctrl => {
-                        if len > 0 && self.prompt_queues.remove(session_name, *selected).is_some() {
-                            queue_mutated = true;
-                            let new_len = self.prompt_queues.pending_count(session_name);
-                            *selected = (*selected).min(new_len.saturating_sub(1));
-                            toast_msg = Some("已从队列移除".to_string());
+                        if len > 0 {
+                            if let Some(removed) = self.prompt_queues.remove(session_name, *selected) {
+                                queue_mutated = true;
+                                if *editing_id == Some(removed.id) {
+                                    *editing_id = None;
+                                    input.clear();
+                                }
+                                let new_len = self.prompt_queues.pending_count(session_name);
+                                *selected = (*selected).min(new_len.saturating_sub(1));
+                                toast_msg = Some("已从队列移除".to_string());
+                            }
                         }
                     }
                     KeyCode::Char('u') if ctrl => {
                         input.clear();
                     }
                     KeyCode::Backspace => {
-                        if input.is_empty() && len > 0 {
-                            if self.prompt_queues.remove(session_name, *selected).is_some() {
+                        if input.is_empty() && editing_id.is_none() && len > 0 {
+                            if let Some(removed) = self.prompt_queues.remove(session_name, *selected) {
                                 queue_mutated = true;
+                                if *editing_id == Some(removed.id) {
+                                    *editing_id = None;
+                                }
                                 let new_len = self.prompt_queues.pending_count(session_name);
                                 *selected = (*selected).min(new_len.saturating_sub(1));
                             }
@@ -4572,7 +4605,23 @@ impl App {
                         }
                     }
                     KeyCode::Enter => {
-                        if !input.trim().is_empty() {
+                        if let Some(eid) = *editing_id {
+                            if !input.trim().is_empty() {
+                                let text = std::mem::take(input);
+                                *editing_id = None;
+                                if self.prompt_queues.update_text_by_id(session_name, eid, &text) {
+                                    queue_mutated = true;
+                                    toast_msg = Some("✓ 已原地更新队列指令".to_string());
+                                } else if self.prompt_queues.enqueue(session_name, &text, now_secs()) {
+                                    queue_mutated = true;
+                                    toast_msg = Some("原指令已派发，已作为新指令入队".to_string());
+                                } else {
+                                    toast_msg = Some("队列已满（最多 32 条）".to_string());
+                                }
+                            } else {
+                                toast_msg = Some("指令内容不能为空（Esc 取消编辑）".to_string());
+                            }
+                        } else if !input.trim().is_empty() {
                             let text = std::mem::take(input);
                             if self.prompt_queues.enqueue(session_name, &text, now_secs()) {
                                 queue_mutated = true;
@@ -5380,6 +5429,7 @@ impl App {
             input,
             selected,
             scroll,
+            editing_id,
             hover_target,
         } = self.modal.clone()
         {
@@ -5394,6 +5444,8 @@ impl App {
                         Some(11)
                     } else if in_rect(r.pause_btn, mouse.column, mouse.row) {
                         Some(12)
+                    } else if in_rect(r.edit_btn, mouse.column, mouse.row) {
+                        Some(15)
                     } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
                         Some(13)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
@@ -5407,6 +5459,7 @@ impl App {
                             input,
                             selected,
                             scroll,
+                            editing_id,
                             hover_target: next_hover,
                         };
                     }
@@ -5418,7 +5471,31 @@ impl App {
                         self.modal = ModalState::None;
                     } else if in_rect(r.enqueue_btn, mouse.column, mouse.row) {
                         let mut next_input = input;
-                        if !next_input.trim().is_empty() {
+                        let mut next_editing_id = editing_id;
+                        if let Some(eid) = next_editing_id {
+                            if !next_input.trim().is_empty() {
+                                next_editing_id = None;
+                                if self
+                                    .prompt_queues
+                                    .update_text_by_id(&session_name, eid, &next_input)
+                                {
+                                    self.persist_prompt_queues();
+                                    self.set_toast("✓ 已原地更新队列指令");
+                                    next_input.clear();
+                                } else if self
+                                    .prompt_queues
+                                    .enqueue(&session_name, &next_input, now_secs())
+                                {
+                                    self.persist_prompt_queues();
+                                    self.set_toast("原指令已派发，已作为新指令入队");
+                                    next_input.clear();
+                                } else {
+                                    self.set_toast("队列已满（最多 32 条）");
+                                }
+                            } else {
+                                self.set_toast("指令内容不能为空");
+                            }
+                        } else if !next_input.trim().is_empty() {
                             if self.prompt_queues.enqueue(&session_name, &next_input, now_secs()) {
                                 self.persist_prompt_queues();
                                 let cnt = self.prompt_queues.pending_count(&session_name);
@@ -5433,6 +5510,7 @@ impl App {
                             input: next_input,
                             selected,
                             scroll,
+                            editing_id: next_editing_id,
                             hover_target,
                         };
                     } else if in_rect(r.send_now_btn, mouse.column, mouse.row) {
@@ -5445,17 +5523,45 @@ impl App {
                         } else {
                             "● 已恢复自动排队派发"
                         });
+                    } else if in_rect(r.edit_btn, mouse.column, mouse.row) {
+                        let (next_input, next_editing_id) = if editing_id.is_some() {
+                            self.set_toast("已取消编辑");
+                            (String::new(), None)
+                        } else if let Some(q) = self.prompt_queues.get(&session_name, selected) {
+                            self.set_toast(format!(
+                                "✎ 编辑第 {} 条（Enter 保存 · Esc 取消）",
+                                selected + 1
+                            ));
+                            (q.text, Some(q.id))
+                        } else {
+                            (input, editing_id)
+                        };
+                        self.modal = ModalState::PromptQueue {
+                            session_name,
+                            input: next_input,
+                            selected,
+                            scroll,
+                            editing_id: next_editing_id,
+                            hover_target,
+                        };
                     } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
                         if len > 0 {
-                            if self.prompt_queues.remove(&session_name, selected).is_some() {
+                            let mut next_input = input;
+                            let mut next_editing_id = editing_id;
+                            if let Some(removed) = self.prompt_queues.remove(&session_name, selected) {
                                 self.persist_prompt_queues();
+                                if next_editing_id == Some(removed.id) {
+                                    next_editing_id = None;
+                                    next_input.clear();
+                                }
                             }
                             let nl = self.prompt_queues.pending_count(&session_name);
                             self.modal = ModalState::PromptQueue {
                                 session_name,
-                                input,
+                                input: next_input,
                                 selected: selected.min(nl.saturating_sub(1)),
                                 scroll,
+                                editing_id: next_editing_id,
                                 hover_target,
                             };
                         }
@@ -5467,6 +5573,7 @@ impl App {
                                 input,
                                 selected: idx,
                                 scroll,
+                                editing_id,
                                 hover_target,
                             };
                         }
@@ -5479,6 +5586,7 @@ impl App {
                         input,
                         selected: selected.min(ns + list_h - 1),
                         scroll: ns,
+                        editing_id,
                         hover_target,
                     };
                 }
@@ -5489,6 +5597,7 @@ impl App {
                         input,
                         selected: selected.max(ns),
                         scroll: ns,
+                        editing_id,
                         hover_target,
                     };
                 }

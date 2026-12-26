@@ -82,6 +82,29 @@ impl PromptQueueManager {
             .unwrap_or_default()
     }
 
+    pub fn get(&self, session_name: &str, idx: usize) -> Option<QueuedPrompt> {
+        self.queues
+            .get(session_name)
+            .and_then(|q| q.items.get(idx))
+            .cloned()
+    }
+
+    /// Update a queued prompt's text in-place by its stable ID without changing queue order.
+    pub fn update_text_by_id(&mut self, session_name: &str, id: u64, new_text: &str) -> bool {
+        let trimmed = new_text.trim();
+        if trimmed.is_empty() || session_name.trim().is_empty() {
+            return false;
+        }
+        let Some(q) = self.queues.get_mut(session_name) else {
+            return false;
+        };
+        let Some(item) = q.items.iter_mut().find(|item| item.id == id) else {
+            return false;
+        };
+        item.text = trimmed.to_string();
+        true
+    }
+
     pub fn pending_count(&self, session_name: &str) -> usize {
         self.queues
             .get(session_name)
@@ -605,5 +628,30 @@ mod tests {
         let fallback = PromptQueueManager::load_from_path(&bad_path);
         assert!(fallback.badge_map().is_empty());
         let _ = fs::remove_file(&bad_path);
+    }
+
+    #[test]
+    fn update_text_by_id_edits_in_place_and_rejects_empty_or_missing() {
+        let mut mgr = PromptQueueManager::default();
+        assert!(mgr.enqueue("s1", "step one", 10));
+        assert!(mgr.enqueue("s1", "step two", 20));
+        assert!(mgr.enqueue("s1", "step three", 30));
+
+        let mid = mgr.get("s1", 1).expect("mid item");
+        assert_eq!(mid.text, "step two");
+        assert!(mgr.get("s1", 99).is_none());
+
+        assert!(mgr.update_text_by_id("s1", mid.id, "  第二步：修正命令 🚀  "));
+        assert!(!mgr.update_text_by_id("s1", mid.id, "   "));
+        assert!(!mgr.update_text_by_id("s1", 999_999, "nope"));
+        assert!(!mgr.update_text_by_id("missing", mid.id, "nope"));
+
+        let items = mgr.items("s1");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].text, "step one");
+        assert_eq!(items[1].id, mid.id);
+        assert_eq!(items[1].created_at, 20);
+        assert_eq!(items[1].text, "第二步：修正命令 🚀");
+        assert_eq!(items[2].text, "step three");
     }
 }
