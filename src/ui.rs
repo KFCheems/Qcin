@@ -1687,6 +1687,7 @@ pub struct RenderState<'a> {
     pub draft_attachments: &'a [DraftAttachment],
     pub draft_banner: &'a RenderedBanner,
     pub wallpaper_grid: Option<&'a HalfBlockGrid>,
+    pub use_kitty_wallpaper: bool,
     pub draft_harness: &'a str,
     pub harness_profile: &'a HarnessProfile,
     pub slash_query: Option<&'a str>,
@@ -1992,6 +1993,8 @@ pub struct LayoutAreas {
     pub kitty_preview_rect: Option<Rect>,
     /// Viewport rect for Kitty Graphics DIY start-screen banner in Draft view.
     pub kitty_banner_rect: Option<Rect>,
+    /// Viewport rect for native Kitty/Ghostty HD wallpaper layer (`z = -1073741825`).
+    pub kitty_wallpaper_rect: Option<Rect>,
 }
 
 pub fn compute_split_areas(main_pane: Rect, split_ratio_pct: u8) -> Option<(Rect, u16, Rect)> {
@@ -2187,6 +2190,7 @@ pub fn compute_layout(
         ime_anchor: None,
         kitty_preview_rect: None,
         kitty_banner_rect: None,
+        kitty_wallpaper_rect: None,
         dormant_wake_btn: Rect::default(),
     }
 }
@@ -4017,6 +4021,58 @@ fn render_halfblock_grid(frame: &mut Frame, area: Rect, grid: &HalfBlockGrid) {
     }
 }
 
+/// Paint text spans directly over a frosted-glass half-block canvas without dark sticker boxes.
+/// Any span without an explicit `bg` inherits the midpoint RGB of the underlying `▀`/`▄` cell.
+fn paint_spans_over_canvas(frame: &mut Frame, rect: Rect, spans: &[Span<'_>]) {
+    use unicode_width::UnicodeWidthChar;
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    let fallback_bg = color_to_rgb(pal().bg_panel);
+    let buf = frame.buffer_mut();
+    let max_x = rect.x.saturating_add(rect.width);
+    let mut cx = rect.x;
+    let cy = rect.y;
+    let mut utf8_buf = [0u8; 4];
+    for span in spans {
+        for ch in span.content.chars() {
+            let cw = ch.width().unwrap_or(0) as u16;
+            if cw == 0 {
+                continue;
+            }
+            if cx.saturating_add(cw) > max_x {
+                return;
+            }
+            let Some(cell) = buf.cell_mut((cx, cy)) else {
+                return;
+            };
+            let sampled_bg = match cell.symbol() {
+                "▀" | "▄" => {
+                    let top = color_or(cell.fg, fallback_bg);
+                    let bot = color_or(cell.bg, fallback_bg);
+                    Color::Rgb(
+                        (top.0 as u16 + bot.0 as u16).div_ceil(2) as u8,
+                        (top.1 as u16 + bot.1 as u16).div_ceil(2) as u8,
+                        (top.2 as u16 + bot.2 as u16).div_ceil(2) as u8,
+                    )
+                }
+                _ => cell.bg,
+            };
+            let mut st = span.style;
+            st.bg = Some(st.bg.unwrap_or(sampled_bg));
+            cell.set_symbol(ch.encode_utf8(&mut utf8_buf));
+            cell.set_style(st);
+            if cw == 2 {
+                if let Some(cont) = buf.cell_mut((cx + 1, cy)) {
+                    cont.set_symbol(" ");
+                    cont.set_style(Style::default().bg(st.bg.unwrap_or(sampled_bg)));
+                }
+            }
+            cx = cx.saturating_add(cw);
+        }
+    }
+}
+
 fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     let area = areas.main_pane;
     let slash_matches = state
@@ -4063,28 +4119,42 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     areas.draft_slash_popup = geom.slash_popup.unwrap_or_default();
     areas.draft_slash_list = geom.slash_list_area.unwrap_or_default();
     areas.kitty_banner_rect = None;
+    areas.kitty_wallpaper_rect = None;
 
-    // Optional DIY TrueColor wallpaper softly blended behind Draft composer
-    if let Some(wp) = state.wallpaper_grid {
-        let wp_area = Rect::new(
-            area.x,
-            area.y.saturating_add(1),
-            area.width,
-            area.height.saturating_sub(2),
-        );
-        render_wallpaper_halfblock(frame, wp_area, wp);
+    // Optional DIY wallpaper: native HD Kitty/Ghostty z-layer OR silky frosted-glass half-block diffusion
+    let has_halfblock_wp = !state.use_kitty_wallpaper && state.wallpaper_grid.is_some();
+    if state.use_kitty_wallpaper {
+        if matches!(state.modal, ModalState::None | ModalState::Settings(_))
+            && state.subshell.is_none()
+            && !state.search_active
+            && area.width >= 8
+            && area.height >= 4
+        {
+            areas.kitty_wallpaper_rect = Some(area);
+        }
+    } else if let Some(wp) = state.wallpaper_grid {
+        fill_rect_bg(frame, area, pal().bg_panel);
+        render_wallpaper_halfblock(frame, area, wp);
     }
 
     // Minimal top bar: only the sidebar toggle glyph (plus urgent badge if a background session waits)
     if geom.top_bar.height > 0 && geom.top_bar.width > 0 {
         let toggle_icon = if state.sidebar_visible { " ◀ " } else { " ▶ " };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                toggle_icon,
-                Style::default().fg(pal().text_muted),
-            ))),
-            geom.top_bar,
-        );
+        if has_halfblock_wp {
+            paint_spans_over_canvas(
+                frame,
+                geom.top_bar,
+                &[Span::styled(toggle_icon, Style::default().fg(pal().text_muted))],
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    toggle_icon,
+                    Style::default().fg(pal().text_muted),
+                ))),
+                geom.top_bar,
+            );
+        }
         let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
         draw_header_urgent_btn(
             frame,
@@ -4132,7 +4202,7 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
             RenderedBanner::None => {}
         }
     } else if let Some(title_row) = geom.title_row {
-        if state.wallpaper_grid.is_some() {
+        if state.use_kitty_wallpaper {
             let badge_w = 6u16.min(title_row.width);
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -4143,6 +4213,17 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
                         .add_modifier(Modifier::BOLD),
                 ))),
                 Rect::new(title_row.x, title_row.y, badge_w, 1),
+            );
+        } else if has_halfblock_wp {
+            paint_spans_over_canvas(
+                frame,
+                title_row,
+                &[Span::styled(
+                    "qcin",
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                )],
             );
         } else {
             frame.render_widget(
@@ -4581,8 +4662,8 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
         } else {
             &[("/", "命令"), ("Alt+P", "面板")]
         };
-        let has_wp = state.wallpaper_grid.is_some();
-        let (key_style, lbl_style, sep_style) = if has_wp {
+        let use_kitty_pill = state.use_kitty_wallpaper;
+        let (key_style, lbl_style, sep_style) = if use_kitty_pill {
             (
                 Style::default().fg(pal().text_main).bg(pal().bg_panel),
                 Style::default().fg(pal().text_muted).bg(pal().bg_panel),
@@ -4597,7 +4678,7 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
         };
         let mut spans: Vec<Span> = Vec::new();
         let mut total_w = 0usize;
-        if has_wp {
+        if use_kitty_pill {
             spans.push(Span::styled(" ", sep_style));
             total_w += 1;
         }
@@ -4613,16 +4694,18 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
                 + 1
                 + unicode_width::UnicodeWidthStr::width(*lbl);
         }
-        if has_wp {
+        if use_kitty_pill {
             spans.push(Span::styled(" ", sep_style));
             total_w += 1;
         }
         let pill_w = total_w.min(geom.hint_row.width as usize) as u16;
         let pill_x = geom.hint_row.x + geom.hint_row.width.saturating_sub(pill_w);
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect::new(pill_x, geom.hint_row.y, pill_w, 1),
-        );
+        let hint_rect = Rect::new(pill_x, geom.hint_row.y, pill_w, 1);
+        if has_halfblock_wp {
+            paint_spans_over_canvas(frame, hint_rect, &spans);
+        } else {
+            frame.render_widget(Paragraph::new(Line::from(spans)), hint_rect);
+        }
     }
 
     // Hardware cursor synced to soft-wrapped visual position
@@ -4675,14 +4758,19 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
         } else {
             Style::default().fg(pal().text_muted)
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(left_fit, left_style),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(ver, ver_style),
-            ])),
-            geom.bottom_bar,
-        );
+        let bottom_spans = [
+            Span::styled(left_fit, left_style),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(ver, ver_style),
+        ];
+        if has_halfblock_wp {
+            paint_spans_over_canvas(frame, geom.bottom_bar, &bottom_spans);
+        } else {
+            frame.render_widget(
+                Paragraph::new(Line::from(bottom_spans.to_vec())),
+                geom.bottom_bar,
+            );
+        }
     }
 }
 
@@ -4972,7 +5060,17 @@ fn draw_session(
 
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
-        if let Some(wp) = state.wallpaper_grid {
+        if state.use_kitty_wallpaper && state.split_session.is_none() {
+            if matches!(state.modal, ModalState::None | ModalState::Settings(_))
+                && state.subshell.is_none()
+                && !state.search_active
+                && pty_area.width >= 8
+                && pty_area.height >= 4
+            {
+                areas.kitty_wallpaper_rect = Some(pty_area);
+            }
+        } else if let Some(wp) = state.wallpaper_grid {
+            fill_rect_bg(frame, pty_area, pal().bg_panel);
             render_wallpaper_halfblock(frame, pty_area, wp);
         }
         let card = dormant_card_rect(pty_area);
@@ -5252,6 +5350,7 @@ fn draw_secondary_split_session(
 
     let Some(ref rt) = item.runtime else {
         if let Some(wp) = state.wallpaper_grid {
+            fill_rect_bg(frame, pty_area, pal().bg_panel);
             render_wallpaper_halfblock(frame, pty_area, wp);
         }
         let card = dormant_card_rect(pty_area);

@@ -12,6 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const KITTY_PREVIEW_IMAGE_ID: u32 = 9042;
 pub const KITTY_BANNER_IMAGE_ID: u32 = 9043;
+pub const KITTY_WALLPAPER_IMAGE_ID: u32 = 9044;
+/// Strictly below all cells with explicit RGB background in Kitty & Ghostty, while visible behind `Color::Reset`.
+pub const KITTY_WALLPAPER_Z_INDEX: i32 = -1_073_741_825;
 const MAX_PNG_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB safety cap
 
 #[derive(Debug, Clone)]
@@ -78,23 +81,142 @@ fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     )
 }
 
-fn boost_and_blend_rgb(rgb: (u8, u8, u8), bg: (u8, u8, u8), weight: f32) -> (u8, u8, u8) {
+fn smoothstep01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn bayer4_offset(x: u32, y: u32) -> f32 {
+    const M: [[u8; 4]; 4] = [
+        [0, 8, 2, 10],
+        [12, 4, 14, 6],
+        [3, 11, 1, 9],
+        [15, 7, 13, 5],
+    ];
+    let v = M[(y & 3) as usize][(x & 3) as usize] as f32;
+    ((v / 16.0) - 0.5) * 2.2
+}
+
+/// Fast O(W*H) 3-pass separable box blur (approximates Gaussian diffusion with zero ringing).
+fn blur_rgba_box_3pass(img: &image::RgbaImage, rx: u32, ry: u32) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 || (rx == 0 && ry == 0) {
+        return img.clone();
+    }
+    let wu = w as usize;
+    let hu = h as usize;
+    let rxu = rx as usize;
+    let ryu = ry as usize;
+    let mut cur = img.as_raw().clone();
+    let mut tmp = vec![0u8; cur.len()];
+
+    for _ in 0..3 {
+        if rxu > 0 && wu > 1 {
+            let diam = (rxu * 2 + 1) as u32;
+            let half = diam / 2;
+            for y in 0..hu {
+                let row = y * wu * 4;
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut sa = 0u32;
+                for i in -(rxu as isize)..=(rxu as isize) {
+                    let sx = i.clamp(0, (wu - 1) as isize) as usize;
+                    let idx = row + sx * 4;
+                    sr += cur[idx] as u32;
+                    sg += cur[idx + 1] as u32;
+                    sb += cur[idx + 2] as u32;
+                    sa += cur[idx + 3] as u32;
+                }
+                for x in 0..wu {
+                    let dst = row + x * 4;
+                    tmp[dst] = ((sr + half) / diam).min(255) as u8;
+                    tmp[dst + 1] = ((sg + half) / diam).min(255) as u8;
+                    tmp[dst + 2] = ((sb + half) / diam).min(255) as u8;
+                    tmp[dst + 3] = ((sa + half) / diam).min(255) as u8;
+
+                    let x_sub = x.saturating_sub(rxu);
+                    let x_add = (x + rxu + 1).min(wu - 1);
+                    let i_sub = row + x_sub * 4;
+                    let i_add = row + x_add * 4;
+                    sr = sr + cur[i_add] as u32 - cur[i_sub] as u32;
+                    sg = sg + cur[i_add + 1] as u32 - cur[i_sub + 1] as u32;
+                    sb = sb + cur[i_add + 2] as u32 - cur[i_sub + 2] as u32;
+                    sa = sa + cur[i_add + 3] as u32 - cur[i_sub + 3] as u32;
+                }
+            }
+            std::mem::swap(&mut cur, &mut tmp);
+        }
+
+        if ryu > 0 && hu > 1 {
+            let diam = (ryu * 2 + 1) as u32;
+            let half = diam / 2;
+            for x in 0..wu {
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut sa = 0u32;
+                for i in -(ryu as isize)..=(ryu as isize) {
+                    let sy = i.clamp(0, (hu - 1) as isize) as usize;
+                    let idx = (sy * wu + x) * 4;
+                    sr += cur[idx] as u32;
+                    sg += cur[idx + 1] as u32;
+                    sb += cur[idx + 2] as u32;
+                    sa += cur[idx + 3] as u32;
+                }
+                for y in 0..hu {
+                    let dst = (y * wu + x) * 4;
+                    tmp[dst] = ((sr + half) / diam).min(255) as u8;
+                    tmp[dst + 1] = ((sg + half) / diam).min(255) as u8;
+                    tmp[dst + 2] = ((sb + half) / diam).min(255) as u8;
+                    tmp[dst + 3] = ((sa + half) / diam).min(255) as u8;
+
+                    let y_sub = y.saturating_sub(ryu);
+                    let y_add = (y + ryu + 1).min(hu - 1);
+                    let i_sub = (y_sub * wu + x) * 4;
+                    let i_add = (y_add * wu + x) * 4;
+                    sr = sr + cur[i_add] as u32 - cur[i_sub] as u32;
+                    sg = sg + cur[i_add + 1] as u32 - cur[i_sub + 1] as u32;
+                    sb = sb + cur[i_add + 2] as u32 - cur[i_sub + 2] as u32;
+                    sa = sa + cur[i_add + 3] as u32 - cur[i_sub + 3] as u32;
+                }
+            }
+            std::mem::swap(&mut cur, &mut tmp);
+        }
+    }
+
+    image::RgbaImage::from_raw(w, h, cur).unwrap_or_else(|| img.clone())
+}
+
+fn boost_and_blend_rgb_dithered(
+    rgb: (u8, u8, u8),
+    bg: (u8, u8, u8),
+    weight: f32,
+    dither: f32,
+) -> (u8, u8, u8) {
     let w = weight.clamp(0.0, 1.0);
     let r = rgb.0 as f32;
     let g = rgb.1 as f32;
     let b = rgb.2 as f32;
     let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    let sat = 1.12f32;
+    let sat = 1.18f32;
     let sr = (lum + (r - lum) * sat).clamp(0.0, 255.0);
     let sg = (lum + (g - lum) * sat).clamp(0.0, 255.0);
     let sb = (lum + (b - lum) * sat).clamp(0.0, 255.0);
-    // Gentle 7% ambient harmony toward active theme bg so artwork feels truly embedded
-    let hr = sr + (bg.0 as f32 - sr) * 0.07;
-    let hg = sg + (bg.1 as f32 - sg) * 0.07;
-    let hb = sb + (bg.2 as f32 - sb) * 0.07;
-    let out_r = (bg.0 as f32 + (hr - bg.0 as f32) * w).round().clamp(0.0, 255.0) as u8;
-    let out_g = (bg.1 as f32 + (hg - bg.1 as f32) * w).round().clamp(0.0, 255.0) as u8;
-    let out_b = (bg.2 as f32 + (hb - bg.2 as f32) * w).round().clamp(0.0, 255.0) as u8;
+    // 10% ambient harmony toward active theme bg so frosted washes fuse seamlessly
+    let hr = sr + (bg.0 as f32 - sr) * 0.10;
+    let hg = sg + (bg.1 as f32 - sg) * 0.10;
+    let hb = sb + (bg.2 as f32 - sb) * 0.10;
+    let d = if w > 0.015 { dither } else { 0.0 };
+    let out_r = (bg.0 as f32 + (hr - bg.0 as f32) * w + d)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let out_g = (bg.1 as f32 + (hg - bg.1 as f32) * w + d)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let out_b = (bg.2 as f32 + (hb - bg.2 as f32) * w + d)
+        .round()
+        .clamp(0.0, 255.0) as u8;
     (out_r, out_g, out_b)
 }
 
@@ -150,34 +272,26 @@ fn squircle_mask_alpha(x: u32, y: u32, w: u32, h: u32) -> f32 {
         0.0
     };
     let d = nx.abs().powi(4) + ny.abs().powi(4);
-    if d <= 0.72 {
+    if d <= 0.60 {
         1.0
-    } else if d >= 1.05 {
+    } else if d >= 1.04 {
         0.0
     } else {
-        let t = ((d - 0.72) / (1.05 - 0.72)).clamp(0.0, 1.0);
-        // Smoothstep fade
-        1.0 - t * t * (3.0 - 2.0 * t)
+        1.0 - smoothstep01((d - 0.60) / (1.04 - 0.60))
     }
 }
 
-/// Soft 4-edge melt into theme bg plus gentle Gaussian Focus-Halo softening behind the
+/// Deep 20% 4-edge melt into theme bg plus gentle Focus-Halo softening behind the
 /// central Draft composer box so both artwork and input stay crisp and legible.
 fn focus_halo_factor(col: u32, row: u32, w: u32, h: u32) -> f32 {
     let u = if w > 1 { col as f32 / (w - 1) as f32 } else { 0.5 };
     let v = if h > 1 { row as f32 / (h - 1) as f32 } else { 0.5 };
-    let nx = u * 2.0 - 1.0;
-    let ny = v * 2.0 - 1.0;
-    let d = nx.abs().max(ny.abs());
-    let edge = if d <= 0.84 {
-        1.0
-    } else {
-        let t = ((d - 0.84) / 0.16).clamp(0.0, 1.0);
-        1.0 - t * t * (3.0 - 2.0 * t) * 0.88
-    };
+    let edge_x = smoothstep01(u / 0.20) * smoothstep01((1.0 - u) / 0.20);
+    let edge_y = smoothstep01(v / 0.20) * smoothstep01((1.0 - v) / 0.20);
+    let edge = edge_x * edge_y;
     let dx = (u - 0.50) / 0.34;
-    let dy = (v - 0.64) / 0.22;
-    let halo = 1.0 - 0.24 * (-(dx * dx + dy * dy)).exp();
+    let dy = (v - 0.58) / 0.24;
+    let halo = 1.0 - 0.26 * (-(dx * dx + dy * dy)).exp();
     edge * halo
 }
 
@@ -246,7 +360,9 @@ fn blend_wallpaper_rgba_to_halfblock(
     opacity: u8,
     bg_rgb: (u8, u8, u8),
 ) -> HalfBlockGrid {
-    let alpha_base = (opacity.clamp(15, 100) as f32) / 100.0;
+    let norm = (opacity.clamp(15, 100) as f32) / 100.0;
+    // Ease-in frosted-glass curve: 55% -> ~0.26, 75% -> ~0.39, 100% -> 0.58 (strictly monotonic)
+    let alpha_base = norm.powf(1.35) * 0.58;
     let iw = img.width().max(1);
     let ih = img.height().max(1);
     let sample = |px: u32, py: u32| -> Option<(u8, u8, u8)> {
@@ -256,11 +372,11 @@ fn blend_wallpaper_rgba_to_halfblock(
         }
         let fade = focus_halo_factor(px, py, iw, ih);
         let w = (p[3] as f32 / 255.0) * alpha_base * fade;
-        let rgb = boost_and_blend_rgb((p[0], p[1], p[2]), bg_rgb, w);
+        let rgb = boost_and_blend_rgb_dithered((p[0], p[1], p[2]), bg_rgb, w, bayer4_offset(px, py));
         let dist = (rgb.0 as i32 - bg_rgb.0 as i32).abs()
             + (rgb.1 as i32 - bg_rgb.1 as i32).abs()
             + (rgb.2 as i32 - bg_rgb.2 as i32).abs();
-        (dist >= 5).then_some(rgb)
+        (dist >= 3).then_some(rgb)
     };
 
     let mut cells = Vec::with_capacity((cols as usize) * (rows as usize));
@@ -569,8 +685,10 @@ pub fn decode_image_to_wallpaper(
         let sub = image::imageops::crop_imm(&rgba, 0, cy, sw, ch);
         fast_two_stage_resize(&*sub, tw, th)
     };
-    let crisp = apply_micro_contrast(&resized, 0.28);
-    Ok(blend_wallpaper_rgba_to_halfblock(&crisp, cols, rows, opacity, bg_rgb))
+    let rx = ((tw as f32 * 0.055).round() as u32).clamp(2, 8);
+    let ry = ((th as f32 * 0.055).round() as u32).clamp(2, 8);
+    let frosted = blur_rgba_box_3pass(&resized, rx, ry);
+    Ok(blend_wallpaper_rgba_to_halfblock(&frosted, cols, rows, opacity, bg_rgb))
 }
 
 /// Load a DIY wallpaper (preset name or PNG/JPG/BMP path) blended softly into the terminal.
@@ -778,7 +896,7 @@ pub fn spawn_system_image_picker(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let title = match target {
-            ImagePickerTarget::Wallpaper => "选择 Qcin 粒子壁纸图片",
+            ImagePickerTarget::Wallpaper => "选择 Qcin 背景壁纸图片",
             ImagePickerTarget::Banner => "选择 Qcin 启动图",
         };
         let start_dir = initial_dir
@@ -852,6 +970,29 @@ pub fn supports_kitty_graphics() -> bool {
         || prog.contains("kitty")
 }
 
+/// Detect whether the outer terminal supports spec-conformant negative z-index Kitty wallpaper layering.
+/// Strictly limited to Kitty & Ghostty outside tmux/screen so we never paint over text cells.
+pub fn supports_kitty_wallpaper() -> bool {
+    if std::env::var_os("TMUX").is_some() || std::env::var_os("STY").is_some() {
+        return false;
+    }
+    if std::env::var_os("KITTY_WINDOW_ID").is_some()
+        || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
+    {
+        return true;
+    }
+    let term = std::env::var("TERM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let prog = std::env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    term.contains("kitty")
+        || term.contains("ghostty")
+        || prog.contains("kitty")
+        || prog.contains("ghostty")
+}
+
 /// Parse `(width, height)` from a valid PNG header (24-byte signature + IHDR).
 pub fn parse_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -922,8 +1063,14 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Build chunked Kitty Graphics APC sequence (`f=100` native PNG) sized to `(cols, rows)`.
-pub fn build_kitty_png_sequence(png_bytes: &[u8], image_id: u32, cols: u16, rows: u16) -> String {
+/// Build chunked Kitty Graphics APC sequence (`f=100` native PNG) sized to `(cols, rows)` with optional `z` layer.
+pub fn build_kitty_png_sequence_z(
+    png_bytes: &[u8],
+    image_id: u32,
+    cols: u16,
+    rows: u16,
+    z_index: Option<i32>,
+) -> String {
     let encoded = base64_encode(png_bytes);
     let bytes = encoded.as_bytes();
     let chunk_size = 4096usize;
@@ -933,19 +1080,25 @@ pub fn build_kitty_png_sequence(png_bytes: &[u8], image_id: u32, cols: u16, rows
         return out;
     }
 
+    let z_part = z_index.map(|z| format!("z={z},")).unwrap_or_default();
     let total_chunks = bytes.len().div_ceil(chunk_size);
     for (idx, chunk) in bytes.chunks(chunk_size).enumerate() {
         let more = if idx + 1 < total_chunks { 1 } else { 0 };
         let payload = std::str::from_utf8(chunk).unwrap_or("");
         if idx == 0 {
             out.push_str(&format!(
-                "\x1b_Ga=T,f=100,i={image_id},c={cols},r={rows},q=2,m={more};{payload}\x1b\\"
+                "\x1b_Ga=T,f=100,i={image_id},c={cols},r={rows},{z_part}q=2,m={more};{payload}\x1b\\"
             ));
         } else {
             out.push_str(&format!("\x1b_Gm={more};{payload}\x1b\\"));
         }
     }
     out
+}
+
+/// Build chunked Kitty Graphics APC sequence (`f=100` native PNG) sized to `(cols, rows)`.
+pub fn build_kitty_png_sequence(png_bytes: &[u8], image_id: u32, cols: u16, rows: u16) -> String {
+    build_kitty_png_sequence_z(png_bytes, image_id, cols, rows, None)
 }
 
 /// Build Kitty Graphics APC sequence to remove a previously displayed inline image.
@@ -1047,6 +1200,102 @@ pub fn load_kitty_banner_sequence(
     Ok(build_kitty_png_sequence(&png_buf, image_id, fc, fr))
 }
 
+/// Render a native HD wallpaper for Kitty & Ghostty placed strictly behind terminal text (`z = -1073741825`).
+pub fn load_kitty_wallpaper_sequence(
+    spec: &str,
+    image_id: u32,
+    cols: u16,
+    rows: u16,
+    opacity: u8,
+    theme: ThemeAccents,
+) -> Option<String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || cols < 8 || rows < 4 {
+        return None;
+    }
+    let max_w = ((cols as u32) * 12).clamp(320, 1280);
+    let max_h = ((rows as u32) * 24).clamp(180, 720);
+
+    let mut rgba = if let Some(preset_img) =
+        generate_preset_wallpaper_rgba(trimmed, (max_w / 2).max(160), (max_h / 2).max(90), theme)
+    {
+        preset_img
+    } else {
+        let path = crate::config::expand_tilde(trimmed);
+        if !path.is_file() || !is_decodable_image_path(&path) {
+            return None;
+        }
+        let meta = fs::metadata(&path).ok()?;
+        if meta.len() > MAX_PNG_BYTES {
+            return None;
+        }
+        let decoded = ImageReader::open(&path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .decode()
+            .ok()?
+            .to_rgba8();
+        let (sw, sh) = decoded.dimensions();
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let target_aspect = (cols as f64) / ((rows as f64) * 2.0);
+        let src_aspect = (sw as f64) / (sh as f64);
+        if src_aspect > target_aspect {
+            let cw = ((sh as f64 * target_aspect).round() as u32).clamp(1, sw);
+            let cx = (sw - cw) / 2;
+            let sub = image::imageops::crop_imm(&decoded, cx, 0, cw, sh);
+            fast_two_stage_resize(&*sub, max_w, max_h)
+        } else {
+            let ch = ((sw as f64 / target_aspect).round() as u32).clamp(1, sh);
+            let cy = (sh - ch) / 2;
+            let sub = image::imageops::crop_imm(&decoded, 0, cy, sw, ch);
+            fast_two_stage_resize(&*sub, max_w, max_h)
+        }
+    };
+
+    let (rw, rh) = rgba.dimensions();
+    if rw == 0 || rh == 0 {
+        return None;
+    }
+    let eff_alpha = ((opacity.clamp(15, 100) as f32) / 100.0).powf(1.18) * 0.72;
+    let wm1 = rw.saturating_sub(1).max(1) as f32;
+    let hm1 = rh.saturating_sub(1).max(1) as f32;
+    for y in 0..rh {
+        let v = if rh > 1 { y as f32 / hm1 } else { 0.5 };
+        let edge_y = smoothstep01(v / 0.16) * smoothstep01((1.0 - v) / 0.16);
+        let dy = (v - 0.58) / 0.24;
+        for x in 0..rw {
+            let u = if rw > 1 { x as f32 / wm1 } else { 0.5 };
+            let edge_x = smoothstep01(u / 0.16) * smoothstep01((1.0 - u) / 0.16);
+            let dx = (u - 0.50) / 0.34;
+            let halo = 1.0 - 0.22 * (-(dx * dx + dy * dy)).exp();
+            let fade = edge_x * edge_y * halo;
+            let p = rgba.get_pixel_mut(x, y);
+            let graded = lerp_rgb((p[0], p[1], p[2]), theme.bg, 0.08);
+            p[0] = graded.0;
+            p[1] = graded.1;
+            p[2] = graded.2;
+            p[3] = ((p[3] as f32) * eff_alpha * fade).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut png_buf: Vec<u8> = Vec::with_capacity((rw * rh) as usize);
+    let enc = PngEncoder::new_with_quality(&mut png_buf, CompressionType::Fast, PngFilterType::Sub);
+    enc.write_image(rgba.as_raw(), rw, rh, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(build_kitty_png_sequence_z(
+        &png_buf,
+        image_id,
+        cols,
+        rows,
+        Some(KITTY_WALLPAPER_Z_INDEX),
+    ))
+}
+
 /// Decode a PNG / JPEG / BMP image into a sharp squircle-feathered banner grid with alpha.
 pub fn decode_banner_to_halfblock(
     path: &Path,
@@ -1075,7 +1324,11 @@ pub fn decode_banner_to_halfblock(
     let tw = ((sw as f64 * scale).round() as u32).clamp(1, max_cols.max(2) as u32);
     let th = ((sh as f64 * scale).round() as u32).clamp(1, (max_rows.max(1) as u32) * 2);
     let resized = fast_two_stage_resize(&rgba, tw, th);
-    let mut crisp = apply_micro_contrast(&resized, 0.26);
+    let mut crisp = if th >= 20 {
+        apply_micro_contrast(&resized, 0.08)
+    } else {
+        resized
+    };
     for y in 0..th {
         for x in 0..tw {
             let p = crisp.get_pixel_mut(x, y);
@@ -2422,5 +2675,101 @@ mod tests {
             assert!(kitty.starts_with("\x1b_G"));
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frosted_wallpaper_smooths_checkerboard_without_mosaic_jumps() {
+        let dir = std::env::temp_dir().join(format!("qcin_frosted_wp_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let img_path = dir.join("checker.png");
+        let img = image::RgbaImage::from_fn(48, 48, |x, y| {
+            if (x + y) % 2 == 0 {
+                image::Rgba([255, 0, 128, 255])
+            } else {
+                image::Rgba([0, 200, 255, 255])
+            }
+        });
+        img.save(&img_path).expect("save checker");
+
+        let bg = ThemeAccents::default().bg;
+        let wp = decode_image_to_wallpaper(&img_path, 32, 16, 75, bg).expect("frosted wp");
+        assert_eq!(wp.width, 32);
+        assert_eq!(wp.height, 16);
+        assert_eq!(wp.cells[0], (None, None), "outer corner must melt to bg");
+
+        let mut delta_sum = 0f32;
+        let mut delta_cnt = 0usize;
+        let mut visible = 0usize;
+        for r in 0..16usize {
+            for c in 0..32usize {
+                let cur = wp.cells[r * 32 + c];
+                if cur.0.is_some() || cur.1.is_some() {
+                    visible += 1;
+                }
+                if c + 1 < 32 {
+                    let nxt = wp.cells[r * 32 + c + 1];
+                    if let (Some(a), Some(b)) = (cur.0, nxt.0) {
+                        delta_sum += ((a.0 as i32 - b.0 as i32).abs()
+                            + (a.1 as i32 - b.1 as i32).abs()
+                            + (a.2 as i32 - b.2 as i32).abs()) as f32;
+                        delta_cnt += 1;
+                    }
+                }
+            }
+        }
+        assert!(visible > 100, "interior must remain visible: {visible}");
+        let mean_delta = delta_sum / delta_cnt.max(1) as f32;
+        assert!(
+            mean_delta < 20.0,
+            "expected silky frosted gradient (<20), got {mean_delta}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kitty_wallpaper_sequence_uses_negative_z_index() {
+        let theme = ThemeAccents::default();
+        assert!(load_kitty_wallpaper_sequence("", KITTY_WALLPAPER_IMAGE_ID, 60, 20, 75, theme).is_none());
+        assert!(load_kitty_wallpaper_sequence("none", KITTY_WALLPAPER_IMAGE_ID, 60, 20, 75, theme).is_none());
+        assert!(load_kitty_wallpaper_sequence("preset:aurora", KITTY_WALLPAPER_IMAGE_ID, 4, 2, 75, theme).is_none());
+
+        let preset_seq =
+            load_kitty_wallpaper_sequence("preset:aurora", KITTY_WALLPAPER_IMAGE_ID, 60, 20, 75, theme)
+                .expect("preset kitty wp");
+        assert!(preset_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,z=-1073741825,q=2,"));
+        assert!(preset_seq.ends_with("\x1b\\"));
+
+        let dir = std::env::temp_dir().join(format!("qcin_kitty_wp_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let img_path = dir.join("wall.png");
+        let img = image::RgbaImage::from_fn(64, 32, |x, y| {
+            image::Rgba([(x * 3) as u8, (y * 6) as u8, 200, 255])
+        });
+        img.save(&img_path).expect("save png");
+
+        let file_seq = load_kitty_wallpaper_sequence(
+            &img_path.to_string_lossy(),
+            KITTY_WALLPAPER_IMAGE_ID,
+            60,
+            20,
+            75,
+            theme,
+        )
+        .expect("file kitty wp");
+        assert!(file_seq.starts_with("\x1b_Ga=T,f=100,i=9044,c=60,r=20,z=-1073741825,q=2,"));
+        assert!(file_seq.ends_with("\x1b\\"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blur_rgba_box_3pass_handles_tiny_and_transparent_images() {
+        for &(w, h) in &[(1u32, 1u32), (2, 2), (16, 16)] {
+            let empty = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 0]));
+            for &(rx, ry) in &[(0u32, 0u32), (1, 1), (4, 3)] {
+                let out = blur_rgba_box_3pass(&empty, rx, ry);
+                assert_eq!(out.dimensions(), (w, h));
+                assert!(out.pixels().all(|p| p[3] == 0));
+            }
+        }
     }
 }

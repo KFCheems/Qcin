@@ -40,10 +40,11 @@ use media::{
     attachments_staging_dir, build_kitty_delete_sequence, capture_desktop_screenshot,
     compose_harness_launch_args_and_prompt, decode_image_to_halfblock, discover_media_candidates,
     extract_pasted_file_paths, load_banner, load_kitty_banner_sequence,
-    load_kitty_image_sequence, load_wallpaper, make_draft_attachment, read_system_clipboard,
-    spawn_system_image_picker, supports_kitty_graphics, ClipboardContent, DraftAttachment,
-    HalfBlockGrid, ImagePickerTarget, MediaCandidate, RenderedBanner, ThemeAccents,
-    KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
+    load_kitty_image_sequence, load_kitty_wallpaper_sequence, load_wallpaper, make_draft_attachment,
+    read_system_clipboard, spawn_system_image_picker, supports_kitty_graphics,
+    supports_kitty_wallpaper, ClipboardContent, DraftAttachment, HalfBlockGrid, ImagePickerTarget,
+    MediaCandidate, RenderedBanner, ThemeAccents, KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
+    KITTY_WALLPAPER_IMAGE_ID,
 };
 use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
 use notify::{format_duration_short, send_desktop_notification, NotificationGate};
@@ -243,6 +244,7 @@ struct PendingTitleUpdate {
 }
 
 type WallpaperCacheKey = (String, Option<FileStamp>, u8, ThemeAccents, u16, u16);
+type KittyWallpaperCacheKey = (String, Option<FileStamp>, u8, ThemeAccents, Rect);
 type BannerCacheKey = (String, Option<FileStamp>, u16, u16, bool, ThemeAccents);
 type PendingImagePicker = (ImagePickerTarget, Receiver<Result<Option<PathBuf>, String>>);
 
@@ -310,6 +312,7 @@ struct App {
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
     active_kitty_banner: Option<(PathBuf, Rect)>,
+    active_kitty_wallpaper: Option<KittyWallpaperCacheKey>,
     wallpaper_grid: Option<HalfBlockGrid>,
     wallpaper_key: WallpaperCacheKey,
     media_halfblock: Option<(PathBuf, u16, u16, HalfBlockGrid)>,
@@ -416,6 +419,7 @@ impl App {
             dormant_preview: Vec::new(),
             active_kitty_image: None,
             active_kitty_banner: None,
+            active_kitty_wallpaper: None,
             wallpaper_grid: None,
             wallpaper_key: (String::new(), None, 0, ThemeAccents::default(), 0, 0),
             media_halfblock: None,
@@ -810,7 +814,7 @@ impl App {
         self.wallpaper_key.5 = 0;
     }
 
-    fn refresh_wallpaper(&mut self, area: Rect) {
+    fn active_wallpaper_params(&self) -> (String, Option<FileStamp>, u8, ThemeAccents) {
         let (spec, opacity, theme_str) = match &self.modal {
             ModalState::Settings(sm) => (
                 sm.wallpaper_image.trim().to_string(),
@@ -832,6 +836,11 @@ impl App {
         } else {
             file_stamp(&config::expand_tilde(&spec))
         };
+        (spec, stamp, opacity, accents)
+    }
+
+    fn refresh_wallpaper(&mut self, area: Rect) {
+        let (spec, stamp, opacity, accents) = self.active_wallpaper_params();
         let key = (spec.clone(), stamp, opacity, accents, area.width, area.height);
         if self.wallpaper_key != key {
             self.wallpaper_grid = load_wallpaper(&spec, area.width, area.height, opacity, accents);
@@ -8532,15 +8541,7 @@ fn main() -> io::Result<()> {
                 app.media_halfblock = None;
             }
             let wp_area = match app.active_view {
-                ActiveView::Draft => {
-                    let mp = app.last_areas.main_pane;
-                    Some(Rect::new(
-                        mp.x,
-                        mp.y.saturating_add(1),
-                        mp.width,
-                        mp.height.saturating_sub(2),
-                    ))
-                }
+                ActiveView::Draft => Some(app.last_areas.main_pane),
                 ActiveView::Session(idx)
                     if app
                         .sessions
@@ -8552,8 +8553,16 @@ fn main() -> io::Result<()> {
                 }
                 _ => None,
             };
+            let (wp_spec, wp_stamp, wp_opacity, wp_accents) = app.active_wallpaper_params();
+            let use_kitty_wallpaper = supports_kitty_wallpaper()
+                && wp_area.is_some()
+                && split_idx.is_none()
+                && !wp_spec.is_empty()
+                && !wp_spec.eq_ignore_ascii_case("none");
             if let Some(area) = wp_area {
-                app.refresh_wallpaper(area);
+                if !use_kitty_wallpaper {
+                    app.refresh_wallpaper(area);
+                }
             }
             let slash_query = if app.active_view == ActiveView::Draft {
                 active_slash_query(&app.draft.text, app.draft.cursor, app.slash_dismissed)
@@ -8580,6 +8589,7 @@ fn main() -> io::Result<()> {
             let mut ime_anchor: Option<(u16, u16)> = None;
             let mut kitty_rect: Option<Rect> = None;
             let mut kitty_banner_rect: Option<Rect> = None;
+            let mut kitty_wallpaper_rect: Option<Rect> = None;
             let mut drawn_areas = app.last_areas;
             let _sync_guard = SyncFrameGuard::begin();
             terminal.draw(|frame| {
@@ -8601,11 +8611,12 @@ fn main() -> io::Result<()> {
                     draft: &app.draft,
                     draft_attachments: &app.draft_attachments,
                     draft_banner: &app.draft_banner,
-                    wallpaper_grid: if wp_area.is_some() {
+                    wallpaper_grid: if wp_area.is_some() && !use_kitty_wallpaper {
                         app.wallpaper_grid.as_ref()
                     } else {
                         None
                     },
+                    use_kitty_wallpaper,
                     draft_harness: &app.draft_harness,
                     harness_profile: &app.harness_profile,
                     slash_query,
@@ -8659,10 +8670,18 @@ fn main() -> io::Result<()> {
                 ime_anchor = drawn.ime_anchor;
                 kitty_rect = drawn.kitty_preview_rect;
                 kitty_banner_rect = drawn.kitty_banner_rect;
+                kitty_wallpaper_rect = drawn.kitty_wallpaper_rect;
                 drawn_areas = drawn;
             })?;
             app.last_areas = drawn_areas;
             app.resize_active_pty();
+            let wp_target = use_kitty_wallpaper
+                .then_some((wp_spec, wp_stamp, wp_opacity, wp_accents));
+            sync_kitty_wallpaper(
+                &mut app.active_kitty_wallpaper,
+                kitty_wallpaper_rect,
+                wp_target,
+            );
             let banner_target = match &app.draft_banner {
                 RenderedBanner::KittyFile { path, .. } => Some(path.clone()),
                 _ => None,
@@ -8719,6 +8738,22 @@ fn main() -> io::Result<()> {
         }
     }
 
+    if app.active_kitty_wallpaper.is_some()
+        || app.active_kitty_banner.is_some()
+        || app.active_kitty_image.is_some()
+    {
+        let mut stdout = io::stdout();
+        if app.active_kitty_wallpaper.take().is_some() {
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_WALLPAPER_IMAGE_ID));
+        }
+        if app.active_kitty_banner.take().is_some() {
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID));
+        }
+        if app.active_kitty_image.take().is_some() {
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
+        }
+        let _ = stdout.flush();
+    }
     save_sessions(&app.sessions);
     Ok(())
 }
@@ -8786,6 +8821,46 @@ fn update_check_cache_path() -> PathBuf {
         .parent()
         .map(|p| p.join("update_check.json"))
         .unwrap_or_else(|| PathBuf::from("update_check.json"))
+}
+
+fn sync_kitty_wallpaper(
+    slot: &mut Option<KittyWallpaperCacheKey>,
+    vp: Option<Rect>,
+    target: Option<(String, Option<FileStamp>, u8, ThemeAccents)>,
+) {
+    match (vp, target) {
+        (Some(rect), Some((spec, stamp, opacity, accents))) => {
+            let key = (spec, stamp, opacity, accents, rect);
+            if slot.as_ref() == Some(&key) {
+                return;
+            }
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_WALLPAPER_IMAGE_ID));
+            if let Some(seq) = load_kitty_wallpaper_sequence(
+                &key.0,
+                KITTY_WALLPAPER_IMAGE_ID,
+                rect.width,
+                rect.height,
+                key.2,
+                key.3,
+            ) {
+                let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
+                let _ = write!(stdout, "{seq}");
+                let _ = stdout.flush();
+                *slot = Some(key);
+            } else {
+                let _ = stdout.flush();
+                *slot = None;
+            }
+        }
+        _ if slot.is_some() => {
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_WALLPAPER_IMAGE_ID));
+            let _ = stdout.flush();
+            *slot = None;
+        }
+        _ => {}
+    }
 }
 
 fn sync_kitty_overlay(
