@@ -78,7 +78,7 @@ use ui::{
     file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
     fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
     import_modal_rects, media_modal_rects, palette_modal_rects, prompt_queue_modal_rects,
-    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, snippet_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects_for_tab, snippet_modal_rects,
     subshell_modal_rects, swarm_modal_rects, color_to_rgb, resolve_theme_display_name,
     resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
     PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
@@ -2680,6 +2680,7 @@ impl App {
             || wp_opacity != self.config.wallpaper_opacity;
         self.config.wallpaper_image = sm.wallpaper_image.trim().to_string();
         self.config.wallpaper_opacity = wp_opacity;
+        self.config.desktop_notifications = sm.desktop_notifications;
 
         let new_ws = self.config.resolved_workspace_dir();
         if new_ws != old_ws {
@@ -3457,12 +3458,20 @@ impl App {
             },
             ModalState::Settings(sm) => match key.code {
                 KeyCode::Esc => next_modal = Some(ModalState::None),
-                KeyCode::Up | KeyCode::BackTab => {
-                    sm.field = (sm.field + SettingsModal::field_count() - 1)
-                        % SettingsModal::field_count();
+                KeyCode::Tab => {
+                    sm.set_tab((sm.tab + 1) % 3);
                 }
-                KeyCode::Down | KeyCode::Tab => {
-                    sm.field = (sm.field + 1) % SettingsModal::field_count();
+                KeyCode::BackTab => {
+                    sm.set_tab((sm.tab + 2) % 3);
+                }
+                KeyCode::Up => {
+                    sm.step_field(-1);
+                }
+                KeyCode::Down => {
+                    sm.step_field(1);
+                }
+                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if sm.field == 10 => {
+                    sm.desktop_notifications = !sm.desktop_notifications;
                 }
                 KeyCode::Char(' ') if sm.field == 1 => {
                     let names = self.config.harness_names();
@@ -6520,7 +6529,7 @@ impl App {
 
         // 2. Settings modal mouse clicks + hover feedback
         if let ModalState::Settings(mut sm) = self.modal.clone() {
-            let sr = settings_modal_rects(self.last_frame);
+            let sr = settings_modal_rects_for_tab(self.last_frame, sm.tab);
             let modal = sr.modal;
             let fields = sr.fields;
             let save_btn = sr.save_btn;
@@ -6536,9 +6545,16 @@ impl App {
                         hovered = Some(22);
                     } else if in_rect(sr.wallpaper_browse_btn, mouse.column, mouse.row) {
                         hovered = Some(23);
+                    } else if let Some((ti, _)) = sr
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| in_rect(**r, mouse.column, mouse.row))
+                    {
+                        hovered = Some(30 + ti as u8);
                     } else {
-                        for (i, r) in fields.iter().enumerate() {
-                            if in_rect(*r, mouse.column, mouse.row) {
+                        for &i in SettingsModal::tab_fields(sm.tab) {
+                            if in_rect(fields[i], mouse.column, mouse.row) {
                                 hovered = Some(i as u8);
                                 break;
                             }
@@ -6561,6 +6577,13 @@ impl App {
                         self.modal = ModalState::None;
                         return;
                     }
+                    for (ti, tr) in sr.tabs.iter().enumerate() {
+                        if in_rect(*tr, mouse.column, mouse.row) {
+                            sm.set_tab(ti);
+                            self.modal = ModalState::Settings(sm);
+                            return;
+                        }
+                    }
                     if in_rect(sr.banner_browse_btn, mouse.column, mouse.row) {
                         sm.field = 7;
                         self.modal = ModalState::Settings(sm);
@@ -6573,8 +6596,8 @@ impl App {
                         self.open_system_image_picker(ImagePickerTarget::Wallpaper);
                         return;
                     }
-                    for (i, r) in fields.iter().enumerate() {
-                        if in_rect(*r, mouse.column, mouse.row) {
+                    for &i in SettingsModal::tab_fields(sm.tab) {
+                        if in_rect(fields[i], mouse.column, mouse.row) {
                             sm.field = i;
                             if i == 1 {
                                 let names = self.config.harness_names();
@@ -6614,6 +6637,8 @@ impl App {
                             } else if i == 9 {
                                 sm.wallpaper_opacity =
                                     next_wallpaper_opacity(sm.wallpaper_opacity);
+                            } else if i == 10 {
+                                sm.desktop_notifications = !sm.desktop_notifications;
                             }
                             self.modal = ModalState::Settings(sm);
                             return;
