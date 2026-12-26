@@ -42,10 +42,43 @@ struct LatestRelease {
     assets: Vec<ReleaseAsset>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct UpdateCheckCache {
+    #[serde(default)]
     checked_at: u64,
+    #[serde(default)]
     latest_tag: String,
+    #[serde(default)]
+    last_seen_version: Option<String>,
+}
+
+fn load_update_cache(cache_path: &Path) -> UpdateCheckCache {
+    fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<UpdateCheckCache>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_update_cache(cache_path: &Path, cache: &UpdateCheckCache) {
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(cache) {
+        let _ = fs::write(cache_path, json);
+    }
+}
+
+pub fn read_last_seen_version(cache_path: &Path) -> Option<String> {
+    load_update_cache(cache_path)
+        .last_seen_version
+        .map(|v| v.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|v| !v.is_empty())
+}
+
+pub fn mark_version_seen(cache_path: &Path, version: &str) {
+    let mut cache = load_update_cache(cache_path);
+    cache.last_seen_version = Some(version.trim().trim_start_matches(['v', 'V']).to_string());
+    save_update_cache(cache_path, &cache);
 }
 
 fn unix_now() -> u64 {
@@ -625,18 +658,15 @@ pub fn spawn_background_update_check(cache_path: PathBuf) -> Receiver<Option<Str
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let now = unix_now();
-        if let Ok(raw) = fs::read_to_string(&cache_path) {
-            if let Ok(cache) = serde_json::from_str::<UpdateCheckCache>(&raw) {
-                if now.saturating_sub(cache.checked_at) < CHECK_INTERVAL_SECS {
-                    let msg = if is_newer_version(CURRENT_VERSION, &cache.latest_tag) {
-                        Some(cache.latest_tag)
-                    } else {
-                        None
-                    };
-                    let _ = tx.send(msg);
-                    return;
-                }
-            }
+        let mut cache = load_update_cache(&cache_path);
+        if cache.checked_at > 0 && now.saturating_sub(cache.checked_at) < CHECK_INTERVAL_SECS {
+            let msg = if is_newer_version(CURRENT_VERSION, &cache.latest_tag) {
+                Some(cache.latest_tag)
+            } else {
+                None
+            };
+            let _ = tx.send(msg);
+            return;
         }
 
         let latest_tag = match fetch_latest_release(4) {
@@ -647,16 +677,9 @@ pub fn spawn_background_update_check(cache_path: PathBuf) -> Receiver<Option<Str
             }
         };
 
-        if let Some(parent) = cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let cache = UpdateCheckCache {
-            checked_at: now,
-            latest_tag: latest_tag.clone(),
-        };
-        if let Ok(json) = serde_json::to_string(&cache) {
-            let _ = fs::write(&cache_path, json);
-        }
+        cache.checked_at = now;
+        cache.latest_tag = latest_tag.clone();
+        save_update_cache(&cache_path, &cache);
 
         let msg = if is_newer_version(CURRENT_VERSION, &latest_tag) {
             Some(latest_tag)
@@ -720,5 +743,30 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *dist/qcin-linu
         #[cfg(unix)]
         assert!(!new_binary_path(&target).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_version_seen_preserves_update_cache_fields() {
+        let path = std::env::temp_dir().join(format!(
+            "qcin-update-cache-test-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let initial = UpdateCheckCache {
+            checked_at: 123456,
+            latest_tag: "v9.9.9".to_string(),
+            last_seen_version: None,
+        };
+        save_update_cache(&path, &initial);
+        assert_eq!(read_last_seen_version(&path), None);
+
+        mark_version_seen(&path, "v0.5.13");
+        assert_eq!(read_last_seen_version(&path).as_deref(), Some("0.5.13"));
+
+        let reloaded = load_update_cache(&path);
+        assert_eq!(reloaded.checked_at, 123456);
+        assert_eq!(reloaded.latest_tag, "v9.9.9");
+        assert_eq!(reloaded.last_seen_version.as_deref(), Some("0.5.13"));
+        let _ = fs::remove_file(&path);
     }
 }

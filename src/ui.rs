@@ -1,3 +1,4 @@
+use crate::changelog::{self, ChangeKind};
 use crate::config::{
     format_short_path, normalize_theme_id, parse_hex_rgb, CustomThemeConfig, NamingMode,
     PromptSnippet, QcinConfig,
@@ -445,6 +446,7 @@ pub enum PaletteAction {
     ToggleSidebar,
     OpenSettings,
     OpenHelp,
+    OpenChangelog,
     Quit,
     JumpSession(usize),
 }
@@ -581,6 +583,14 @@ pub enum ModalState {
         scroll: usize,
         preview_scroll: usize,
         /// Some(10) = copy btn, Some(11) = send to subshell btn, Some(12) = close btn
+        hover_target: Option<u8>,
+    },
+    Changelog {
+        query: String,
+        selected: usize,
+        list_scroll: usize,
+        detail_scroll: usize,
+        /// Some(10) = close btn, Some(11) = copy btn
         hover_target: Option<u8>,
     },
 }
@@ -911,6 +921,12 @@ pub fn filter_palette_entries(
             category: "操作",
             action: PaletteAction::OpenHelp,
         },
+        PaletteEntry {
+            label: "查看版本更新日志 (Changelog / What's New)".to_string(),
+            hint: format!("v{} · log", env!("CARGO_PKG_VERSION")),
+            category: "操作",
+            action: PaletteAction::OpenChangelog,
+        },
     ];
 
     if let Some(idx) = active_session {
@@ -1130,17 +1146,92 @@ pub fn rename_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
     (modal, save_btn, cancel_btn)
 }
 
-pub fn help_modal_rects(frame: Rect) -> (Rect, Rect) {
+pub fn help_modal_rects(frame: Rect) -> (Rect, Rect, Rect) {
     let modal = centered_rect(76, 82, frame);
     let modal_right = modal.x.saturating_add(modal.width);
     let modal_bottom = modal.y.saturating_add(modal.height);
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
-    let close_w = 17.min(modal.width.saturating_sub(4));
-    let close_x = modal.x.saturating_add(modal.width.saturating_sub(close_w) / 2).min(modal_right);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let avail_w = modal.width.saturating_sub(4);
+    let gap = if avail_w >= 40 { 3 } else { 1 };
+    let log_w = 21.min(avail_w);
+    let close_w = 16.min(avail_w.saturating_sub(log_w + gap));
+    let group_w = log_w + gap + close_w;
+    let start_x = modal
+        .x
+        .saturating_add(modal.width.saturating_sub(group_w) / 2)
+        .min(modal_right);
+    let log_w = log_w.min(modal_right.saturating_sub(start_x));
+    let changelog_btn = Rect::new(start_x, btn_y, log_w, if log_w > 0 { btn_h } else { 0 });
+    let close_x = start_x.saturating_add(log_w + gap).min(modal_right);
     let close_w = close_w.min(modal_right.saturating_sub(close_x));
-    let close_h = if btn_y < modal_bottom && close_w > 0 { 1 } else { 0 };
-    let close_btn = Rect::new(close_x, btn_y, close_w, close_h);
-    (modal, close_btn)
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+    (modal, changelog_btn, close_btn)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChangelogModalRects {
+    pub modal: Rect,
+    pub search: Rect,
+    pub list: Rect,
+    pub detail: Rect,
+    pub copy_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn changelog_modal_rects(frame: Rect) -> ChangelogModalRects {
+    let modal = centered_rect(86, 82, frame);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+
+    let search_y = modal.y.saturating_add(1).min(modal_bottom);
+    let search_h = if search_y < modal_bottom { 1 } else { 0 };
+    let search = Rect::new(inner_x, search_y, inner_w, search_h);
+
+    let body_y = search_y.saturating_add(search_h + 1).min(modal_bottom);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let body_bottom = btn_y.saturating_sub(1).max(body_y);
+    let body_h = body_bottom.saturating_sub(body_y);
+
+    let (list, detail) = if inner_w >= 62 {
+        let left_w = ((inner_w as u32 * 30) / 100) as u16;
+        let left_w = left_w.clamp(22.min(inner_w), 28.min(inner_w));
+        let lr = Rect::new(inner_x, body_y, left_w, body_h);
+        let dx = inner_x.saturating_add(left_w + 1).min(right_edge);
+        let dw = right_edge.saturating_sub(dx);
+        let dr = Rect::new(dx, body_y, dw, body_h);
+        (lr, dr)
+    } else {
+        let top_h = (body_h / 3).max(2.min(body_h));
+        let lr = Rect::new(inner_x, body_y, inner_w, top_h);
+        let dy = body_y.saturating_add(top_h + 1).min(body_bottom);
+        let dh = body_bottom.saturating_sub(dy);
+        let dr = Rect::new(inner_x, dy, inner_w, dh);
+        (lr, dr)
+    };
+
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let copy_x = inner_x.saturating_add(1).min(right_edge);
+    let copy_w = 24.min(right_edge.saturating_sub(copy_x));
+    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
+
+    let min_close_x = copy_x.saturating_add(copy_w + 1).min(right_edge);
+    let close_w = 14.min(right_edge.saturating_sub(min_close_x));
+    let close_x = right_edge.saturating_sub(close_w + 1).max(min_close_x);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    ChangelogModalRects {
+        modal,
+        search,
+        list,
+        detail,
+        copy_btn,
+        close_btn,
+    }
 }
 
 pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
@@ -1380,6 +1471,7 @@ pub struct RenderState<'a> {
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
     pub status_toast: Option<&'a str>,
+    pub has_unseen_changelog: bool,
     pub modal: &'a ModalState,
 }
 
@@ -1627,6 +1719,7 @@ pub struct LayoutAreas {
     pub draft_hist_prev_btn: Rect,
     pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
+    pub draft_version_btn: Rect,
     pub draft_attach_btns: [Rect; 6],
     pub draft_slash_popup: Rect,
     pub draft_slash_list: Rect,
@@ -1833,6 +1926,7 @@ pub fn compute_layout(
         draft_hist_prev_btn: dg.hist_prev_btn,
         draft_hist_next_btn: dg.hist_next_btn,
         draft_submit_btn: dg.submit_btn,
+        draft_version_btn: Rect::default(),
         draft_attach_btns: [Rect::default(); 6],
         draft_slash_popup: dg.slash_popup.unwrap_or_default(),
         draft_slash_list: dg.slash_list_area.unwrap_or_default(),
@@ -2484,13 +2578,18 @@ pub fn locate_hidden_ime_cursor(screen: &vt100::Screen, area: Rect) -> Option<(u
         let mut row_text = String::new();
         for c in 0..max_cols {
             if let Some(cell) = screen.cell(r, c) {
-                if !cell.is_wide_continuation() {
-                    let s = cell.contents();
-                    if s.is_empty() {
-                        row_text.push(' ');
-                    } else {
-                        row_text.push_str(&s);
-                    }
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                if !cell.has_contents() {
+                    row_text.push(' ');
+                    continue;
+                }
+                let s = cell.contents();
+                if s.is_empty() {
+                    row_text.push(' ');
+                } else {
+                    row_text.push_str(&s);
                 }
             }
         }
@@ -2892,6 +2991,22 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *selected,
                 *scroll,
                 *preview_scroll,
+                *hover_target,
+            );
+        }
+        ModalState::Changelog {
+            query,
+            selected,
+            list_scroll,
+            detail_scroll,
+            hover_target,
+        } => {
+            draw_changelog_modal(
+                frame,
+                query,
+                *selected,
+                *list_scroll,
+                *detail_scroll,
                 *hover_target,
             );
         }
@@ -3496,6 +3611,7 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     );
 
     areas.draft_card = geom.card;
+    areas.draft_version_btn = Rect::default();
     areas.draft_attach_btns = [Rect::default(); 6];
     areas.draft_slash_popup = geom.slash_popup.unwrap_or_default();
     areas.draft_slash_list = geom.slash_list_area.unwrap_or_default();
@@ -4088,16 +4204,39 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
             );
         } else {
             let ws_short = format_short_path(&state.config.resolved_workspace_dir());
-            let ver = format!("v{} ", env!("CARGO_PKG_VERSION"));
-            let ver_w = ver.len();
+            let ver = if state.has_unseen_changelog {
+                format!("● v{} ", env!("CARGO_PKG_VERSION"))
+            } else {
+                format!(" v{} ", env!("CARGO_PKG_VERSION"))
+            };
+            let ver_w = unicode_width::UnicodeWidthStr::width(ver.as_str());
+            let ver_cols = (ver_w as u16).min(geom.bottom_bar.width);
+            areas.draft_version_btn = Rect::new(
+                geom.bottom_bar.x + geom.bottom_bar.width.saturating_sub(ver_cols),
+                geom.bottom_bar.y,
+                ver_cols,
+                1,
+            );
             let left_max = (geom.bottom_bar.width as usize).saturating_sub(ver_w + 2);
             let (ws_fit, ws_w) = truncate_display_width(&format!(" {ws_short}"), left_max);
             let gap = (geom.bottom_bar.width as usize).saturating_sub(ws_w + ver_w);
+            let ver_style = if state.draft_hover_btn == Some(4) {
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else if state.has_unseen_changelog {
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal().text_muted)
+            };
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(ws_fit, Style::default().fg(pal().text_muted)),
                     Span::raw(" ".repeat(gap)),
-                    Span::styled(ver, Style::default().fg(pal().text_muted)),
+                    Span::styled(ver, ver_style),
                 ])),
                 geom.bottom_bar,
             );
@@ -4440,55 +4579,70 @@ fn draw_session(
     };
 
     if let Ok(parser) = rt.parser.lock() {
-        let screen = parser.screen();
-        let buf = frame.buffer_mut();
-        let max_rows = pty_area.height.min(screen.size().0);
-        let max_cols = pty_area.width.min(screen.size().1);
+        let show_cursor = pane_focused
+            && state.focus == FocusPane::Main
+            && matches!(state.modal, ModalState::None)
+            && state.subshell.is_none()
+            && !state.search_active;
+        let sel = if pane_focused {
+            state.pty_selection
+        } else {
+            None
+        };
+        return blit_vt_screen(frame, pty_area, parser.screen(), sel, show_cursor);
+    }
+    None
+}
 
-        let sel_style = Style::default()
-            .fg(Color::Rgb(248, 250, 255))
-            .bg(Color::Rgb(56, 128, 220));
-        for r in 0..max_rows {
-            for c in 0..max_cols {
-                if let Some(cell) = screen.cell(r, c) {
-                    let x = pty_area.x + c;
-                    let y = pty_area.y + r;
-                    if let Some(dst) = buf.cell_mut((x, y)) {
+/// Blit a `vt100::Screen` region into the ratatui frame buffer while skipping
+/// blank and wide-continuation cell heap allocations (`vt100::Cell::contents`).
+fn blit_vt_screen(
+    frame: &mut Frame,
+    area: Rect,
+    screen: &vt100::Screen,
+    selection: Option<PtySelection>,
+    show_cursor: bool,
+) -> Option<(u16, u16)> {
+    let buf = frame.buffer_mut();
+    let (srows, scols) = screen.size();
+    let max_rows = area.height.min(srows);
+    let max_cols = area.width.min(scols);
+    let sel_style = Style::default()
+        .fg(Color::Rgb(248, 250, 255))
+        .bg(Color::Rgb(56, 128, 220));
+    for r in 0..max_rows {
+        let y = area.y + r;
+        for c in 0..max_cols {
+            if let Some(cell) = screen.cell(r, c) {
+                if let Some(dst) = buf.cell_mut((area.x + c, y)) {
+                    if !cell.has_contents() || cell.is_wide_continuation() {
+                        dst.set_symbol(" ");
+                    } else {
                         let contents = cell.contents();
                         if contents.is_empty() {
                             dst.set_symbol(" ");
                         } else {
                             dst.set_symbol(&contents);
                         }
-                        let selected = pane_focused
-                            && state
-                                .pty_selection
-                                .map(|s| s.contains(r, c))
-                                .unwrap_or(false);
-                        dst.set_style(if selected {
-                            sel_style
-                        } else {
-                            vt_cell_style(cell)
-                        });
                     }
+                    let selected = selection.map(|s| s.contains(r, c)).unwrap_or(false);
+                    dst.set_style(if selected {
+                        sel_style
+                    } else {
+                        vt_cell_style(cell)
+                    });
                 }
             }
         }
-
-        if pane_focused
-            && state.focus == FocusPane::Main
-            && matches!(state.modal, ModalState::None)
-            && state.subshell.is_none()
-            && !state.search_active
-        {
-            if !screen.hide_cursor() {
-                let (cr, cc) = screen.cursor_position();
-                if cr < pty_area.height && cc < pty_area.width {
-                    frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
-                }
-            } else {
-                return locate_hidden_ime_cursor(screen, pty_area);
+    }
+    if show_cursor {
+        if !screen.hide_cursor() {
+            let (cr, cc) = screen.cursor_position();
+            if cr < area.height && cc < area.width {
+                frame.set_cursor_position((area.x + cc, area.y + cr));
             }
+        } else {
+            return locate_hidden_ime_cursor(screen, area);
         }
     }
     None
@@ -4633,52 +4787,13 @@ fn draw_secondary_split_session(
     };
 
     if let Ok(parser) = rt.parser.lock() {
-        let screen = parser.screen();
-        let buf = frame.buffer_mut();
-        let max_rows = pty_area.height.min(screen.size().0);
-        let max_cols = pty_area.width.min(screen.size().1);
-        let sel_style = Style::default()
-            .fg(Color::Rgb(248, 250, 255))
-            .bg(Color::Rgb(56, 128, 220));
-        for r in 0..max_rows {
-            for c in 0..max_cols {
-                if let Some(cell) = screen.cell(r, c) {
-                    if let Some(dst) = buf.cell_mut((pty_area.x + c, pty_area.y + r)) {
-                        let contents = cell.contents();
-                        if contents.is_empty() {
-                            dst.set_symbol(" ");
-                        } else {
-                            dst.set_symbol(&contents);
-                        }
-                        let selected = focused
-                            && state
-                                .pty_selection
-                                .map(|s| s.contains(r, c))
-                                .unwrap_or(false);
-                        dst.set_style(if selected {
-                            sel_style
-                        } else {
-                            vt_cell_style(cell)
-                        });
-                    }
-                }
-            }
-        }
-        if focused
+        let show_cursor = focused
             && state.focus == FocusPane::Main
             && matches!(state.modal, ModalState::None)
             && state.subshell.is_none()
-            && !state.search_active
-        {
-            if !screen.hide_cursor() {
-                let (cr, cc) = screen.cursor_position();
-                if cr < pty_area.height && cc < pty_area.width {
-                    frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
-                }
-            } else {
-                return locate_hidden_ime_cursor(screen, pty_area);
-            }
-        }
+            && !state.search_active;
+        let sel = if focused { state.pty_selection } else { None };
+        return blit_vt_screen(frame, pty_area, parser.screen(), sel, show_cursor);
     }
     None
 }
@@ -4729,39 +4844,7 @@ fn draw_subshell_overlay(
     }
 
     if let Ok(parser) = sub.runtime.parser.lock() {
-        let screen = parser.screen();
-        let buf = frame.buffer_mut();
-        let max_rows = inner.height.min(screen.size().0);
-        let max_cols = inner.width.min(screen.size().1);
-
-        for r in 0..max_rows {
-            for c in 0..max_cols {
-                if let Some(cell) = screen.cell(r, c) {
-                    let x = inner.x + c;
-                    let y = inner.y + r;
-                    if let Some(dst) = buf.cell_mut((x, y)) {
-                        let contents = cell.contents();
-                        if contents.is_empty() {
-                            dst.set_symbol(" ");
-                        } else {
-                            dst.set_symbol(&contents);
-                        }
-                        dst.set_style(vt_cell_style(cell));
-                    }
-                }
-            }
-        }
-
-        if has_focus {
-            if !screen.hide_cursor() {
-                let (cr, cc) = screen.cursor_position();
-                if cr < inner.height && cc < inner.width {
-                    frame.set_cursor_position((inner.x + cc, inner.y + cr));
-                }
-            } else {
-                return locate_hidden_ime_cursor(screen, inner);
-            }
-        }
+        return blit_vt_screen(frame, inner, parser.screen(), None, has_focus);
     }
     None
 }
@@ -5113,7 +5196,7 @@ fn draw_rename_modal(frame: &mut Frame, input: &str) {
 }
 
 fn draw_help_modal(frame: &mut Frame) {
-    let (area, close_btn) = help_modal_rects(frame.area());
+    let (area, changelog_btn, close_btn) = help_modal_rects(frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -5160,6 +5243,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+C", "OSC 52 一键复制当前会话目录路径（支持 SSH）"),
         ("Alt+B / 拖拽边框", "折叠侧栏 / 鼠标拖拽侧栏右边框实时调宽"),
         ("Alt+, / Alt+?", "打开可视化设置浮层 / 打开本快捷键帮助页"),
+        ("qcin log / 右下角版本号", "查看各版本更新日志（支持搜索与复制）"),
         ("右键会话", "置顶 / 重命名 / 复制 / 打开 / 重启 / 休眠 / 删除"),
         ("Alt+Q", "退出 Qcin（所有 Ctrl+* / Esc / Tab 均原生透传给 CLI）"),
     ];
@@ -5178,16 +5262,320 @@ fn draw_help_modal(frame: &mut Frame) {
     }
     frame.render_widget(Paragraph::new(lines), inner);
 
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "  [ 关闭 (Esc) ] ",
+    if changelog_btn.width > 0 && changelog_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ✨ 更新日志 (L) ] ",
+                Style::default()
+                    .fg(Color::Rgb(12, 14, 22))
+                    .bg(pal().status_idle)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            changelog_btn,
+        );
+    }
+    if close_btn.width > 0 && close_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ 关闭 (Esc) ] ",
+                Style::default()
+                    .fg(Color::Rgb(12, 14, 22))
+                    .bg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            close_btn,
+        );
+    }
+}
+
+fn wrap_text_display_width(text: &str, max_w: usize) -> Vec<String> {
+    if max_w == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for ch in text.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cur_w > 0 && cur_w + cw > max_w {
+            lines.push(cur);
+            cur = String::new();
+            cur_w = 0;
+        }
+        cur.push(ch);
+        cur_w += cw;
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn draw_changelog_modal(
+    frame: &mut Frame,
+    query: &str,
+    selected: usize,
+    list_scroll: usize,
+    detail_scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let r = changelog_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+
+    let all = changelog::releases();
+    let filtered = changelog::filter_releases(all, query);
+    let current_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(Color::Rgb(16, 19, 30)))
+        .title(Span::styled(
+            format!(" ✨ Qcin 更新日志 ({}/{}) ", filtered.len(), all.len()),
             Style::default()
-                .fg(Color::Rgb(12, 14, 22))
-                .bg(pal().accent_cyan)
+                .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
-        ))),
-        close_btn,
-    );
+        ));
+    frame.render_widget(block, r.modal);
+
+    // Search input row
+    if r.search.height > 0 && r.search.width > 0 {
+        let search_bg = Color::Rgb(24, 29, 44);
+        let content = if query.is_empty() {
+            vec![
+                Span::styled(" 🔍 ", Style::default().fg(pal().accent_cyan).bg(search_bg)),
+                Span::styled(
+                    "筛选版本或特性（如: 分屏 / Alt+; / 壁纸 / Worktree）...",
+                    Style::default().fg(pal().text_muted).bg(search_bg),
+                ),
+            ]
+        } else {
+            vec![
+                Span::styled(" 🔍 ", Style::default().fg(pal().accent_cyan).bg(search_bg)),
+                Span::styled(query, Style::default().fg(pal().text_main).bg(search_bg)),
+            ]
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(content)).style(Style::default().bg(search_bg)),
+            r.search,
+        );
+        let q_w = unicode_width::UnicodeWidthStr::width(query) as u16;
+        let cx = r.search.x.saturating_add(4 + q_w).min(
+            r.search
+                .x
+                .saturating_add(r.search.width.saturating_sub(1)),
+        );
+        frame.set_cursor_position((cx, r.search.y));
+    }
+
+    // Divider line between list and detail when laid out side-by-side
+    if r.detail.x > r.list.x + r.list.width && r.list.height > 0 {
+        let div_x = r.list.x + r.list.width;
+        let buf = frame.buffer_mut();
+        for y in r.list.y..r.list.y.saturating_add(r.list.height) {
+            if let Some(cell) = buf.cell_mut((div_x, y)) {
+                cell.set_symbol("│");
+                cell.set_style(Style::default().fg(pal().border_dim));
+            }
+        }
+    }
+
+    // Left pane: version timeline
+    let safe_sel = selected.min(filtered.len().saturating_sub(1));
+    if r.list.width > 0 && r.list.height > 0 {
+        let max_rows = r.list.height as usize;
+        let start = list_scroll.min(filtered.len().saturating_sub(max_rows));
+        let mut list_lines = Vec::with_capacity(max_rows);
+        if filtered.is_empty() {
+            list_lines.push(Line::from(Span::styled(
+                " 无匹配版本",
+                Style::default().fg(pal().text_muted),
+            )));
+        } else {
+            for (idx, rel) in filtered.iter().enumerate().skip(start).take(max_rows) {
+                let is_sel = idx == safe_sel;
+                let is_cur = rel.version == current_tag;
+                let prefix = if is_sel { "▸ " } else { "  " };
+                let badge = if is_cur { " [当前]" } else { "" };
+                let label = format!("{prefix}{}{badge}", rel.version);
+                let (fit, _) = truncate_display_width(&label, r.list.width as usize);
+                let bg = if is_sel {
+                    pal().bg_selected
+                } else {
+                    Color::Rgb(16, 19, 30)
+                };
+                let fg = if is_sel {
+                    pal().accent_cyan
+                } else if is_cur {
+                    pal().status_idle
+                } else {
+                    pal().text_main
+                };
+                list_lines.push(Line::from(Span::styled(
+                    format!("{fit:<w$}", w = r.list.width as usize),
+                    Style::default()
+                        .fg(fg)
+                        .bg(bg)
+                        .add_modifier(if is_sel || is_cur {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                )));
+            }
+        }
+        frame.render_widget(Paragraph::new(list_lines), r.list);
+    }
+
+    // Right pane: categorized release notes with soft wrap & scroll
+    if r.detail.width > 0 && r.detail.height > 0 {
+        let mut detail_lines: Vec<Line> = Vec::new();
+        if let Some(rel) = filtered.get(safe_sel) {
+            let is_cur = rel.version == current_tag;
+            let mut header_spans = vec![Span::styled(
+                format!(" {} ", rel.version),
+                Style::default()
+                    .fg(Color::Rgb(12, 14, 22))
+                    .bg(if is_cur {
+                        pal().status_idle
+                    } else {
+                        pal().accent_cyan
+                    })
+                    .add_modifier(Modifier::BOLD),
+            )];
+            if !rel.date.is_empty() {
+                header_spans.push(Span::styled(
+                    format!("  {}", rel.date),
+                    Style::default().fg(pal().text_muted),
+                ));
+            }
+            if is_cur {
+                header_spans.push(Span::styled(
+                    "  [当前版本]",
+                    Style::default()
+                        .fg(pal().status_idle)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            detail_lines.push(Line::from(header_spans));
+            if !rel.summary.is_empty() {
+                detail_lines.push(Line::from(Span::styled(
+                    format!(" {}", rel.summary),
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+            detail_lines.push(Line::from(""));
+
+            let wrap_w = r.detail.width.saturating_sub(5).max(8) as usize;
+            for sec in &rel.sections {
+                let sec_color = match sec.kind {
+                    ChangeKind::Added => pal().status_idle,
+                    ChangeKind::Improved => pal().accent_cyan,
+                    ChangeKind::Fixed => pal().status_blocked,
+                    ChangeKind::Changed => pal().accent_pink,
+                };
+                detail_lines.push(Line::from(Span::styled(
+                    format!(" {}", sec.heading),
+                    Style::default()
+                        .fg(sec_color)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                for item in &sec.items {
+                    let wrapped = wrap_text_display_width(item, wrap_w);
+                    for (li, chunk) in wrapped.into_iter().enumerate() {
+                        if li == 0 {
+                            detail_lines.push(Line::from(vec![
+                                Span::styled("  • ", Style::default().fg(sec_color)),
+                                Span::styled(chunk, Style::default().fg(pal().text_main)),
+                            ]));
+                        } else {
+                            detail_lines.push(Line::from(Span::styled(
+                                format!("    {chunk}"),
+                                Style::default().fg(pal().text_main),
+                            )));
+                        }
+                    }
+                }
+                detail_lines.push(Line::from(""));
+            }
+        } else {
+            detail_lines.push(Line::from(Span::styled(
+                " 未找到匹配的版本更新日志，请清空或修改筛选关键词。",
+                Style::default().fg(pal().text_muted),
+            )));
+        }
+
+        let total_lines = detail_lines.len();
+        let view_h = r.detail.height as usize;
+        let max_scroll = total_lines.saturating_sub(view_h);
+        let eff_scroll = detail_scroll.min(max_scroll);
+        let visible: Vec<Line> = detail_lines
+            .into_iter()
+            .skip(eff_scroll)
+            .take(view_h)
+            .collect();
+        frame.render_widget(Paragraph::new(visible), r.detail);
+
+        if max_scroll > 0 && r.detail.width > 12 {
+            let ind = format!(" {}/{}行 ", eff_scroll + view_h.min(total_lines), total_lines);
+            let ind_w = unicode_width::UnicodeWidthStr::width(ind.as_str()) as u16;
+            if ind_w < r.detail.width {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        ind,
+                        Style::default().fg(pal().text_muted),
+                    ))),
+                    Rect::new(
+                        r.detail.x + r.detail.width.saturating_sub(ind_w),
+                        r.detail.y,
+                        ind_w,
+                        1,
+                    ),
+                );
+            }
+        }
+    }
+
+    // Bottom action bar
+    if r.copy_btn.width > 0 && r.copy_btn.height > 0 {
+        let hovered = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ 复制本版日志 (Ctrl+C) ] ",
+                Style::default()
+                    .fg(if hovered {
+                        Color::Rgb(12, 14, 22)
+                    } else {
+                        pal().text_main
+                    })
+                    .bg(if hovered {
+                        pal().status_idle
+                    } else {
+                        Color::Rgb(34, 41, 60)
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.copy_btn,
+        );
+    }
+    if r.close_btn.width > 0 && r.close_btn.height > 0 {
+        let hovered = hover_target == Some(10);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ 关闭 (Esc) ] ",
+                Style::default()
+                    .fg(Color::Rgb(12, 14, 22))
+                    .bg(if hovered {
+                        pal().accent_pink
+                    } else {
+                        pal().accent_cyan
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.close_btn,
+        );
+    }
 }
 
 fn draw_command_palette(
@@ -8121,7 +8509,7 @@ mod tests {
             assert!(cd.x + cd.width <= w && cd.y + cd.height <= h);
             let (rn, _, _) = rename_modal_rects(frame);
             assert!(rn.x + rn.width <= w && rn.y + rn.height <= h);
-            let (hp, _) = help_modal_rects(frame);
+            let (hp, _, _) = help_modal_rects(frame);
             assert!(hp.x + hp.width <= w && hp.y + hp.height <= h);
             let (sw, _, _, _, _, _) = swarm_modal_rects(frame);
             assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
@@ -8250,9 +8638,13 @@ mod tests {
             for r in [rm, rs, rc] {
                 assert!(r.x + r.width <= w && r.y + r.height <= h, "rename overflow at {w}x{h}: {r:?}");
             }
-            let (hm, hc) = help_modal_rects(f);
-            for r in [hm, hc] {
+            let (hm, hl, hc) = help_modal_rects(f);
+            for r in [hm, hl, hc] {
                 assert!(r.x + r.width <= w && r.y + r.height <= h, "help overflow at {w}x{h}: {r:?}");
+            }
+            let cl = changelog_modal_rects(f);
+            for r in [cl.modal, cl.search, cl.list, cl.detail, cl.copy_btn, cl.close_btn] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "changelog overflow at {w}x{h}: {r:?}");
             }
         }
     }
@@ -8348,5 +8740,13 @@ mod tests {
         assert!(filter_palette_entries(&[], None, "notify")
             .iter()
             .any(|e| e.action == PaletteAction::ToggleNotifications));
+        assert!(filter_palette_entries(&[], None, "changelog")
+            .iter()
+            .any(|e| e.action == PaletteAction::OpenChangelog));
+        let wrapped = wrap_text_display_width("中文ABC测试12345", 6);
+        assert!(wrapped.len() >= 3);
+        for line in wrapped {
+            assert!(unicode_width::UnicodeWidthStr::width(line.as_str()) <= 6);
+        }
     }
 }

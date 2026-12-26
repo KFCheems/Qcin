@@ -1,3 +1,4 @@
+mod changelog;
 mod config;
 mod gitdiff;
 mod harness;
@@ -71,7 +72,8 @@ use swarm::{
     SwarmTarget,
 };
 use ui::{
-    attach_folder_modal_rects, broadcast_modal_rects, code_blocks_modal_rects, compute_layout,
+    attach_folder_modal_rects, broadcast_modal_rects, changelog_modal_rects,
+    code_blocks_modal_rects, compute_layout,
     confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
     file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
     fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
@@ -313,6 +315,7 @@ struct App {
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
+    has_unseen_changelog: bool,
     toast: Option<(String, Instant)>,
     last_areas: LayoutAreas,
     last_frame: Rect,
@@ -331,6 +334,9 @@ impl App {
         let draft_harness = harness_override
             .filter(|h| config.harnesses.contains_key(h))
             .unwrap_or_else(|| config.default_harness.clone());
+        let has_unseen_changelog =
+            updater::read_last_seen_version(&update_check_cache_path()).as_deref()
+                != Some(env!("CARGO_PKG_VERSION"));
         let harness_profile = inspect_harness_profile(
             &draft_harness,
             config.get_harness(&draft_harness),
@@ -408,6 +414,7 @@ impl App {
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
+            has_unseen_changelog,
             toast: None,
             last_areas: LayoutAreas::default(),
             last_frame: Rect::default(),
@@ -2432,6 +2439,20 @@ impl App {
         }
     }
 
+    fn open_changelog_modal(&mut self) {
+        self.modal = ModalState::Changelog {
+            query: String::new(),
+            selected: 0,
+            list_scroll: 0,
+            detail_scroll: 0,
+            hover_target: None,
+        };
+        if self.has_unseen_changelog {
+            self.has_unseen_changelog = false;
+            updater::mark_version_seen(&update_check_cache_path(), env!("CARGO_PKG_VERSION"));
+        }
+    }
+
     fn execute_palette_action(&mut self, action: PaletteAction) {
         self.modal = ModalState::None;
         match action {
@@ -2623,6 +2644,9 @@ impl App {
             }
             PaletteAction::OpenHelp => {
                 self.modal = ModalState::Help;
+            }
+            PaletteAction::OpenChangelog => {
+                self.open_changelog_modal();
             }
             PaletteAction::Quit => {
                 self.should_quit = true;
@@ -3385,6 +3409,8 @@ impl App {
         let mut do_prune_worktrees: Option<usize> = None;
         let mut do_copy_code_block: Option<(String, String)> = None;
         let mut do_shell_code_block: Option<String> = None;
+        let mut do_open_changelog = false;
+        let mut do_copy_changelog: Option<(String, String)> = None;
         let active_session = self.active_session_index();
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
@@ -3402,6 +3428,7 @@ impl App {
         let sp_list_h = snippet_modal_rects(self.last_frame).2.height.max(1) as usize;
         let bc_list_h = broadcast_modal_rects(self.last_frame).list.height.max(1) as usize;
         let cb_list_h = code_blocks_modal_rects(self.last_frame).list.height.max(1) as usize;
+        let cl_list_h = changelog_modal_rects(self.last_frame).list.height.max(1) as usize;
 
         match &mut self.modal {
             ModalState::None => {}
@@ -3580,6 +3607,9 @@ impl App {
             ModalState::Help => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
                     next_modal = Some(ModalState::None);
+                }
+                KeyCode::Char('l') | KeyCode::Char('L') => {
+                    do_open_changelog = true;
                 }
                 _ => {}
             },
@@ -4585,6 +4615,75 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::Changelog {
+                query,
+                selected,
+                list_scroll,
+                detail_scroll,
+                ..
+            } => {
+                let filtered = changelog::filter_releases(changelog::releases(), query);
+                let len = filtered.len();
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('c') | KeyCode::Char('C') if ctrl => {
+                        if let Some(rel) = filtered.get(*selected) {
+                            do_copy_changelog = Some((
+                                rel.version.clone(),
+                                changelog::format_release_markdown(rel),
+                            ));
+                        }
+                    }
+                    KeyCode::Up if alt => {
+                        *detail_scroll = detail_scroll.saturating_sub(3);
+                    }
+                    KeyCode::Down if alt => {
+                        *detail_scroll = detail_scroll.saturating_add(3);
+                    }
+                    KeyCode::Up if len > 0 => {
+                        *selected = (*selected + len - 1) % len;
+                        *detail_scroll = 0;
+                        if *selected < *list_scroll {
+                            *list_scroll = *selected;
+                        } else if *selected >= *list_scroll + cl_list_h {
+                            *list_scroll = *selected + 1 - cl_list_h;
+                        }
+                    }
+                    KeyCode::Down if len > 0 => {
+                        *selected = (*selected + 1) % len;
+                        *detail_scroll = 0;
+                        if *selected < *list_scroll {
+                            *list_scroll = *selected;
+                        } else if *selected >= *list_scroll + cl_list_h {
+                            *list_scroll = *selected + 1 - cl_list_h;
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *detail_scroll = detail_scroll.saturating_sub(8);
+                    }
+                    KeyCode::PageDown => {
+                        *detail_scroll = detail_scroll.saturating_add(8);
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        *list_scroll = 0;
+                        *detail_scroll = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        query.push(c);
+                        *selected = 0;
+                        *list_scroll = 0;
+                        *detail_scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(m) = next_modal {
@@ -4761,6 +4860,13 @@ impl App {
         if let Some(body) = do_shell_code_block {
             self.send_code_to_subshell(&body);
         }
+        if do_open_changelog {
+            self.open_changelog_modal();
+        }
+        if let Some((ver, md)) = do_copy_changelog {
+            copy_to_clipboard_osc52(&md);
+            self.set_toast(format!("已复制 {ver} 更新日志"));
+        }
         if let Some(t) = toast_msg {
             self.set_toast(t);
         }
@@ -4879,6 +4985,108 @@ impl App {
                         scroll: ns,
                         hover_target,
                     };
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -11. CodeBlocks modal mouse hover, click select/copy, send to subshell, wheel scroll
+        if let ModalState::Changelog {
+            query,
+            selected,
+            list_scroll,
+            detail_scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = changelog_modal_rects(self.last_frame);
+            let filtered = changelog::filter_releases(changelog::releases(), &query);
+            let len = filtered.len();
+            let list_h = (r.list.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::Changelog {
+                            query,
+                            selected,
+                            list_scroll,
+                            detail_scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(r.close_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                        if let Some(rel) = filtered.get(selected) {
+                            let ver = rel.version.clone();
+                            let md = changelog::format_release_markdown(rel);
+                            copy_to_clipboard_osc52(&md);
+                            self.set_toast(format!("已复制 {ver} 更新日志"));
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = list_scroll + (mouse.row - r.list.y) as usize;
+                        if idx < len {
+                            self.modal = ModalState::Changelog {
+                                query,
+                                selected: idx,
+                                list_scroll,
+                                detail_scroll: 0,
+                                hover_target,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    if in_rect(r.detail, mouse.column, mouse.row) {
+                        self.modal = ModalState::Changelog {
+                            query,
+                            selected,
+                            list_scroll,
+                            detail_scroll: detail_scroll.saturating_sub(3),
+                            hover_target,
+                        };
+                    } else if list_scroll > 0 {
+                        let ns = list_scroll - 1;
+                        self.modal = ModalState::Changelog {
+                            query,
+                            selected: selected.min(ns + list_h - 1),
+                            list_scroll: ns,
+                            detail_scroll: 0,
+                            hover_target,
+                        };
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if in_rect(r.detail, mouse.column, mouse.row) {
+                        self.modal = ModalState::Changelog {
+                            query,
+                            selected,
+                            list_scroll,
+                            detail_scroll: detail_scroll.saturating_add(3),
+                            hover_target,
+                        };
+                    } else if list_scroll + list_h < len {
+                        let ns = list_scroll + 1;
+                        self.modal = ModalState::Changelog {
+                            query,
+                            selected: selected.max(ns),
+                            list_scroll: ns,
+                            detail_scroll: 0,
+                            hover_target,
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -6260,8 +6468,10 @@ impl App {
         // 0. Help modal mouse click
         if matches!(self.modal, ModalState::Help) {
             if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-                let (modal, close_btn) = help_modal_rects(self.last_frame);
-                if in_rect(close_btn, mouse.column, mouse.row)
+                let (modal, changelog_btn, close_btn) = help_modal_rects(self.last_frame);
+                if in_rect(changelog_btn, mouse.column, mouse.row) {
+                    self.open_changelog_modal();
+                } else if in_rect(close_btn, mouse.column, mouse.row)
                     || !in_rect(modal, mouse.column, mouse.row)
                 {
                     self.modal = ModalState::None;
@@ -6745,6 +6955,10 @@ impl App {
                         self.trigger_draft_launch();
                         return;
                     }
+                    if in_rect(self.last_areas.draft_version_btn, mouse.column, mouse.row) {
+                        self.open_changelog_modal();
+                        return;
+                    }
                 }
                 self.focus = FocusPane::Main;
                 if let ActiveView::Session(idx) = self.active_view {
@@ -6909,6 +7123,9 @@ impl App {
                         } else if in_rect(self.last_areas.draft_submit_btn, mouse.column, mouse.row)
                         {
                             Some(3)
+                        } else if in_rect(self.last_areas.draft_version_btn, mouse.column, mouse.row)
+                        {
+                            Some(4)
                         } else {
                             None
                         };
@@ -7212,6 +7429,19 @@ impl App {
                 ..
             } => {
                 msg.push_str(&clean_single);
+                return;
+            }
+            ModalState::Changelog {
+                query,
+                selected,
+                list_scroll,
+                detail_scroll,
+                ..
+            } => {
+                query.push_str(&clean_single);
+                *selected = 0;
+                *list_scroll = 0;
+                *detail_scroll = 0;
                 return;
             }
             ModalState::None => {}
@@ -7558,6 +7788,15 @@ fn main() -> io::Result<()> {
             "wp" | "wallpaper" => {
                 return run_cli_wallpaper(&args[1..]);
             }
+            "changelog" | "log" | "whatsnew" => {
+                let show_all = args.iter().any(|a| a == "--all" || a == "-a");
+                let ver_arg = args[1..]
+                    .iter()
+                    .find(|a| !a.starts_with('-'))
+                    .map(String::as_str);
+                print!("{}", changelog::format_cli_changelog(ver_arg, show_all));
+                return Ok(());
+            }
             _ => {}
         }
     }
@@ -7578,6 +7817,7 @@ fn main() -> io::Result<()> {
                qcin theme [list|set <id>|init [name]]   Manage built-in & DIY themes\n\
                qcin banner [show|set <path|preset:*>|clear]  Manage DIY start-screen banner\n\
                qcin wp|wallpaper [show|set|opacity|clear]  Manage DIY terminal-blended wallpaper\n\
+               qcin log|changelog [--all|vX.Y.Z]  View curated release notes (default: latest 3)\n\
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
@@ -7690,6 +7930,8 @@ fn main() -> io::Result<()> {
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
+    let cache_path = update_check_cache_path();
+    let prev_seen_ver = updater::read_last_seen_version(&cache_path);
     let mut app = App::new(cli_harness.clone());
     if let Some(ref target) = cli_import {
         app.import_from_raw_target(target, cli_harness.as_deref(), cli_dir.as_deref());
@@ -7701,14 +7943,22 @@ fn main() -> io::Result<()> {
         app.draft.insert_str(&cli_prompt_parts.join(" "));
         app.trigger_draft_launch();
     }
+    if app.has_unseen_changelog && app.toast.is_none() {
+        let cur = env!("CARGO_PKG_VERSION");
+        if let Some(prev) = prev_seen_ver {
+            app.set_toast(format!(
+                "✨ 已升级至 v{cur} (原 v{prev}) · 点击右下角版本号或 Alt+P 查看更新日志"
+            ));
+        } else {
+            app.set_toast(format!(
+                "✨ Qcin v{cur} · 点击右下角版本号或 Alt+P 查看版本更新日志"
+            ));
+        }
+    }
 
-    let mut update_rx = Some(updater::spawn_background_update_check(
-        QcinConfig::config_path()
-            .parent()
-            .map(|p| p.join("update_check.json"))
-            .unwrap_or_else(|| PathBuf::from("update_check.json")),
-    ));
+    let mut update_rx = Some(updater::spawn_background_update_check(cache_path));
     let mut scheduler = RenderScheduler::new(now_secs());
+    let mut session_elapsed: HashMap<String, u64> = HashMap::new();
 
     while !app.should_quit {
         if let Some(rx) = update_rx.as_ref() {
@@ -7791,7 +8041,6 @@ fn main() -> io::Result<()> {
         let mut any_working = false;
         let mut visible_working = false;
         for (idx, item) in app.sessions.iter_mut().enumerate() {
-            let slug = item.meta.name.clone();
             let prev = item.cached_status;
             let next = item.status();
             if prev != next {
@@ -7802,12 +8051,14 @@ fn main() -> io::Result<()> {
                 if active_idx == Some(idx) || split_idx == Some(idx) {
                     visible_working = true;
                 }
-                app.working_since.entry(slug.clone()).or_insert(now_inst);
+                if !app.working_since.contains_key(item.meta.name.as_str()) {
+                    app.working_since.insert(item.meta.name.clone(), now_inst);
+                }
             }
             let elapsed_done = if prev == SessionStatus::Working && next != SessionStatus::Working {
-                app.working_since.remove(&slug).map(|t| {
+                app.working_since.remove(item.meta.name.as_str()).map(|t| {
                     let s = t.elapsed().as_secs();
-                    app.last_run_secs.insert(slug.clone(), s);
+                    app.last_run_secs.insert(item.meta.name.clone(), s);
                     s
                 })
             } else {
@@ -7855,14 +8106,14 @@ fn main() -> io::Result<()> {
                 if app.config.desktop_notifications
                     && (became_urgent_blocked
                         || (!is_visible && elapsed_done.unwrap_or(0) >= 5))
-                    && app.notify_gate.should_notify(&slug, now_inst)
+                    && app.notify_gate.should_notify(item.meta.name.as_str(), now_inst)
                 {
                     send_desktop_notification("Qcin", &msg, became_urgent_blocked);
                 }
             }
             match app
                 .prompt_queues
-                .poll_ready_dispatch(&slug, next, now_inst, 1200)
+                .poll_ready_dispatch(item.meta.name.as_str(), next, now_inst, 1200)
             {
                 QueuePollOutcome::Idle => {}
                 QueuePollOutcome::AutoPaused(reason) => {
@@ -7882,8 +8133,8 @@ fn main() -> io::Result<()> {
                         rt.write_bytes(&payload);
                         item.meta.last_active_at = now_secs();
                         item.cached_status = SessionStatus::Working;
-                        app.working_since.insert(slug.clone(), now_inst);
-                        let rem = app.prompt_queues.pending_count(&slug);
+                        app.working_since.insert(item.meta.name.clone(), now_inst);
+                        let rem = app.prompt_queues.pending_count(item.meta.name.as_str());
                         notify_toast = Some(format!(
                             "⚡ 自动派发队列指令 -> {} (剩余 {rem})",
                             item.meta.display_title()
@@ -8019,11 +8270,12 @@ fn main() -> io::Result<()> {
             } else {
                 None
             };
-            let session_elapsed: HashMap<String, u64> = app
-                .working_since
-                .iter()
-                .map(|(k, t)| (k.clone(), t.elapsed().as_secs()))
-                .collect();
+            session_elapsed.clear();
+            if !app.working_since.is_empty() {
+                for (k, t) in &app.working_since {
+                    session_elapsed.insert(k.clone(), t.elapsed().as_secs());
+                }
+            }
             let queue_badges = app.prompt_queues.badge_map();
             let (queue_items, queue_paused, queue_pause_reason) = match &app.modal {
                 ModalState::PromptQueue { session_name, .. } => (
@@ -8110,6 +8362,7 @@ fn main() -> io::Result<()> {
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
                     status_toast: toast.as_deref(),
+                    has_unseen_changelog: app.has_unseen_changelog,
                     modal: &app.modal,
                 };
                 let drawn = draw(frame, &rs);
@@ -8120,106 +8373,31 @@ fn main() -> io::Result<()> {
             })?;
             app.last_areas = drawn_areas;
             app.resize_active_pty();
-            if let Some(vp) = kitty_banner_rect {
-                let target = match &app.draft_banner {
-                    RenderedBanner::KittyFile { path, .. } => Some(path.clone()),
-                    _ => None,
-                };
-                match target {
-                    Some(path) => {
-                        if app.active_kitty_banner.as_ref() != Some(&(path.clone(), vp)) {
-                            let mut stdout = io::stdout();
-                            let del = build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID);
-                            let _ = write!(stdout, "{del}");
-                            match load_kitty_image_sequence(
-                                &path,
-                                KITTY_BANNER_IMAGE_ID,
-                                vp.width,
-                                vp.height,
-                            ) {
-                                Ok(seq) => {
-                                    let _ = execute!(stdout, crossterm::cursor::MoveTo(vp.x, vp.y));
-                                    let _ = write!(stdout, "{seq}");
-                                    let _ = stdout.flush();
-                                    app.active_kitty_banner = Some((path, vp));
-                                }
-                                Err(_) => {
-                                    let _ = stdout.flush();
-                                    app.active_kitty_banner = None;
-                                }
-                            }
-                        }
-                    }
-                    None if app.active_kitty_banner.is_some() => {
-                        let mut stdout = io::stdout();
-                        let _ = write!(
-                            stdout,
-                            "{}",
-                            build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID)
-                        );
-                        let _ = stdout.flush();
-                        app.active_kitty_banner = None;
-                    }
-                    None => {}
-                }
-            } else if app.active_kitty_banner.is_some() {
-                let mut stdout = io::stdout();
-                let _ = write!(
-                    stdout,
-                    "{}",
-                    build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID)
-                );
-                let _ = stdout.flush();
-                app.active_kitty_banner = None;
-            }
-            if let Some(vp) = kitty_rect {
-                let target = match app.modal {
-                    ModalState::MediaPreview {
-                        selected,
-                        kitty_supported: true,
-                        ..
-                    } => app.media_candidates.get(selected).map(|c| c.path.clone()),
-                    _ => None,
-                };
-                match target {
-                    Some(path) => {
-                        if app.active_kitty_image.as_ref() != Some(&(path.clone(), vp)) {
-                            let mut stdout = io::stdout();
-                            let del = build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID);
-                            let _ = write!(stdout, "{del}");
-                            match load_kitty_image_sequence(
-                                &path,
-                                KITTY_PREVIEW_IMAGE_ID,
-                                vp.width,
-                                vp.height,
-                            ) {
-                                Ok(seq) => {
-                                    let _ = execute!(stdout, crossterm::cursor::MoveTo(vp.x, vp.y));
-                                    let _ = write!(stdout, "{seq}");
-                                    let _ = stdout.flush();
-                                    app.active_kitty_image = Some((path, vp));
-                                }
-                                Err(err) => {
-                                    let _ = stdout.flush();
-                                    app.active_kitty_image = None;
-                                    app.set_toast(err);
-                                }
-                            }
-                        }
-                    }
-                    None if app.active_kitty_image.is_some() => {
-                        let mut stdout = io::stdout();
-                        let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
-                        let _ = stdout.flush();
-                        app.active_kitty_image = None;
-                    }
-                    None => {}
-                }
-            } else if app.active_kitty_image.is_some() {
-                let mut stdout = io::stdout();
-                let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
-                let _ = stdout.flush();
-                app.active_kitty_image = None;
+            let banner_target = match &app.draft_banner {
+                RenderedBanner::KittyFile { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            let _ = sync_kitty_overlay(
+                &mut app.active_kitty_banner,
+                KITTY_BANNER_IMAGE_ID,
+                kitty_banner_rect,
+                banner_target,
+            );
+            let preview_target = match app.modal {
+                ModalState::MediaPreview {
+                    selected,
+                    kitty_supported: true,
+                    ..
+                } => app.media_candidates.get(selected).map(|c| c.path.clone()),
+                _ => None,
+            };
+            if let Some(err) = sync_kitty_overlay(
+                &mut app.active_kitty_image,
+                KITTY_PREVIEW_IMAGE_ID,
+                kitty_rect,
+                preview_target,
+            ) {
+                app.set_toast(err);
             }
             if let Some((ix, iy)) = ime_anchor {
                 let mut stdout = io::stdout();
@@ -8311,6 +8489,52 @@ fn open_in_file_manager(path: &Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+fn update_check_cache_path() -> PathBuf {
+    QcinConfig::config_path()
+        .parent()
+        .map(|p| p.join("update_check.json"))
+        .unwrap_or_else(|| PathBuf::from("update_check.json"))
+}
+
+fn sync_kitty_overlay(
+    slot: &mut Option<(PathBuf, Rect)>,
+    image_id: u32,
+    vp: Option<Rect>,
+    target: Option<PathBuf>,
+) -> Option<String> {
+    match (vp, target) {
+        (Some(rect), Some(path)) => {
+            if slot.as_ref().is_some_and(|(p, r)| p == &path && r == &rect) {
+                return None;
+            }
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(image_id));
+            match load_kitty_image_sequence(&path, image_id, rect.width, rect.height) {
+                Ok(seq) => {
+                    let _ = execute!(stdout, crossterm::cursor::MoveTo(rect.x, rect.y));
+                    let _ = write!(stdout, "{seq}");
+                    let _ = stdout.flush();
+                    *slot = Some((path, rect));
+                    None
+                }
+                Err(err) => {
+                    let _ = stdout.flush();
+                    *slot = None;
+                    Some(err)
+                }
+            }
+        }
+        _ if slot.is_some() => {
+            let mut stdout = io::stdout();
+            let _ = write!(stdout, "{}", build_kitty_delete_sequence(image_id));
+            let _ = stdout.flush();
+            *slot = None;
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Copy text to system clipboard via BOTH native OS clipboard helper (non-blocking)

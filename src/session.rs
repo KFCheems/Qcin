@@ -219,6 +219,10 @@ pub struct SessionRuntime {
     pub osc133_last_exit: Arc<AtomicI32>,
     pub cols: u16,
     pub rows: u16,
+    cached_status_gen: u64,
+    cached_status_osc: u8,
+    cached_status_bucket: u8,
+    cached_screen_status: SessionStatus,
 }
 
 impl SessionRuntime {
@@ -292,17 +296,30 @@ impl SessionRuntime {
             return SessionStatus::Working;
         }
 
+        let gen = self.dirty_gen.load(Ordering::Acquire);
+        let idle_bucket: u8 = if idle_ms < 150 {
+            0
+        } else if idle_ms < 1200 {
+            1
+        } else {
+            2
+        };
+        if gen == self.cached_status_gen
+            && osc_state == self.cached_status_osc
+            && idle_bucket == self.cached_status_bucket
+        {
+            return self.cached_screen_status;
+        }
+
         if let Ok(p) = self.parser.lock() {
-            let screen = p.screen();
-            let contents = screen.contents();
-            let mut tail: Vec<&str> = contents
-                .lines()
-                .rev()
-                .filter(|l| !l.trim().is_empty())
-                .take(8)
-                .collect();
-            tail.reverse();
-            return resolve_status_with_osc133(osc_state, idle_ms, &tail);
+            let tail_owned = extract_screen_tail_lines(p.screen(), 8);
+            let tail: Vec<&str> = tail_owned.iter().map(String::as_str).collect();
+            let resolved = resolve_status_with_osc133(osc_state, idle_ms, &tail);
+            self.cached_status_gen = gen;
+            self.cached_status_osc = osc_state;
+            self.cached_status_bucket = idle_bucket;
+            self.cached_screen_status = resolved;
+            return resolved;
         }
         SessionStatus::Idle
     }
@@ -443,6 +460,46 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
     }
 }
 
+/// Extract up to `max_non_empty` non-empty lines from the bottom of a `vt100::Screen`
+/// without serializing the entire screen or allocating strings for blank cells.
+pub fn extract_screen_tail_lines(screen: &vt100::Screen, max_non_empty: usize) -> Vec<String> {
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 || max_non_empty == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(max_non_empty);
+    for r in (0..rows).rev() {
+        let mut line = String::with_capacity(cols as usize);
+        for c in 0..cols {
+            if let Some(cell) = screen.cell(r, c) {
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                if !cell.has_contents() {
+                    line.push(' ');
+                } else {
+                    let s = cell.contents();
+                    if s.is_empty() {
+                        line.push(' ');
+                    } else {
+                        line.push_str(&s);
+                    }
+                }
+            }
+        }
+        let trimmed_len = line.trim_end().len();
+        if trimmed_len > 0 {
+            line.truncate(trimmed_len);
+            out.push(line);
+            if out.len() >= max_non_empty {
+                break;
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Extract selected text from a `vt100::Screen` given ordered `(row, col)` endpoints.
 /// Skips wide-character continuation cells (CJK/Emoji) and trims trailing spaces per line.
 pub fn extract_screen_selection(
@@ -465,6 +522,10 @@ pub fn extract_screen_selection(
         for c in cs..=ce {
             if let Some(cell) = screen.cell(r, c) {
                 if cell.is_wide_continuation() {
+                    continue;
+                }
+                if !cell.has_contents() {
+                    line.push(' ');
                     continue;
                 }
                 let s = cell.contents();
@@ -961,24 +1022,36 @@ fn spawn_pty_command(
                         append_stripped_pty_lines(&mut log, &mut log_pending, chunk);
                     }
 
+                    let has_esc = chunk.contains(&0x1b);
+                    let need_query_check = has_esc || !query_tail.is_empty();
+                    let mut cursor_pos: Option<(u16, u16)> = None;
+
                     if !in_sync {
-                        if let Some(pos) = find_subslice(chunk, SYNC_START) {
+                        if let Some(pos) = if has_esc {
+                            find_subslice(chunk, SYNC_START)
+                        } else {
+                            None
+                        } {
                             let before = &chunk[..pos];
-                            if !before.is_empty() {
-                                if let Ok(mut p) = parser_bg.lock() {
-                                    p.process(before);
-                                }
-                                dirty_gen_bg.fetch_add(1, Ordering::Release);
-                            }
                             sync_buf.clear();
                             sync_buf.extend_from_slice(&chunk[pos..]);
-                            if find_subslice(&sync_buf, SYNC_END).is_some()
-                                || sync_buf.len() > MAX_SYNC_BUF
-                            {
-                                if let Ok(mut p) = parser_bg.lock() {
+                            let flush = find_subslice(&sync_buf, SYNC_END).is_some()
+                                || sync_buf.len() > MAX_SYNC_BUF;
+                            if let Ok(mut p) = parser_bg.lock() {
+                                if !before.is_empty() {
+                                    p.process(before);
+                                }
+                                if flush {
                                     p.process(&sync_buf);
                                 }
+                                if need_query_check {
+                                    cursor_pos = Some(p.screen().cursor_position());
+                                }
+                            }
+                            if !before.is_empty() || flush {
                                 dirty_gen_bg.fetch_add(1, Ordering::Release);
+                            }
+                            if flush {
                                 sync_buf.clear();
                             } else {
                                 in_sync = true;
@@ -986,6 +1059,9 @@ fn spawn_pty_command(
                         } else {
                             if let Ok(mut p) = parser_bg.lock() {
                                 p.process(chunk);
+                                if need_query_check {
+                                    cursor_pos = Some(p.screen().cursor_position());
+                                }
                             }
                             dirty_gen_bg.fetch_add(1, Ordering::Release);
                         }
@@ -996,6 +1072,9 @@ fn spawn_pty_command(
                         {
                             if let Ok(mut p) = parser_bg.lock() {
                                 p.process(&sync_buf);
+                                if need_query_check {
+                                    cursor_pos = Some(p.screen().cursor_position());
+                                }
                             }
                             dirty_gen_bg.fetch_add(1, Ordering::Release);
                             sync_buf.clear();
@@ -1005,15 +1084,19 @@ fn spawn_pty_command(
 
                     // Reply to terminal capability / cursor position queries (fixes Codex/Claude/Pi
                     // startup hangs when awaiting DSR ESC[6n, DA1 ESC[c, Kitty ESC[?u, OSC 10/11).
-                    let cursor_pos = parser_bg
-                        .lock()
-                        .map(|p| p.screen().cursor_position())
-                        .unwrap_or((0, 0));
-                    let replies = collect_terminal_query_replies(&mut query_tail, chunk, cursor_pos);
-                    if !replies.is_empty() {
-                        if let Ok(mut w) = writer_bg.lock() {
-                            let _ = w.write_all(&replies);
-                            let _ = w.flush();
+                    if need_query_check {
+                        let cp = cursor_pos.unwrap_or_else(|| {
+                            parser_bg
+                                .lock()
+                                .map(|p| p.screen().cursor_position())
+                                .unwrap_or((0, 0))
+                        });
+                        let replies = collect_terminal_query_replies(&mut query_tail, chunk, cp);
+                        if !replies.is_empty() {
+                            if let Ok(mut w) = writer_bg.lock() {
+                                let _ = w.write_all(&replies);
+                                let _ = w.flush();
+                            }
                         }
                     }
                 }
@@ -1042,6 +1125,10 @@ fn spawn_pty_command(
         osc133_last_exit,
         cols,
         rows,
+        cached_status_gen: 0,
+        cached_status_osc: u8::MAX,
+        cached_status_bucket: u8::MAX,
+        cached_screen_status: SessionStatus::Working,
     })
 }
 
@@ -3251,5 +3338,25 @@ mod tests {
         assert!(short.chars().count() <= 40);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_screen_tail_lines_matches_full_screen_contents() {
+        let mut p = vt100::Parser::new(24, 60, 0);
+        p.process(b"line-1\r\n\r\n\x1b[1;32mhello\x1b[0m world   \r\n");
+        p.process("中文测试 🚀\r\n\r\n   \r\nfooter line".as_bytes());
+        let screen = p.screen();
+        let full_contents = screen.contents();
+        let mut expected: Vec<&str> = full_contents
+            .lines()
+            .rev()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .take(3)
+            .collect();
+        expected.reverse();
+        let fast = extract_screen_tail_lines(screen, 3);
+        let fast_refs: Vec<&str> = fast.iter().map(String::as_str).collect();
+        assert_eq!(fast_refs, expected);
     }
 }
