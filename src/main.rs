@@ -4,14 +4,18 @@ mod harness;
 mod input;
 mod media;
 mod naming;
+mod notify;
+mod queue;
 mod session;
 mod swarm;
 mod ui;
 mod updater;
 
 use config::{
-    file_stamp, format_short_path, next_theme_id, normalize_theme_id, prev_theme_id, FileStamp,
-    NamingMode, PromptSnippet, QcinConfig,
+    create_diy_theme_template, cycle_theme_id, file_stamp, format_short_path, next_banner_preset,
+    next_wallpaper_opacity, next_wallpaper_preset, normalize_theme_id, prev_banner_preset,
+    prev_wallpaper_preset, themes_dir_stamp, CustomThemeConfig, FileStamp, NamingMode,
+    PromptSnippet, QcinConfig, WALLPAPER_PRESETS,
 };
 use gitdiff::{
     commit_staged_changes, inspect_git_changes, load_commit_diff, load_file_diff,
@@ -25,25 +29,36 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use harness::{active_slash_query, filter_slash_commands, inspect_harness_profile, HarnessProfile};
+use harness::{
+    active_slash_query, detect_harness_kind, filter_slash_commands, inspect_harness_profile,
+    HarnessProfile,
+};
 use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
 use media::{
-    build_kitty_delete_sequence, capture_desktop_screenshot, discover_media_candidates,
-    load_kitty_png_sequence, supports_kitty_graphics, MediaCandidate, KITTY_PREVIEW_IMAGE_ID,
+    attachments_staging_dir, build_kitty_delete_sequence, capture_desktop_screenshot,
+    compose_harness_launch_args_and_prompt, decode_image_to_halfblock, discover_media_candidates,
+    extract_pasted_file_paths, load_banner, load_kitty_image_sequence, load_wallpaper,
+    make_draft_attachment, read_system_clipboard, spawn_system_image_picker,
+    supports_kitty_graphics, ClipboardContent, DraftAttachment, HalfBlockGrid, ImagePickerTarget,
+    MediaCandidate, RenderedBanner, KITTY_BANNER_IMAGE_ID, KITTY_PREVIEW_IMAGE_ID,
 };
 use naming::{create_instant_workspace, request_llm_title, AsyncTitleResult};
+use notify::{format_duration_short, send_desktop_notification, NotificationGate};
+use queue::{PromptQueueManager, QueuePollOutcome};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    collect_project_files, discover_importable_conversations, expand_tilde_path,
+    build_handoff_prompt, collect_project_files, discover_importable_conversations,
+    expand_tilde_path,
     export_session_markdown, extract_code_blocks_from_lines, extract_screen_selection,
     filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
     load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
-    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_shell_pty, DirCandidate,
-    ExtractedCodeBlock, ImportableConversation, PreviewTurn, ScrollbackLine, SessionItem,
-    SessionMeta, SessionRuntime, SessionStatus,
+    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_harness_pty_with_extra,
+    spawn_shell_pty, DirCandidate, ExtractedCodeBlock, ImportableConversation, PreviewTurn,
+    ScrollbackLine, SessionItem, SessionMeta, SessionRuntime, SessionStatus,
 };
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -60,9 +75,10 @@ use ui::{
     confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
     file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
     fork_modal_rects, git_diff_modal_rects, help_modal_rects, import_filter_harness,
-    import_modal_rects, media_modal_rects, palette_modal_rects, rename_modal_rects,
-    scrollback_modal_rects, settings_modal_rects, snippet_modal_rects, subshell_modal_rects,
-    swarm_modal_rects, theme_display_name, ActiveView, FocusPane, LayoutAreas, ModalState,
+    import_modal_rects, media_modal_rects, palette_modal_rects, prompt_queue_modal_rects,
+    rename_modal_rects, scrollback_modal_rects, settings_modal_rects, snippet_modal_rects,
+    subshell_modal_rects, swarm_modal_rects, color_to_rgb, resolve_theme_display_name,
+    resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
     PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
     CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
@@ -222,9 +238,14 @@ struct PendingTitleUpdate {
     started: Instant,
 }
 
+type WallpaperCacheKey = (String, Option<FileStamp>, u8, (u8, u8, u8), u16, u16);
+type PendingImagePicker = (ImagePickerTarget, Receiver<Result<Option<PathBuf>, String>>);
+
 struct App {
     config: QcinConfig,
     config_stamp: Option<FileStamp>,
+    custom_themes: BTreeMap<String, CustomThemeConfig>,
+    themes_stamp: Option<u64>,
     last_config_poll: Instant,
     sessions: Vec<SessionItem>,
     session_filter: SessionFilter,
@@ -240,6 +261,9 @@ struct App {
     dragging_sidebar: bool,
     sidebar_scroll: usize,
     draft: DraftInput,
+    draft_attachments: Vec<DraftAttachment>,
+    draft_banner: RenderedBanner,
+    draft_banner_key: (String, Option<FileStamp>, u16, u16, bool),
     draft_history: DraftHistory,
     draft_hover_btn: Option<u8>,
     harness_profile: HarnessProfile,
@@ -250,7 +274,18 @@ struct App {
     header_sleep_hovered: bool,
     header_urgent_hovered: bool,
     header_diff_hovered: bool,
+    header_queue_hovered: bool,
     dormant_wake_hovered: bool,
+    split_session: Option<String>,
+    split_focus_secondary: bool,
+    split_ratio_pct: u8,
+    dragging_split_divider: bool,
+    split_close_hovered: bool,
+    split_dormant_wake_hovered: bool,
+    prompt_queues: PromptQueueManager,
+    working_since: HashMap<String, Instant>,
+    last_run_secs: HashMap<String, u64>,
+    notify_gate: NotificationGate,
     active_git_branch: Option<String>,
     last_git_poll: Instant,
     subshell: Option<SubshellOverlay>,
@@ -269,6 +304,12 @@ struct App {
     code_blocks: Vec<ExtractedCodeBlock>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
+    active_kitty_banner: Option<(PathBuf, Rect)>,
+    wallpaper_grid: Option<HalfBlockGrid>,
+    wallpaper_key: WallpaperCacheKey,
+    media_halfblock: Option<(PathBuf, u16, u16, HalfBlockGrid)>,
+    pending_self_update: Option<Receiver<Result<String, String>>>,
+    pending_image_picker: Option<PendingImagePicker>,
     draft_harness: String,
     pending_renames: Vec<PendingTitleUpdate>,
     modal: ModalState,
@@ -282,6 +323,8 @@ impl App {
     fn new(harness_override: Option<String>) -> Self {
         let config = QcinConfig::load_or_create();
         let config_stamp = file_stamp(&QcinConfig::config_path());
+        let custom_themes = config.merged_custom_themes();
+        let themes_stamp = themes_dir_stamp(&QcinConfig::themes_dir());
         let ws = config.resolved_workspace_dir();
         let sessions = load_sessions(&ws, &config.default_harness);
         let draft_history = DraftHistory::load(&QcinConfig::history_path());
@@ -296,6 +339,8 @@ impl App {
         Self {
             config,
             config_stamp,
+            custom_themes,
+            themes_stamp,
             last_config_poll: Instant::now(),
             sessions,
             session_filter: SessionFilter::All,
@@ -311,6 +356,9 @@ impl App {
             dragging_sidebar: false,
             sidebar_scroll: 0,
             draft: DraftInput::default(),
+            draft_attachments: Vec::new(),
+            draft_banner: RenderedBanner::None,
+            draft_banner_key: (String::new(), None, 0, 0, false),
             draft_history,
             draft_hover_btn: None,
             harness_profile,
@@ -321,7 +369,18 @@ impl App {
             header_sleep_hovered: false,
             header_urgent_hovered: false,
             header_diff_hovered: false,
+            header_queue_hovered: false,
             dormant_wake_hovered: false,
+            split_session: None,
+            split_focus_secondary: false,
+            split_ratio_pct: 50,
+            dragging_split_divider: false,
+            split_close_hovered: false,
+            split_dormant_wake_hovered: false,
+            prompt_queues: PromptQueueManager::default(),
+            working_since: HashMap::new(),
+            last_run_secs: HashMap::new(),
+            notify_gate: NotificationGate::new(4),
             active_git_branch: None,
             last_git_poll: Instant::now(),
             subshell: None,
@@ -340,6 +399,12 @@ impl App {
             code_blocks: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
+            active_kitty_banner: None,
+            wallpaper_grid: None,
+            wallpaper_key: (String::new(), None, 0, (0, 0, 0), 0, 0),
+            media_halfblock: None,
+            pending_self_update: None,
+            pending_image_picker: None,
             draft_harness,
             pending_renames: Vec::new(),
             modal: ModalState::None,
@@ -649,13 +714,201 @@ impl App {
         self.set_toast(format!("Harness -> {}", self.draft_harness));
     }
 
-    fn trigger_draft_launch(&mut self) {
-        if self.draft.is_empty() {
+    fn add_draft_attachment(&mut self, path: &Path, from_clipboard: bool) -> bool {
+        let Some(att) = make_draft_attachment(path, from_clipboard) else {
+            return false;
+        };
+        let canon = fs::canonicalize(&att.path).unwrap_or_else(|_| att.path.clone());
+        if self
+            .draft_attachments
+            .iter()
+            .any(|a| fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone()) == canon)
+        {
+            return false;
+        }
+        self.draft_attachments.push(att);
+        true
+    }
+
+    fn refresh_draft_banner(&mut self, main_pane: Rect) {
+        let spec = self.config.banner_image.trim().to_string();
+        let stamp = if spec.is_empty()
+            || spec.eq_ignore_ascii_case("none")
+            || spec.to_ascii_lowercase().starts_with("preset:")
+        {
+            None
+        } else {
+            file_stamp(&config::expand_tilde(&spec))
+        };
+        let max_cols = ((main_pane.width as u32 * 84) / 100)
+            .clamp(4, 84)
+            .min(main_pane.width.max(4) as u32) as u16;
+        let max_rows = self.config.banner_height.clamp(4, 12);
+        let kitty = supports_kitty_graphics();
+        let key = (spec.clone(), stamp, max_cols, max_rows, kitty);
+        if self.draft_banner_key != key {
+            self.draft_banner = load_banner(&spec, max_cols, max_rows, kitty);
+            self.draft_banner_key = key;
+            self.active_kitty_banner = None;
+        }
+    }
+
+    fn set_banner_spec(&mut self, spec: &str) {
+        let trimmed = spec.trim().to_string();
+        self.config.banner_image = trimmed.clone();
+        self.draft_banner_key.0.clear();
+        self.draft_banner_key.2 = 0;
+        self.refresh_draft_banner(self.last_areas.main_pane);
+        let label = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            "已清空（极简模式）".to_string()
+        } else {
+            trimmed
+        };
+        match self.config.save() {
+            Ok(()) => {
+                self.config_stamp = file_stamp(&QcinConfig::config_path());
+                self.set_toast(format!("启动图 -> {label}"));
+            }
+            Err(e) => self.set_toast(format!("启动图已更新，保存失败: {e}")),
+        }
+    }
+
+    fn invalidate_wallpaper(&mut self) {
+        self.wallpaper_key.4 = 0;
+        self.wallpaper_key.5 = 0;
+    }
+
+    fn refresh_wallpaper(&mut self, area: Rect) {
+        let (spec, opacity, theme_str) = match &self.modal {
+            ModalState::Settings(sm) => (
+                sm.wallpaper_image.trim().to_string(),
+                sm.wallpaper_opacity.clamp(15, 100),
+                sm.theme.as_str(),
+            ),
+            _ => (
+                self.config.wallpaper_image.trim().to_string(),
+                self.config.wallpaper_opacity.clamp(15, 100),
+                self.config.theme.as_str(),
+            ),
+        };
+        let bg_rgb = color_to_rgb(resolve_theme_palette(theme_str, &self.custom_themes).bg_panel);
+        let stamp = if spec.is_empty()
+            || spec.eq_ignore_ascii_case("none")
+            || spec.to_ascii_lowercase().starts_with("preset:")
+        {
+            None
+        } else {
+            file_stamp(&config::expand_tilde(&spec))
+        };
+        let key = (spec.clone(), stamp, opacity, bg_rgb, area.width, area.height);
+        if self.wallpaper_key != key {
+            self.wallpaper_grid = load_wallpaper(&spec, area.width, area.height, opacity, bg_rgb);
+            self.wallpaper_key = key;
+        }
+    }
+
+    fn set_wallpaper_spec(&mut self, spec: &str) {
+        let trimmed = spec.trim().to_string();
+        self.config.wallpaper_image = trimmed.clone();
+        self.invalidate_wallpaper();
+        let label = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            "已关闭壁纸".to_string()
+        } else {
+            trimmed
+        };
+        match self.config.save() {
+            Ok(()) => {
+                self.config_stamp = file_stamp(&QcinConfig::config_path());
+                self.set_toast(format!("壁纸 -> {label}"));
+            }
+            Err(e) => self.set_toast(format!("壁纸已更新，保存失败: {e}")),
+        }
+    }
+
+    fn set_wallpaper_opacity(&mut self, opacity: u8) {
+        let clamped = opacity.clamp(15, 100);
+        self.config.wallpaper_opacity = clamped;
+        self.invalidate_wallpaper();
+        match self.config.save() {
+            Ok(()) => {
+                self.config_stamp = file_stamp(&QcinConfig::config_path());
+                self.set_toast(format!("壁纸融合度 -> {clamped}%"));
+            }
+            Err(e) => self.set_toast(format!("壁纸融合度已更新，保存失败: {e}")),
+        }
+    }
+
+    fn open_system_image_picker(&mut self, target: ImagePickerTarget) {
+        if self.pending_image_picker.is_some() {
+            self.set_toast("文件选择器已打开，请先完成选择");
             return;
         }
-        let prompt = self.draft.text.trim().to_string();
-        let is_standalone_slash =
-            prompt.starts_with('/') && !prompt.contains(char::is_whitespace);
+        let current_spec = match (&self.modal, target) {
+            (ModalState::Settings(sm), ImagePickerTarget::Wallpaper) => sm.wallpaper_image.as_str(),
+            (ModalState::Settings(sm), ImagePickerTarget::Banner) => sm.banner_image.as_str(),
+            (_, ImagePickerTarget::Wallpaper) => self.config.wallpaper_image.as_str(),
+            (_, ImagePickerTarget::Banner) => self.config.banner_image.as_str(),
+        };
+        let trimmed = current_spec.trim();
+        let initial_dir = if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("none")
+            && !trimmed.to_ascii_lowercase().starts_with("preset:")
+        {
+            let p = config::expand_tilde(trimmed);
+            if p.is_file() {
+                p.parent().map(Path::to_path_buf)
+            } else if p.is_dir() {
+                Some(p)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let rx = spawn_system_image_picker(target, initial_dir);
+        self.pending_image_picker = Some((target, rx));
+        self.set_toast("正在打开系统文件管理器选图…");
+    }
+
+    fn ensure_media_halfblock(&mut self, path: &Path, cols: u16, rows: u16) {
+        if cols < 4 || rows < 2 {
+            self.media_halfblock = None;
+            return;
+        }
+        let already = self
+            .media_halfblock
+            .as_ref()
+            .map(|(p, c, r, _)| p == path && *c == cols && *r == rows)
+            .unwrap_or(false);
+        if already {
+            return;
+        }
+        match decode_image_to_halfblock(path, cols, rows) {
+            Ok(grid) => {
+                self.media_halfblock = Some((path.to_path_buf(), cols, rows, grid));
+            }
+            Err(_) => {
+                self.media_halfblock = None;
+            }
+        }
+    }
+
+    fn trigger_draft_launch(&mut self) {
+        if self.draft.is_empty() && self.draft_attachments.is_empty() {
+            return;
+        }
+        let raw_prompt = self.draft.text.trim().to_string();
+        let is_standalone_slash = self.draft_attachments.is_empty()
+            && raw_prompt.starts_with('/')
+            && !raw_prompt.contains(char::is_whitespace);
+        let ws_seed = if raw_prompt.is_empty() {
+            self.draft_attachments
+                .first()
+                .map(|a| format!("分析附件 {}", a.name))
+                .unwrap_or_else(|| "附件任务".to_string())
+        } else {
+            raw_prompt.clone()
+        };
         let harness = self.draft_harness.clone();
         let Some(hcfg) = self.config.get_harness(&harness).cloned() else {
             self.set_toast(format!("Unknown harness: {harness}"));
@@ -663,7 +916,7 @@ impl App {
         };
 
         let ws_dir = self.config.resolved_workspace_dir();
-        let instant = match create_instant_workspace(&ws_dir, &prompt) {
+        let instant = match create_instant_workspace(&ws_dir, &ws_seed) {
             Ok(w) => w,
             Err(e) => {
                 self.set_toast(format!("创建目录失败: {e}"));
@@ -671,14 +924,23 @@ impl App {
             }
         };
 
+        let kind = detect_harness_kind(&harness, Some(&hcfg));
+        let (extra_args, launch_prompt) = compose_harness_launch_args_and_prompt(
+            kind,
+            &instant.path,
+            &raw_prompt,
+            &self.draft_attachments,
+        );
+
         let cols = self.last_areas.pty_area.width.max(60);
         let rows = self.last_areas.pty_area.height.max(18);
-        let rt = match spawn_harness_pty(
+        let rt = match spawn_harness_pty_with_extra(
             &instant.path,
             &hcfg,
             cols,
             rows,
-            Some(&prompt),
+            &extra_args,
+            Some(&launch_prompt),
             false,
             None,
         ) {
@@ -717,9 +979,12 @@ impl App {
             .unwrap_or(0);
         save_sessions(&self.sessions);
 
-        self.draft_history.push(&prompt);
-        self.draft_history.save(&QcinConfig::history_path());
+        if !raw_prompt.is_empty() {
+            self.draft_history.push(&raw_prompt);
+            self.draft_history.save(&QcinConfig::history_path());
+        }
         self.draft.clear();
+        self.draft_attachments.clear();
         self.reset_slash_nav();
         self.search_active = false;
         self.search_query.clear();
@@ -727,13 +992,15 @@ impl App {
         self.ensure_visible_in_sidebar(new_idx);
         self.focus = FocusPane::Main;
 
-        // Skip LLM naming for standalone slash commands like `/model` or `/settings`
+        // Skip LLM naming for standalone slash commands or attachment-only launches
         if is_standalone_slash {
-            self.set_toast(format!("⚡ [{harness}] 执行 {prompt}"));
+            self.set_toast(format!("⚡ [{harness}] 执行 {raw_prompt}"));
+        } else if raw_prompt.is_empty() {
+            self.set_toast(format!("⚡ {original_title}"));
         } else if let Some(ep) = self.config.resolve_naming_endpoint(&harness) {
             let timeout_ms = self.config.naming.timeout_ms;
             let (tx, rx) = mpsc::channel();
-            let prompt_bg = prompt;
+            let prompt_bg = raw_prompt;
             thread::spawn(move || {
                 let res = request_llm_title(&ep, &prompt_bg, timeout_ms);
                 let _ = tx.send(res);
@@ -987,8 +1254,15 @@ impl App {
             self.set_toast(format!("Harness '{}' missing", harness_name));
             return;
         };
-        let cols = self.last_areas.pty_area.width.max(60);
-        let rows = self.last_areas.pty_area.height.max(18);
+        let target_area = if self.split_session_index() == Some(idx)
+            && self.last_areas.split_pty_area.width > 0
+        {
+            self.last_areas.split_pty_area
+        } else {
+            self.last_areas.pty_area
+        };
+        let cols = target_area.width.max(40);
+        let rows = target_area.height.max(12);
         match spawn_harness_pty(
             &dir_path,
             &hcfg,
@@ -1000,9 +1274,11 @@ impl App {
         ) {
             Ok(rt) => {
                 if let Some(item) = self.sessions.get_mut(idx) {
+                    let slug = item.meta.name.clone();
                     item.runtime = Some(rt);
                     item.meta.last_active_at = now_secs();
                     item.cached_status = SessionStatus::Working;
+                    self.working_since.insert(slug, Instant::now());
                 }
                 save_sessions(&self.sessions);
             }
@@ -1012,11 +1288,175 @@ impl App {
         }
     }
 
+    fn split_session_index(&self) -> Option<usize> {
+        let slug = self.split_session.as_deref()?;
+        let primary = self.active_session_index();
+        self.sessions
+            .iter()
+            .position(|s| s.meta.name == slug)
+            .filter(|&i| Some(i) != primary)
+    }
+
+    fn focused_session_index(&self) -> Option<usize> {
+        if self.split_focus_secondary {
+            if let Some(sec) = self.split_session_index() {
+                if self.last_areas.split_pty_area.width > 0 {
+                    return Some(sec);
+                }
+            }
+        }
+        self.active_session_index()
+    }
+
+    fn focused_pty_area(&self) -> Rect {
+        if self.split_focus_secondary
+            && self.split_session_index().is_some()
+            && self.last_areas.split_pty_area.width > 0
+        {
+            self.last_areas.split_pty_area
+        } else {
+            self.last_areas.pty_area
+        }
+    }
+
+    fn close_split_view(&mut self) {
+        self.split_session = None;
+        self.split_focus_secondary = false;
+        self.dragging_split_divider = false;
+        self.split_close_hovered = false;
+        self.split_dormant_wake_hovered = false;
+        self.pty_selection = None;
+    }
+
+    fn open_session_in_split(&mut self, idx: usize) {
+        let Some(target_slug) = self.sessions.get(idx).map(|s| s.meta.name.clone()) else {
+            return;
+        };
+        if self.active_session_index().is_none() {
+            self.select_session(idx);
+            self.set_toast("已打开该会话（再右键另一个会话即可分屏对比）");
+            return;
+        }
+        if self.active_session_index() == Some(idx) {
+            self.set_toast("请选择与当前不同的会话进行分屏对比");
+            return;
+        }
+        self.split_session = Some(target_slug);
+        self.split_focus_secondary = true;
+        self.pty_selection = None;
+        self.focus = FocusPane::Main;
+        if let Some(title) = self.sessions.get(idx).map(|s| s.meta.display_title().to_string()) {
+            self.set_toast(format!("◫ 已分屏打开: {title} (Alt+\\ 关闭 · Alt+[ ] 调宽)"));
+        }
+    }
+
+    fn toggle_split_view(&mut self) {
+        if self.split_session_index().is_some() {
+            self.close_split_view();
+            self.set_toast("已关闭双栏分屏");
+            return;
+        }
+        let Some(primary) = self.active_session_index() else {
+            self.set_toast("请先选中一个会话后再开启分屏");
+            return;
+        };
+        let candidate = self
+            .last_active_session
+            .filter(|&i| i != primary && i < self.sessions.len())
+            .or_else(|| (0..self.sessions.len()).find(|&i| i != primary));
+        let Some(sec_idx) = candidate else {
+            self.set_toast("需要至少 2 个会话才能分屏对比（按 Alt+Y 分叉新会话）");
+            return;
+        };
+        self.open_session_in_split(sec_idx);
+    }
+
+    fn swap_split_panes(&mut self) {
+        let (Some(primary), Some(sec)) = (self.active_session_index(), self.split_session_index())
+        else {
+            self.set_toast("当前未处于双栏分屏模式");
+            return;
+        };
+        let old_primary_slug = self.sessions[primary].meta.name.clone();
+        self.select_session(sec);
+        self.split_session = Some(old_primary_slug);
+        self.split_focus_secondary = !self.split_focus_secondary;
+        self.set_toast("已交换左右分屏会话");
+    }
+
+    fn adjust_split_ratio(&mut self, delta: i8) {
+        if self.split_session_index().is_none() {
+            return;
+        }
+        let next = (self.split_ratio_pct as i16 + delta as i16).clamp(25, 75) as u8;
+        if next != self.split_ratio_pct {
+            self.split_ratio_pct = next;
+            self.set_toast(format!("分屏比例 {next}% / {}%", 100 - next));
+        }
+    }
+
+    fn open_prompt_queue_modal(&mut self, session_idx: Option<usize>) {
+        let target = session_idx.or_else(|| self.focused_session_index());
+        let Some(idx) = target else {
+            self.set_toast("请先切换到一个会话再管理排队队列");
+            return;
+        };
+        let Some(slug) = self.sessions.get(idx).map(|s| s.meta.name.clone()) else {
+            return;
+        };
+        self.modal = ModalState::PromptQueue {
+            session_name: slug,
+            input: String::new(),
+            selected: 0,
+            scroll: 0,
+            hover_target: None,
+        };
+    }
+
+    fn dispatch_queued_prompt_now(&mut self, session_name: &str) {
+        let Some(idx) = self.sessions.iter().position(|s| s.meta.name == session_name) else {
+            return;
+        };
+        let Some(item) = self.prompt_queues.pop_now(session_name) else {
+            self.set_toast("队列为空");
+            return;
+        };
+        self.ensure_session_running(idx, false);
+        let title = self.sessions[idx].meta.display_title().to_string();
+        if let Some(rt) = self.sessions[idx].runtime.as_ref() {
+            let mut payload = Vec::with_capacity(item.text.len() + 16);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(item.text.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            payload.push(b'\r');
+            rt.write_bytes(&payload);
+            self.sessions[idx].meta.last_active_at = now_secs();
+            self.sessions[idx].cached_status = SessionStatus::Working;
+            self.working_since.insert(session_name.to_string(), Instant::now());
+            self.set_toast(format!("▶ 已立即派发至 {title}"));
+        } else {
+            self.prompt_queues.enqueue(session_name, &item.text, item.created_at);
+            self.set_toast("会话未运行，无法发送");
+        }
+    }
+
     fn resize_active_pty(&mut self) {
         if let ActiveView::Session(idx) = self.active_view {
             if let Some(item) = self.sessions.get_mut(idx) {
                 if let Some(ref mut rt) = item.runtime {
                     rt.resize(self.last_areas.pty_area.width, self.last_areas.pty_area.height);
+                }
+            }
+        }
+        if let Some(sec_idx) = self.split_session_index() {
+            if self.last_areas.split_pty_area.width > 0 && self.last_areas.split_pty_area.height > 0 {
+                if let Some(item) = self.sessions.get_mut(sec_idx) {
+                    if let Some(ref mut rt) = item.runtime {
+                        rt.resize(
+                            self.last_areas.split_pty_area.width,
+                            self.last_areas.split_pty_area.height,
+                        );
+                    }
                 }
             }
         }
@@ -1200,7 +1640,10 @@ impl App {
             8 => {
                 self.open_fork_modal(idx);
             }
-            9 if idx < self.sessions.len() => {
+            9 => {
+                self.open_session_in_split(idx);
+            }
+            10 if idx < self.sessions.len() => {
                 self.modal = ModalState::ConfirmDelete(idx);
             }
             _ => {}
@@ -1228,6 +1671,13 @@ impl App {
             return;
         }
         let mut item = self.sessions.remove(target_idx);
+        let slug = item.meta.name.clone();
+        self.prompt_queues.remove_session(&slug);
+        self.working_since.remove(&slug);
+        self.last_run_secs.remove(&slug);
+        if self.split_session.as_deref() == Some(slug.as_str()) {
+            self.close_split_view();
+        }
         let is_ext = item.is_external();
         if let Some(ref mut rt) = item.runtime {
             rt.kill();
@@ -1325,6 +1775,7 @@ impl App {
     fn open_media_preview(&mut self) {
         self.refresh_media_candidates();
         self.active_kitty_image = None;
+        self.media_halfblock = None;
         self.modal = ModalState::MediaPreview {
             selected: 0,
             scroll: 0,
@@ -1648,6 +2099,18 @@ impl App {
     }
 
     fn inject_rel_file_ref(&mut self, rel: &str) {
+        if self.active_view == ActiveView::Draft {
+            let full = self.project_files_root.join(rel);
+            if full.is_file() {
+                self.focus = FocusPane::Main;
+                if self.add_draft_attachment(&full, false) {
+                    self.set_toast(format!("已附加文件: {rel}"));
+                } else {
+                    self.set_toast(format!("文件已在附件列表中: {rel}"));
+                }
+                return;
+            }
+        }
         let snippet = format!("@{rel} ");
         self.inject_text_to_active(&snippet, &format!("@{rel}"));
     }
@@ -1675,6 +2138,10 @@ impl App {
     }
 
     fn open_fork_modal(&mut self, src_idx: usize) {
+        self.open_fork_modal_ex(src_idx, false);
+    }
+
+    fn open_fork_modal_ex(&mut self, src_idx: usize, carry_context: bool) {
         let Some(src) = self.sessions.get(src_idx) else {
             self.set_toast("请先选中一个会话再分叉");
             return;
@@ -1693,15 +2160,36 @@ impl App {
             harnesses,
             selected: default_sel,
             use_worktree: false,
+            carry_context,
+            open_in_split: carry_context,
             is_git_repo,
             hover_target: None,
         };
     }
 
-    fn execute_fork_session(&mut self, src_idx: usize, harness: &str, use_worktree: bool) {
+    fn execute_fork_session(
+        &mut self,
+        src_idx: usize,
+        harness: &str,
+        use_worktree: bool,
+        carry_context: bool,
+        open_in_split: bool,
+    ) {
         let Some(src) = self.sessions.get(src_idx) else {
             self.set_toast("源会话不存在");
             return;
+        };
+        let src_slug = src.meta.name.clone();
+        let handoff_prompt = if carry_context {
+            let branch = read_git_branch(&src.path);
+            let changed: Vec<String> = inspect_git_changes(&src.path)
+                .files
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            Some(build_handoff_prompt(src, branch.as_deref(), &changed, 3500))
+        } else {
+            None
         };
         let now = now_secs();
         let mut item = build_forked_session_item(src, harness, &self.sessions, now);
@@ -1724,21 +2212,50 @@ impl App {
         };
         let new_name = item.meta.name.clone();
         let new_title = item.meta.title.clone();
+        let spawn_dir = item.path.clone();
+        if let (Some(prompt), Some(hcfg)) = (handoff_prompt.as_deref(), self.config.get_harness(harness).cloned()) {
+            let cols = self.last_areas.pty_area.width.max(40);
+            let rows = self.last_areas.pty_area.height.max(12);
+            match spawn_harness_pty_with_extra(&spawn_dir, &hcfg, cols, rows, &[], Some(prompt), false, None) {
+                Ok(rt) => {
+                    item.runtime = Some(rt);
+                    item.cached_status = SessionStatus::Working;
+                    self.working_since.insert(new_name.clone(), Instant::now());
+                }
+                Err(e) => {
+                    self.set_toast(format!("接力启动失败: {e}"));
+                    return;
+                }
+            }
+        }
         self.sessions.push(item);
         sort_sessions(&mut self.sessions);
         save_sessions(&self.sessions);
         if let Some(new_idx) = self.sessions.iter().position(|s| s.meta.name == new_name) {
-            self.active_view = ActiveView::Session(new_idx);
-            self.ensure_session_running(new_idx, false);
+            if open_in_split {
+                if let Some(src_pos) = self.sessions.iter().position(|s| s.meta.name == src_slug) {
+                    self.active_view = ActiveView::Session(src_pos);
+                }
+                self.split_session = Some(new_name.clone());
+                self.split_focus_secondary = true;
+            } else {
+                self.active_view = ActiveView::Session(new_idx);
+            }
+            if self.sessions[new_idx].runtime.is_none() {
+                self.ensure_session_running(new_idx, false);
+            }
             self.resize_active_pty();
             self.focus = FocusPane::Main;
-            if let Some(branch) = created_branch {
-                self.set_toast(format!(
-                    "🌿 已在隔离 Worktree ({branch}) 启动 [{harness}]: {new_title}"
-                ));
-            } else {
-                self.set_toast(format!("⑂ 已在同目录分叉启动 [{harness}]: {new_title}"));
-            }
+            let mode_tag = match (created_branch, carry_context, open_in_split) {
+                (Some(b), true, true) => format!("🌿 接力+分屏 ({b})"),
+                (Some(b), true, false) => format!("🌿 接力 Worktree ({b})"),
+                (Some(b), false, _) => format!("🌿 隔离 Worktree ({b})"),
+                (None, true, true) => "✦ 接力+分屏".to_string(),
+                (None, true, false) => "✦ 上下文接力".to_string(),
+                (None, false, true) => "◫ 分叉+分屏".to_string(),
+                (None, false, false) => "⑂ 同仓分叉".to_string(),
+            };
+            self.set_toast(format!("{mode_tag} [{harness}]: {new_title}"));
         }
     }
 
@@ -1902,6 +2419,7 @@ impl App {
                     .position(|c| c.path == abs)
                     .unwrap_or(0);
                 self.active_kitty_image = None;
+                self.media_halfblock = None;
                 self.modal = ModalState::MediaPreview {
                     selected: idx,
                     scroll: 0,
@@ -1963,19 +2481,84 @@ impl App {
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
             }
+            PaletteAction::ToggleSplitView => {
+                self.toggle_split_view();
+            }
+            PaletteAction::SwapSplitPanes => {
+                self.swap_split_panes();
+            }
+            PaletteAction::OpenPromptQueue => {
+                self.open_prompt_queue_modal(None);
+            }
+            PaletteAction::HandoffActive => {
+                if let Some(idx) = self.focused_session_index() {
+                    self.open_fork_modal_ex(idx, true);
+                } else {
+                    self.set_toast("请先选中一个会话再接力分叉");
+                }
+            }
+            PaletteAction::ToggleNotifications => {
+                self.config.desktop_notifications = !self.config.desktop_notifications;
+                let state = if self.config.desktop_notifications {
+                    "已开启"
+                } else {
+                    "已关闭"
+                };
+                match self.config.save() {
+                    Ok(()) => {
+                        self.config_stamp = file_stamp(&QcinConfig::config_path());
+                        self.set_toast(format!("桌面完成通知 -> {state}"));
+                    }
+                    Err(e) => self.set_toast(format!("通知已切换({state})，保存失败: {e}")),
+                }
+            }
             PaletteAction::CycleHarness => {
                 self.cycle_draft_harness();
             }
             PaletteAction::CycleTheme => {
-                let next = next_theme_id(&self.config.theme);
-                self.config.theme = next.to_string();
-                let label = theme_display_name(next);
+                let next = cycle_theme_id(&self.config.theme, &self.custom_themes, true);
+                let label = resolve_theme_display_name(&next, &self.custom_themes);
+                self.config.theme = next;
                 match self.config.save() {
                     Ok(()) => {
                         self.config_stamp = file_stamp(&QcinConfig::config_path());
                         self.set_toast(format!("配色主题 -> {label}"));
                     }
                     Err(e) => self.set_toast(format!("主题已切换({label})，保存失败: {e}")),
+                }
+            }
+            PaletteAction::CreateDiyTheme => match create_diy_theme_template("my-diy") {
+                Ok((id, path)) => {
+                    self.custom_themes = self.config.merged_custom_themes();
+                    self.themes_stamp = themes_dir_stamp(&QcinConfig::themes_dir());
+                    self.config.theme = id.clone();
+                    let _ = self.config.save();
+                    self.config_stamp = file_stamp(&QcinConfig::config_path());
+                    self.set_toast(format!("已创建 DIY 主题 [{id}]: {}", path.display()));
+                }
+                Err(e) => self.set_toast(e),
+            },
+            PaletteAction::CycleBannerPreset => {
+                let next = next_banner_preset(&self.config.banner_image);
+                self.set_banner_spec(next);
+            }
+            PaletteAction::CycleWallpaperPreset => {
+                let next = next_wallpaper_preset(&self.config.wallpaper_image);
+                self.set_wallpaper_spec(next);
+            }
+            PaletteAction::PickWallpaperFile => {
+                self.open_system_image_picker(ImagePickerTarget::Wallpaper);
+            }
+            PaletteAction::CycleWallpaperOpacity => {
+                let next = next_wallpaper_opacity(self.config.wallpaper_opacity);
+                self.set_wallpaper_opacity(next);
+            }
+            PaletteAction::SelfUpdate => {
+                if self.pending_self_update.is_some() {
+                    self.set_toast("后台更新正在进行中…");
+                } else {
+                    self.pending_self_update = Some(updater::spawn_background_self_update());
+                    self.set_toast("正在后台检查并更新 Qcin…");
                 }
             }
             PaletteAction::CycleSessionFilter => {
@@ -2060,13 +2643,33 @@ impl App {
         self.config.naming.custom_base_url = sm.custom_base_url.trim().to_string();
         self.config.naming.custom_model = sm.custom_model.trim().to_string();
         self.config.naming.custom_api_key_env = sm.custom_api_key_env.trim().to_string();
-        self.config.theme = normalize_theme_id(&sm.theme).to_string();
+        let raw_theme = sm.theme.trim().to_ascii_lowercase();
+        self.config.theme = if self.custom_themes.contains_key(&raw_theme) {
+            raw_theme
+        } else {
+            normalize_theme_id(&raw_theme).to_string()
+        };
+        let banner_changed = sm.banner_image.trim() != self.config.banner_image.trim();
+        self.config.banner_image = sm.banner_image.trim().to_string();
+        let wp_opacity = sm.wallpaper_opacity.clamp(15, 100);
+        let wp_changed = sm.wallpaper_image.trim() != self.config.wallpaper_image.trim()
+            || wp_opacity != self.config.wallpaper_opacity;
+        self.config.wallpaper_image = sm.wallpaper_image.trim().to_string();
+        self.config.wallpaper_opacity = wp_opacity;
 
         let new_ws = self.config.resolved_workspace_dir();
         if new_ws != old_ws {
             self.sessions = load_sessions(&new_ws, &self.config.default_harness);
             self.active_view = ActiveView::Draft;
             self.sidebar_scroll = 0;
+        }
+        if banner_changed {
+            self.draft_banner_key.0.clear();
+            self.draft_banner_key.2 = 0;
+            self.refresh_draft_banner(self.last_areas.main_pane);
+        }
+        if wp_changed {
+            self.invalidate_wallpaper();
         }
         self.refresh_harness_profile();
 
@@ -2101,9 +2704,21 @@ impl App {
                 {
                     changes.push("naming".to_string());
                 }
+                let banner_changed = new_cfg.banner_image != self.config.banner_image
+                    || new_cfg.banner_height != self.config.banner_height;
+                if banner_changed {
+                    changes.push("banner".to_string());
+                }
+                let wp_changed = new_cfg.wallpaper_image != self.config.wallpaper_image
+                    || new_cfg.wallpaper_opacity != self.config.wallpaper_opacity;
+                if wp_changed {
+                    changes.push("wallpaper".to_string());
+                }
 
                 let default_changed = new_cfg.default_harness != self.config.default_harness;
                 self.config = new_cfg;
+                self.custom_themes = self.config.merged_custom_themes();
+                self.themes_stamp = themes_dir_stamp(&QcinConfig::themes_dir());
                 if default_changed || !self.config.harnesses.contains_key(&self.draft_harness) {
                     self.draft_harness = self.config.default_harness.clone();
                 }
@@ -2111,6 +2726,14 @@ impl App {
                     self.sessions = load_sessions(&new_ws, &self.config.default_harness);
                     self.active_view = ActiveView::Draft;
                     self.sidebar_scroll = 0;
+                }
+                if banner_changed {
+                    self.draft_banner_key.0.clear();
+                    self.draft_banner_key.2 = 0;
+                    self.refresh_draft_banner(self.last_areas.main_pane);
+                }
+                if wp_changed {
+                    self.invalidate_wallpaper();
                 }
                 self.refresh_harness_profile();
 
@@ -2147,6 +2770,13 @@ impl App {
         let current = file_stamp(&QcinConfig::config_path());
         if current.is_some() && current != self.config_stamp {
             return self.reload_config_from_disk(false);
+        }
+        let cur_themes = themes_dir_stamp(&QcinConfig::themes_dir());
+        if cur_themes != self.themes_stamp {
+            self.themes_stamp = cur_themes;
+            self.custom_themes = self.config.merged_custom_themes();
+            self.set_toast("自定义主题已热重载");
+            return true;
         }
         false
     }
@@ -2200,6 +2830,22 @@ impl App {
                 }
                 KeyCode::Char('t') | KeyCode::Char('T') => {
                     self.toggle_subshell();
+                    return;
+                }
+                KeyCode::Char('\\') => {
+                    self.toggle_split_view();
+                    return;
+                }
+                KeyCode::Char('[') => {
+                    self.adjust_split_ratio(-5);
+                    return;
+                }
+                KeyCode::Char(']') => {
+                    self.adjust_split_ratio(5);
+                    return;
+                }
+                KeyCode::Char(';') => {
+                    self.open_prompt_queue_modal(None);
                     return;
                 }
                 KeyCode::Char('f') | KeyCode::Char('F') => {
@@ -2354,13 +3000,26 @@ impl App {
                     return;
                 }
                 KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Left => {
-                    self.sidebar_visible = true;
-                    self.focus = FocusPane::Sidebar;
+                    if self.focus == FocusPane::Main
+                        && self.split_session_index().is_some()
+                        && self.split_focus_secondary
+                    {
+                        self.split_focus_secondary = false;
+                        self.pty_selection = None;
+                    } else {
+                        self.sidebar_visible = true;
+                        self.focus = FocusPane::Sidebar;
+                    }
                     return;
                 }
                 KeyCode::Char('l') | KeyCode::Char('L') | KeyCode::Right => {
                     self.search_active = false;
-                    self.focus = FocusPane::Main;
+                    if self.focus == FocusPane::Sidebar {
+                        self.focus = FocusPane::Main;
+                    } else if self.split_session_index().is_some() && !self.split_focus_secondary {
+                        self.split_focus_secondary = true;
+                        self.pty_selection = None;
+                    }
                     return;
                 }
                 KeyCode::Char('m') | KeyCode::Char('M') => {
@@ -2411,21 +3070,24 @@ impl App {
             FocusPane::Sidebar => self.handle_sidebar_key(key),
             FocusPane::Main => match self.active_view {
                 ActiveView::Draft => self.handle_draft_key(key),
-                ActiveView::Session(idx) => {
+                ActiveView::Session(_) => {
+                    let Some(target_idx) = self.focused_session_index() else {
+                        return;
+                    };
                     let is_exited = self
                         .sessions
-                        .get(idx)
+                        .get(target_idx)
                         .map(|s| {
                             s.runtime.is_none() || s.cached_status == SessionStatus::Exited
                         })
                         .unwrap_or(false);
                     if is_exited && key.code == KeyCode::Enter {
-                        self.ensure_session_running(idx, true);
+                        self.ensure_session_running(target_idx, true);
                         return;
                     }
                     self.pty_selection = None;
                     if let Some(bytes) = key_event_to_vt_bytes(key) {
-                        if let Some(item) = self.sessions.get_mut(idx) {
+                        if let Some(item) = self.sessions.get_mut(target_idx) {
                             if let Some(ref rt) = item.runtime {
                                 rt.write_bytes(&bytes);
                                 item.meta.last_active_at = now_secs();
@@ -2560,9 +3222,15 @@ impl App {
                 }
             }
             KeyCode::Backspace => {
-                self.draft_history.reset_browse();
-                self.reset_slash_nav();
-                self.draft.backspace();
+                if self.draft.text.is_empty() && !self.draft_attachments.is_empty() {
+                    if let Some(removed) = self.draft_attachments.pop() {
+                        self.set_toast(format!("已移除附件: {}", removed.name));
+                    }
+                } else {
+                    self.draft_history.reset_browse();
+                    self.reset_slash_nav();
+                    self.draft.backspace();
+                }
             }
             KeyCode::Delete => {
                 self.draft_history.reset_browse();
@@ -2591,14 +3259,73 @@ impl App {
             }
             KeyCode::Home => self.draft.move_home(),
             KeyCode::End => self.draft.move_end(),
+            KeyCode::Char('v') | KeyCode::Char('V') if ctrl => {
+                match read_system_clipboard(&attachments_staging_dir()) {
+                    ClipboardContent::Image(path) => {
+                        if self.add_draft_attachment(&path, true) {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("image");
+                            self.set_toast(format!("已粘贴图片: {name}"));
+                        } else {
+                            self.set_toast("图片已在附件列表中或无法读取");
+                        }
+                    }
+                    ClipboardContent::Files(paths) => {
+                        let mut added = 0usize;
+                        for p in &paths {
+                            if self.add_draft_attachment(p, false) {
+                                added += 1;
+                            }
+                        }
+                        if added > 0 {
+                            self.set_toast(format!("已粘贴 {added} 个文件附件"));
+                        } else {
+                            self.set_toast("文件已在附件列表中");
+                        }
+                    }
+                    ClipboardContent::Text(txt) => {
+                        let dropped = extract_pasted_file_paths(&txt);
+                        if !dropped.is_empty() {
+                            let mut added = 0usize;
+                            for p in &dropped {
+                                if self.add_draft_attachment(p, false) {
+                                    added += 1;
+                                }
+                            }
+                            if added > 0 {
+                                self.set_toast(format!("已附加 {added} 个文件"));
+                            } else {
+                                self.set_toast("文件已在附件列表中");
+                            }
+                        } else {
+                            self.draft_history.reset_browse();
+                            self.reset_slash_nav();
+                            self.draft.insert_str(&txt);
+                        }
+                    }
+                    ClipboardContent::Empty => {
+                        self.set_toast("剪贴板为空（或未安装 wl-paste / xclip）");
+                    }
+                }
+            }
             KeyCode::Char('u') if ctrl => {
                 self.draft_history.reset_browse();
                 self.reset_slash_nav();
-                self.draft.clear();
+                if self.draft.is_empty() && !self.draft_attachments.is_empty() {
+                    self.draft_attachments.clear();
+                    self.set_toast("已清空附件");
+                } else {
+                    self.draft.clear();
+                }
             }
             KeyCode::Char('c') if ctrl => {
-                if self.draft.is_empty() {
+                if self.draft.is_empty() && self.draft_attachments.is_empty() {
                     self.should_quit = true;
+                } else if self.draft.is_empty() {
+                    self.draft_attachments.clear();
+                    self.set_toast("已清空附件");
                 } else {
                     self.draft_history.reset_browse();
                     self.reset_slash_nav();
@@ -2629,6 +3356,9 @@ impl App {
         let mut do_refresh_swarm = false;
         let mut do_refresh_media = false;
         let mut do_capture_shot = false;
+        let mut do_set_banner_selected: Option<usize> = None;
+        let mut do_set_wallpaper_selected: Option<usize> = None;
+        let mut do_pick_image: Option<ImagePickerTarget> = None;
         let mut do_refresh_git_diff = false;
         let mut do_load_git_diff_idx: Option<usize> = None;
         let mut do_copy_git_diff_idx: Option<usize> = None;
@@ -2650,7 +3380,8 @@ impl App {
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool)> = None;
-        let mut do_fork_session: Option<(usize, String, bool)> = None;
+        let mut do_fork_session: Option<(usize, String, bool, bool, bool)> = None;
+        let mut do_queue_send_now: Option<String> = None;
         let mut do_prune_worktrees: Option<usize> = None;
         let mut do_copy_code_block: Option<(String, String)> = None;
         let mut do_shell_code_block: Option<String> = None;
@@ -2659,7 +3390,7 @@ impl App {
         let sb_list_h = scrollback_modal_rects(self.last_frame).2.height.max(1) as usize;
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
         let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
-        let media_list_h = media_modal_rects(self.last_frame).1.height.max(1) as usize;
+        let media_list_h = media_modal_rects(self.last_frame).list.height.max(1) as usize;
         let gd_rects = git_diff_modal_rects(self.last_frame);
         let gd_list_h = gd_rects.list.height.max(1) as usize;
         let gd_diff_h = gd_rects.diff.height.max(1) as usize;
@@ -2691,6 +3422,7 @@ impl App {
                 KeyCode::Char('z') | KeyCode::Char('Z') => exec_ctx = Some((*idx, 6)),
                 KeyCode::Char('e') | KeyCode::Char('E') => exec_ctx = Some((*idx, 7)),
                 KeyCode::Char('f') | KeyCode::Char('F') => exec_ctx = Some((*idx, 8)),
+                KeyCode::Char('v') | KeyCode::Char('V') => exec_ctx = Some((*idx, 9)),
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     exec_ctx = Some((*idx, CONTEXT_MENU_COUNT - 1))
                 }
@@ -2722,10 +3454,59 @@ impl App {
                     };
                 }
                 KeyCode::Char(' ') | KeyCode::Right if sm.field == 6 => {
-                    sm.theme = next_theme_id(&sm.theme).to_string();
+                    sm.theme = cycle_theme_id(&sm.theme, &self.custom_themes, true);
                 }
                 KeyCode::Left if sm.field == 6 => {
-                    sm.theme = prev_theme_id(&sm.theme).to_string();
+                    sm.theme = cycle_theme_id(&sm.theme, &self.custom_themes, false);
+                }
+                KeyCode::Char(' ')
+                    if sm.field == 7
+                        && (sm.banner_image.trim().is_empty()
+                            || sm.banner_image.trim().to_ascii_lowercase().starts_with("preset:")) =>
+                {
+                    sm.banner_image = next_banner_preset(&sm.banner_image).to_string();
+                }
+                KeyCode::Right if sm.field == 7 => {
+                    sm.banner_image = next_banner_preset(&sm.banner_image).to_string();
+                }
+                KeyCode::Left if sm.field == 7 => {
+                    sm.banner_image = prev_banner_preset(&sm.banner_image).to_string();
+                }
+                KeyCode::Char(' ')
+                    if sm.field == 8
+                        && (sm.wallpaper_image.trim().is_empty()
+                            || sm
+                                .wallpaper_image
+                                .trim()
+                                .to_ascii_lowercase()
+                                .starts_with("preset:")) =>
+                {
+                    sm.wallpaper_image = next_wallpaper_preset(&sm.wallpaper_image).to_string();
+                }
+                KeyCode::Right if sm.field == 8 => {
+                    sm.wallpaper_image = next_wallpaper_preset(&sm.wallpaper_image).to_string();
+                }
+                KeyCode::Left if sm.field == 8 => {
+                    sm.wallpaper_image = prev_wallpaper_preset(&sm.wallpaper_image).to_string();
+                }
+                KeyCode::Char(' ') if sm.field == 9 => {
+                    sm.wallpaper_opacity = next_wallpaper_opacity(sm.wallpaper_opacity);
+                }
+                KeyCode::Right | KeyCode::Char('+') | KeyCode::Char('=') if sm.field == 9 => {
+                    sm.wallpaper_opacity = sm.wallpaper_opacity.saturating_add(10).min(100);
+                }
+                KeyCode::Left | KeyCode::Char('-') | KeyCode::Char('_') if sm.field == 9 => {
+                    sm.wallpaper_opacity = sm.wallpaper_opacity.saturating_sub(10).max(15);
+                }
+                KeyCode::Char('o') | KeyCode::Char('O')
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && (sm.field == 7 || sm.field == 8) =>
+                {
+                    do_pick_image = Some(if sm.field == 7 {
+                        ImagePickerTarget::Banner
+                    } else {
+                        ImagePickerTarget::Wallpaper
+                    });
                 }
                 KeyCode::Backspace => match sm.field {
                     0 => {
@@ -2740,6 +3521,12 @@ impl App {
                     5 => {
                         sm.custom_api_key_env.pop();
                     }
+                    7 => {
+                        sm.banner_image.pop();
+                    }
+                    8 => {
+                        sm.wallpaper_image.pop();
+                    }
                     _ => {}
                 },
                 KeyCode::Char(c) => match sm.field {
@@ -2747,6 +3534,8 @@ impl App {
                     3 => sm.custom_base_url.push(c),
                     4 => sm.custom_model.push(c),
                     5 => sm.custom_api_key_env.push(c),
+                    7 => sm.banner_image.push(c),
+                    8 => sm.wallpaper_image.push(c),
                     _ => {}
                 },
                 KeyCode::Enter => {
@@ -3109,6 +3898,12 @@ impl App {
                     }
                     KeyCode::Char('s') | KeyCode::Char('S') => {
                         do_capture_shot = true;
+                    }
+                    KeyCode::Char('w') | KeyCode::Char('W') => {
+                        do_set_wallpaper_selected = Some(*selected);
+                    }
+                    KeyCode::Char('b') | KeyCode::Char('B') => {
+                        do_set_banner_selected = Some(*selected);
                     }
                     KeyCode::Char('r') | KeyCode::Char('R') => {
                         do_refresh_media = true;
@@ -3571,6 +4366,8 @@ impl App {
                 harnesses,
                 selected,
                 use_worktree,
+                carry_context,
+                open_in_split,
                 is_git_repo,
                 ..
             } => {
@@ -3589,6 +4386,12 @@ impl App {
                             *use_worktree = !*use_worktree;
                         }
                     }
+                    KeyCode::Char('c') | KeyCode::Char('C') => {
+                        *carry_context = !*carry_context;
+                    }
+                    KeyCode::Char('s') | KeyCode::Char('S') => {
+                        *open_in_split = !*open_in_split;
+                    }
                     KeyCode::Char('p') | KeyCode::Char('P') => {
                         if *is_git_repo {
                             do_prune_worktrees = Some(*src_idx);
@@ -3603,15 +4406,126 @@ impl App {
                     KeyCode::Char(d @ '1'..='9') => {
                         let i = (d as u8 - b'1') as usize;
                         if let Some(h) = harnesses.get(i) {
-                            do_fork_session = Some((*src_idx, h.clone(), *use_worktree));
+                            do_fork_session = Some((
+                                *src_idx,
+                                h.clone(),
+                                *use_worktree,
+                                *carry_context,
+                                *open_in_split,
+                            ));
                             next_modal = Some(ModalState::None);
                         }
                     }
                     KeyCode::Enter => {
                         if let Some(h) = harnesses.get(*selected) {
-                            do_fork_session = Some((*src_idx, h.clone(), *use_worktree));
+                            do_fork_session = Some((
+                                *src_idx,
+                                h.clone(),
+                                *use_worktree,
+                                *carry_context,
+                                *open_in_split,
+                            ));
                             next_modal = Some(ModalState::None);
                         }
+                    }
+                    _ => {}
+                }
+            }
+            ModalState::PromptQueue {
+                session_name,
+                input,
+                selected,
+                scroll,
+                ..
+            } => {
+                let len = self.prompt_queues.pending_count(session_name);
+                if *selected >= len {
+                    *selected = len.saturating_sub(1);
+                }
+                let list_h = prompt_queue_modal_rects(self.last_frame).list.height.max(1) as usize;
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char(';') if alt => next_modal = Some(ModalState::None),
+                    KeyCode::Up if alt && len > 1 => {
+                        if self.prompt_queues.move_up(session_name, *selected) {
+                            *selected = selected.saturating_sub(1);
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            }
+                        }
+                    }
+                    KeyCode::Down if alt && len > 1 => {
+                        if self.prompt_queues.move_down(session_name, *selected) {
+                            *selected = (*selected + 1).min(len - 1);
+                            if *selected >= *scroll + list_h {
+                                *scroll = *selected + 1 - list_h;
+                            }
+                        }
+                    }
+                    KeyCode::Up if len > 0 => {
+                        *selected = (*selected + len - 1) % len;
+                        if *selected < *scroll {
+                            *scroll = *selected;
+                        } else if *selected >= *scroll + list_h {
+                            *scroll = *selected + 1 - list_h;
+                        }
+                    }
+                    KeyCode::Down if len > 0 => {
+                        *selected = (*selected + 1) % len;
+                        if *selected < *scroll {
+                            *scroll = *selected;
+                        } else if *selected >= *scroll + list_h {
+                            *scroll = *selected + 1 - list_h;
+                        }
+                    }
+                    KeyCode::Char('p') | KeyCode::Char('P') if ctrl => {
+                        let paused = self.prompt_queues.toggle_pause(session_name);
+                        toast_msg = Some(if paused {
+                            "⏸ 已暂停该会话自动排队派发".to_string()
+                        } else {
+                            "● 已恢复自动排队派发".to_string()
+                        });
+                    }
+                    KeyCode::Char('s') | KeyCode::Char('S') if ctrl => {
+                        do_queue_send_now = Some(session_name.clone());
+                    }
+                    KeyCode::Char('d') | KeyCode::Char('D') if ctrl => {
+                        if len > 0 && self.prompt_queues.remove(session_name, *selected).is_some() {
+                            let new_len = self.prompt_queues.pending_count(session_name);
+                            *selected = (*selected).min(new_len.saturating_sub(1));
+                            toast_msg = Some("已从队列移除".to_string());
+                        }
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        input.clear();
+                    }
+                    KeyCode::Backspace => {
+                        if input.is_empty() && len > 0 {
+                            if self.prompt_queues.remove(session_name, *selected).is_some() {
+                                let new_len = self.prompt_queues.pending_count(session_name);
+                                *selected = (*selected).min(new_len.saturating_sub(1));
+                            }
+                        } else {
+                            input.pop();
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if !input.trim().is_empty() {
+                            let text = std::mem::take(input);
+                            if self.prompt_queues.enqueue(session_name, &text, now_secs()) {
+                                let cnt = self.prompt_queues.pending_count(session_name);
+                                toast_msg = Some(format!("⏳ 已加入队列（共 {cnt} 条）"));
+                            } else {
+                                toast_msg = Some("队列已满（最多 32 条）".to_string());
+                            }
+                        } else if len > 0 {
+                            do_queue_send_now = Some(session_name.clone());
+                        }
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        input.push(c);
                     }
                     _ => {}
                 }
@@ -3715,7 +4629,27 @@ impl App {
         if do_refresh_media {
             self.refresh_media_candidates();
             self.active_kitty_image = None;
+            self.media_halfblock = None;
             self.set_toast(format!("已刷新图片列表 ({} 张)", self.media_candidates.len()));
+        }
+        if let Some(idx) = do_set_banner_selected {
+            if let Some(cand) = self.media_candidates.get(idx) {
+                let spec = cand.path.to_string_lossy().to_string();
+                self.set_banner_spec(&spec);
+            } else {
+                self.set_toast("当前无选中图片");
+            }
+        }
+        if let Some(idx) = do_set_wallpaper_selected {
+            if let Some(cand) = self.media_candidates.get(idx) {
+                let spec = cand.path.to_string_lossy().to_string();
+                self.set_wallpaper_spec(&spec);
+            } else {
+                self.set_toast("当前无选中图片");
+            }
+        }
+        if let Some(target) = do_pick_image {
+            self.open_system_image_picker(target);
         }
         if let Some(idx) = do_load_git_diff_idx {
             self.load_selected_git_diff_lines(idx);
@@ -3811,8 +4745,11 @@ impl App {
         if let Some((prompt, targets, auto_submit)) = do_broadcast_send {
             self.execute_broadcast(&prompt, &targets, auto_submit);
         }
-        if let Some((src_idx, harness, use_wt)) = do_fork_session {
-            self.execute_fork_session(src_idx, &harness, use_wt);
+        if let Some((src_idx, harness, use_wt, carry_ctx, open_split)) = do_fork_session {
+            self.execute_fork_session(src_idx, &harness, use_wt, carry_ctx, open_split);
+        }
+        if let Some(slug) = do_queue_send_now {
+            self.dispatch_queued_prompt_now(&slug);
         }
         if let Some(src_idx) = do_prune_worktrees {
             self.prune_fork_worktrees(src_idx);
@@ -4062,12 +4999,14 @@ impl App {
             return;
         }
 
-        // -10. ForkSession modal mouse hover, worktree toggle, prune, click select/fork, cancel
+        // -10. ForkSession modal mouse hover, worktree/handoff/split toggles, prune, click select/fork, cancel
         if let ModalState::ForkSession {
             src_idx,
             harnesses,
             selected,
             use_worktree,
+            carry_context,
+            open_in_split,
             is_git_repo,
             hover_target,
         } = self.modal.clone()
@@ -4081,8 +5020,12 @@ impl App {
                         Some(11)
                     } else if is_git_repo && in_rect(r.worktree_toggle_btn, mouse.column, mouse.row) {
                         Some(12)
-                    } else if is_git_repo && in_rect(r.prune_wt_btn, mouse.column, mouse.row) {
+                    } else if in_rect(r.handoff_toggle_btn, mouse.column, mouse.row) {
                         Some(13)
+                    } else if in_rect(r.split_toggle_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else if is_git_repo && in_rect(r.prune_wt_btn, mouse.column, mouse.row) {
+                        Some(15)
                     } else {
                         None
                     };
@@ -4092,6 +5035,8 @@ impl App {
                             harnesses,
                             selected,
                             use_worktree,
+                            carry_context,
+                            open_in_split,
                             is_git_repo,
                             hover_target: next_hover,
                         };
@@ -4109,18 +5054,48 @@ impl App {
                                 harnesses,
                                 selected,
                                 use_worktree: !use_worktree,
+                                carry_context,
+                                open_in_split,
                                 is_git_repo,
                                 hover_target,
                             };
                         } else {
                             self.set_toast("当前目录不是 Git 仓库，仅支持共享目录分叉");
                         }
+                    } else if in_rect(r.handoff_toggle_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::ForkSession {
+                            src_idx,
+                            harnesses,
+                            selected,
+                            use_worktree,
+                            carry_context: !carry_context,
+                            open_in_split,
+                            is_git_repo,
+                            hover_target,
+                        };
+                    } else if in_rect(r.split_toggle_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::ForkSession {
+                            src_idx,
+                            harnesses,
+                            selected,
+                            use_worktree,
+                            carry_context,
+                            open_in_split: !open_in_split,
+                            is_git_repo,
+                            hover_target,
+                        };
                     } else if is_git_repo && in_rect(r.prune_wt_btn, mouse.column, mouse.row) {
                         self.prune_fork_worktrees(src_idx);
                     } else if in_rect(r.fork_btn, mouse.column, mouse.row) {
                         if let Some(h) = harnesses.get(selected) {
                             self.modal = ModalState::None;
-                            self.execute_fork_session(src_idx, h, use_worktree);
+                            self.execute_fork_session(
+                                src_idx,
+                                h,
+                                use_worktree,
+                                carry_context,
+                                open_in_split,
+                            );
                         }
                     } else if in_rect(r.list, mouse.column, mouse.row) {
                         let idx = (mouse.row - r.list.y) as usize;
@@ -4128,19 +5103,146 @@ impl App {
                             if idx == selected {
                                 let h = harnesses[idx].clone();
                                 self.modal = ModalState::None;
-                                self.execute_fork_session(src_idx, &h, use_worktree);
+                                self.execute_fork_session(
+                                    src_idx,
+                                    &h,
+                                    use_worktree,
+                                    carry_context,
+                                    open_in_split,
+                                );
                             } else {
                                 self.modal = ModalState::ForkSession {
                                     src_idx,
                                     harnesses,
                                     selected: idx,
                                     use_worktree,
+                                    carry_context,
+                                    open_in_split,
                                     is_git_repo,
                                     hover_target,
                                 };
                             }
                         }
                     }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -9.5. PromptQueue modal mouse hover, click buttons, row select, scroll
+        if let ModalState::PromptQueue {
+            session_name,
+            input,
+            selected,
+            scroll,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = prompt_queue_modal_rects(self.last_frame);
+            let len = self.prompt_queues.pending_count(&session_name);
+            let list_h = (r.list.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.enqueue_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if in_rect(r.send_now_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if in_rect(r.pause_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::PromptQueue {
+                            session_name,
+                            input,
+                            selected,
+                            scroll,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if in_rect(r.close_btn, mouse.column, mouse.row)
+                        || !in_rect(r.modal, mouse.column, mouse.row)
+                    {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.enqueue_btn, mouse.column, mouse.row) {
+                        let mut next_input = input;
+                        if !next_input.trim().is_empty() {
+                            if self.prompt_queues.enqueue(&session_name, &next_input, now_secs()) {
+                                let cnt = self.prompt_queues.pending_count(&session_name);
+                                self.set_toast(format!("⏳ 已加入队列（共 {cnt} 条）"));
+                                next_input.clear();
+                            } else {
+                                self.set_toast("队列已满（最多 32 条）");
+                            }
+                        }
+                        self.modal = ModalState::PromptQueue {
+                            session_name,
+                            input: next_input,
+                            selected,
+                            scroll,
+                            hover_target,
+                        };
+                    } else if in_rect(r.send_now_btn, mouse.column, mouse.row) {
+                        self.dispatch_queued_prompt_now(&session_name);
+                    } else if in_rect(r.pause_btn, mouse.column, mouse.row) {
+                        let paused = self.prompt_queues.toggle_pause(&session_name);
+                        self.set_toast(if paused {
+                            "⏸ 已暂停该会话自动排队派发"
+                        } else {
+                            "● 已恢复自动排队派发"
+                        });
+                    } else if in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        if len > 0 {
+                            let _ = self.prompt_queues.remove(&session_name, selected);
+                            let nl = self.prompt_queues.pending_count(&session_name);
+                            self.modal = ModalState::PromptQueue {
+                                session_name,
+                                input,
+                                selected: selected.min(nl.saturating_sub(1)),
+                                scroll,
+                                hover_target,
+                            };
+                        }
+                    } else if in_rect(r.list, mouse.column, mouse.row) {
+                        let idx = scroll + (mouse.row - r.list.y) as usize;
+                        if idx < len {
+                            self.modal = ModalState::PromptQueue {
+                                session_name,
+                                input,
+                                selected: idx,
+                                scroll,
+                                hover_target,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp if scroll > 0 => {
+                    let ns = scroll - 1;
+                    self.modal = ModalState::PromptQueue {
+                        session_name,
+                        input,
+                        selected: selected.min(ns + list_h - 1),
+                        scroll: ns,
+                        hover_target,
+                    };
+                }
+                MouseEventKind::ScrollDown if scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::PromptQueue {
+                        session_name,
+                        input,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        hover_target,
+                    };
                 }
                 _ => {}
             }
@@ -4807,14 +5909,24 @@ impl App {
             kitty_supported,
         } = self.modal
         {
-            let (modal, list_rect, _, shot_btn, refresh_btn, close_btn) =
-                media_modal_rects(self.last_frame);
+            let mr = media_modal_rects(self.last_frame);
+            let modal = mr.modal;
+            let list_rect = mr.list;
+            let shot_btn = mr.shot_btn;
+            let wallpaper_btn = mr.wallpaper_btn;
+            let banner_btn = mr.banner_btn;
+            let refresh_btn = mr.refresh_btn;
+            let close_btn = mr.close_btn;
             let len = self.media_candidates.len();
             let list_h = (list_rect.height as usize).max(1);
             match mouse.kind {
                 MouseEventKind::Moved => {
                     let next_hover = if in_rect(shot_btn, mouse.column, mouse.row) {
                         Some(10)
+                    } else if in_rect(wallpaper_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else if in_rect(banner_btn, mouse.column, mouse.row) {
+                        Some(13)
                     } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                         Some(11)
                     } else if in_rect(close_btn, mouse.column, mouse.row) {
@@ -4838,9 +5950,24 @@ impl App {
                         self.modal = ModalState::None;
                     } else if in_rect(shot_btn, mouse.column, mouse.row) {
                         self.capture_and_preview_screenshot();
+                    } else if in_rect(wallpaper_btn, mouse.column, mouse.row) {
+                        if let Some(cand) = self.media_candidates.get(selected) {
+                            let spec = cand.path.to_string_lossy().to_string();
+                            self.set_wallpaper_spec(&spec);
+                        } else {
+                            self.set_toast("当前无选中图片");
+                        }
+                    } else if in_rect(banner_btn, mouse.column, mouse.row) {
+                        if let Some(cand) = self.media_candidates.get(selected) {
+                            let spec = cand.path.to_string_lossy().to_string();
+                            self.set_banner_spec(&spec);
+                        } else {
+                            self.set_toast("当前无选中图片");
+                        }
                     } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                         self.refresh_media_candidates();
                         self.active_kitty_image = None;
+                        self.media_halfblock = None;
                         self.set_toast(format!(
                             "已刷新图片列表 ({} 张)",
                             self.media_candidates.len()
@@ -5183,14 +6310,22 @@ impl App {
 
         // 2. Settings modal mouse clicks + hover feedback
         if let ModalState::Settings(mut sm) = self.modal.clone() {
-            let (modal, fields, save_btn, cancel_btn) = settings_modal_rects(self.last_frame);
+            let sr = settings_modal_rects(self.last_frame);
+            let modal = sr.modal;
+            let fields = sr.fields;
+            let save_btn = sr.save_btn;
+            let cancel_btn = sr.cancel_btn;
             match mouse.kind {
                 MouseEventKind::Moved => {
                     let mut hovered = None;
                     if in_rect(save_btn, mouse.column, mouse.row) {
-                        hovered = Some(10);
+                        hovered = Some(20);
                     } else if in_rect(cancel_btn, mouse.column, mouse.row) {
-                        hovered = Some(11);
+                        hovered = Some(21);
+                    } else if in_rect(sr.banner_browse_btn, mouse.column, mouse.row) {
+                        hovered = Some(22);
+                    } else if in_rect(sr.wallpaper_browse_btn, mouse.column, mouse.row) {
+                        hovered = Some(23);
                     } else {
                         for (i, r) in fields.iter().enumerate() {
                             if in_rect(*r, mouse.column, mouse.row) {
@@ -5216,6 +6351,18 @@ impl App {
                         self.modal = ModalState::None;
                         return;
                     }
+                    if in_rect(sr.banner_browse_btn, mouse.column, mouse.row) {
+                        sm.field = 7;
+                        self.modal = ModalState::Settings(sm);
+                        self.open_system_image_picker(ImagePickerTarget::Banner);
+                        return;
+                    }
+                    if in_rect(sr.wallpaper_browse_btn, mouse.column, mouse.row) {
+                        sm.field = 8;
+                        self.modal = ModalState::Settings(sm);
+                        self.open_system_image_picker(ImagePickerTarget::Wallpaper);
+                        return;
+                    }
                     for (i, r) in fields.iter().enumerate() {
                         if in_rect(*r, mouse.column, mouse.row) {
                             sm.field = i;
@@ -5234,7 +6381,29 @@ impl App {
                                     NamingMode::Custom => NamingMode::Inherit,
                                 };
                             } else if i == 6 {
-                                sm.theme = next_theme_id(&sm.theme).to_string();
+                                sm.theme = cycle_theme_id(&sm.theme, &self.custom_themes, true);
+                            } else if i == 7
+                                && (sm.banner_image.trim().is_empty()
+                                    || sm
+                                        .banner_image
+                                        .trim()
+                                        .to_ascii_lowercase()
+                                        .starts_with("preset:"))
+                            {
+                                sm.banner_image = next_banner_preset(&sm.banner_image).to_string();
+                            } else if i == 8
+                                && (sm.wallpaper_image.trim().is_empty()
+                                    || sm
+                                        .wallpaper_image
+                                        .trim()
+                                        .to_ascii_lowercase()
+                                        .starts_with("preset:"))
+                            {
+                                sm.wallpaper_image =
+                                    next_wallpaper_preset(&sm.wallpaper_image).to_string();
+                            } else if i == 9 {
+                                sm.wallpaper_opacity =
+                                    next_wallpaper_opacity(sm.wallpaper_opacity);
                             }
                             self.modal = ModalState::Settings(sm);
                             return;
@@ -5357,6 +6526,27 @@ impl App {
                 }
             }
         }
+        if self.dragging_split_divider {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let mp = self.last_areas.main_pane;
+                    if mp.width > 0 {
+                        let rel = mouse.column.saturating_sub(mp.x) as u32;
+                        let pct = ((rel * 100) / mp.width as u32).clamp(25, 75) as u8;
+                        self.split_ratio_pct = pct;
+                    }
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.dragging_split_divider = false;
+                    self.resize_active_pty();
+                    return;
+                }
+                _ => {
+                    self.dragging_split_divider = false;
+                }
+            }
+        }
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
@@ -5386,6 +6576,22 @@ impl App {
                     self.dragging_sidebar = true;
                     return;
                 }
+                if self.split_session_index().is_some()
+                    && self.last_areas.split_divider_x > 0
+                    && mouse.column == self.last_areas.split_divider_x
+                    && mouse.row >= self.last_areas.main_pane.y
+                    && mouse.row < self.last_areas.main_pane.y + self.last_areas.main_pane.height
+                {
+                    self.dragging_split_divider = true;
+                    return;
+                }
+                if self.split_session_index().is_some()
+                    && in_rect(self.last_areas.split_close_btn, mouse.column, mouse.row)
+                {
+                    self.close_split_view();
+                    self.set_toast("已关闭双栏分屏");
+                    return;
+                }
                 if in_rect(self.last_areas.header_toggle_btn, mouse.column, mouse.row) {
                     self.sidebar_visible = !self.sidebar_visible;
                     return;
@@ -5403,6 +6609,17 @@ impl App {
                     return;
                 }
                 if let ActiveView::Session(idx) = self.active_view {
+                    if in_rect(self.last_areas.header_queue_btn, mouse.column, mouse.row) {
+                        let has_q = self
+                            .sessions
+                            .get(idx)
+                            .map(|s| self.prompt_queues.pending_count(&s.meta.name) > 0)
+                            .unwrap_or(false);
+                        if has_q {
+                            self.open_prompt_queue_modal(Some(idx));
+                            return;
+                        }
+                    }
                     if self.active_git_branch.is_some()
                         && in_rect(self.last_areas.header_diff_btn, mouse.column, mouse.row)
                     {
@@ -5501,6 +6718,13 @@ impl App {
                             self.slash_dismissed = true;
                         }
                     }
+                    for (i, r) in self.last_areas.draft_attach_btns.iter().enumerate() {
+                        if i < self.draft_attachments.len() && in_rect(*r, mouse.column, mouse.row) {
+                            let removed = self.draft_attachments.remove(i);
+                            self.set_toast(format!("已移除附件: {}", removed.name));
+                            return;
+                        }
+                    }
                     if in_rect(self.last_areas.draft_harness_btn, mouse.column, mouse.row) {
                         self.cycle_draft_harness();
                         return;
@@ -5536,9 +6760,51 @@ impl App {
                         return;
                     }
                 }
+                if let Some(sec_idx) = self.split_session_index() {
+                    if in_rect(self.last_areas.split_header, mouse.column, mouse.row)
+                        || in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row)
+                    {
+                        self.split_focus_secondary = true;
+                        if self
+                            .sessions
+                            .get(sec_idx)
+                            .map(|s| s.runtime.is_none())
+                            .unwrap_or(false)
+                            && in_rect(
+                                self.last_areas.split_dormant_wake_btn,
+                                mouse.column,
+                                mouse.row,
+                            )
+                        {
+                            self.ensure_session_running(sec_idx, false);
+                            self.resize_active_pty();
+                            return;
+                        }
+                        if in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row) {
+                            let force_select = mouse.modifiers.contains(KeyModifiers::SHIFT);
+                            let child_wants_mouse = self.active_pty_wants_mouse();
+                            if !child_wants_mouse || force_select {
+                                let r = mouse.row - self.last_areas.split_pty_area.y;
+                                let c = mouse.column - self.last_areas.split_pty_area.x;
+                                self.pty_selection = Some(PtySelection {
+                                    start_row: r,
+                                    start_col: c,
+                                    end_row: r,
+                                    end_col: c,
+                                    dragging: true,
+                                });
+                                return;
+                            }
+                            self.pty_selection = None;
+                            self.forward_mouse_to_pty(mouse);
+                        }
+                        return;
+                    }
+                }
                 if matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.pty_area, mouse.column, mouse.row)
                 {
+                    self.split_focus_secondary = false;
                     let force_select = mouse.modifiers.contains(KeyModifiers::SHIFT);
                     let child_wants_mouse = self.active_pty_wants_mouse();
                     if !child_wants_mouse || force_select {
@@ -5568,6 +6834,20 @@ impl App {
                 self.header_diff_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && self.active_git_branch.is_some()
                     && in_rect(self.last_areas.header_diff_btn, mouse.column, mouse.row);
+                self.header_queue_hovered = self
+                    .active_session_index()
+                    .and_then(|i| self.sessions.get(i))
+                    .map(|s| self.prompt_queues.pending_count(&s.meta.name) > 0)
+                    .unwrap_or(false)
+                    && in_rect(self.last_areas.header_queue_btn, mouse.column, mouse.row);
+                self.split_close_hovered = self.split_session_index().is_some()
+                    && in_rect(self.last_areas.split_close_btn, mouse.column, mouse.row);
+                self.split_dormant_wake_hovered = self
+                    .split_session_index()
+                    .and_then(|i| self.sessions.get(i))
+                    .map(|s| s.runtime.is_none())
+                    .unwrap_or(false)
+                    && in_rect(self.last_areas.split_dormant_wake_btn, mouse.column, mouse.row);
                 self.dormant_wake_hovered = matches!(self.active_view, ActiveView::Session(idx) if self.sessions.get(idx).map(|s| s.runtime.is_none()).unwrap_or(false))
                     && in_rect(self.last_areas.dormant_wake_btn, mouse.column, mouse.row);
                 self.sidebar_filter_hover = if self.sidebar_visible {
@@ -5638,7 +6918,7 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(mut sel) = self.pty_selection.filter(|s| s.dragging) {
-                    let pty = self.last_areas.pty_area;
+                    let pty = self.focused_pty_area();
                     if pty.width > 0 && pty.height > 0 {
                         let clamped_col = mouse
                             .column
@@ -5720,7 +7000,7 @@ impl App {
     }
 
     fn active_pty_wants_mouse(&self) -> bool {
-        let ActiveView::Session(idx) = self.active_view else {
+        let Some(idx) = self.focused_session_index() else {
             return false;
         };
         self.sessions
@@ -5732,7 +7012,7 @@ impl App {
     }
 
     fn copy_pty_selection(&mut self, sel: PtySelection) {
-        let ActiveView::Session(idx) = self.active_view else {
+        let Some(idx) = self.focused_session_index() else {
             return;
         };
         let text = self
@@ -5753,10 +7033,16 @@ impl App {
     }
 
     fn forward_mouse_to_pty(&self, mouse: MouseEvent) {
-        let ActiveView::Session(idx) = self.active_view else {
+        let (idx, pty) = if self.split_session_index().is_some()
+            && in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row)
+        {
+            (self.split_session_index(), self.last_areas.split_pty_area)
+        } else {
+            (self.active_session_index(), self.last_areas.pty_area)
+        };
+        let Some(idx) = idx else {
             return;
         };
-        let pty = self.last_areas.pty_area;
         if !in_rect(pty, mouse.column, mouse.row) {
             return;
         }
@@ -5793,7 +7079,14 @@ impl App {
     }
 
     fn handle_pty_scroll(&self, mouse: MouseEvent, up: bool) {
-        let ActiveView::Session(idx) = self.active_view else {
+        let (idx, pty) = if self.split_session_index().is_some()
+            && in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row)
+        {
+            (self.split_session_index(), self.last_areas.split_pty_area)
+        } else {
+            (self.active_session_index(), self.last_areas.pty_area)
+        };
+        let Some(idx) = idx else {
             return;
         };
         let Some(item) = self.sessions.get(idx) else {
@@ -5802,7 +7095,6 @@ impl App {
         let Some(ref rt) = item.runtime else {
             return;
         };
-        let pty = self.last_areas.pty_area;
         if let Ok(mut parser) = rt.parser.lock() {
             let screen = parser.screen();
             if screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None {
@@ -5837,6 +7129,8 @@ impl App {
                     3 => sm.custom_base_url.push_str(&clean_single),
                     4 => sm.custom_model.push_str(&clean_single),
                     5 => sm.custom_api_key_env.push_str(&clean_single),
+                    7 => sm.banner_image.push_str(&clean_single),
+                    8 => sm.wallpaper_image.push_str(&clean_single),
                     _ => {}
                 }
                 return;
@@ -5909,6 +7203,10 @@ impl App {
                 prompt.push_str(&clean_single);
                 return;
             }
+            ModalState::PromptQueue { input, .. } => {
+                input.push_str(&clean_single);
+                return;
+            }
             ModalState::GitDiff {
                 commit_input: Some(msg),
                 ..
@@ -5941,18 +7239,35 @@ impl App {
 
         match self.active_view {
             ActiveView::Draft => {
-                self.draft_history.reset_browse();
-                self.reset_slash_nav();
-                self.draft.insert_str(text);
+                let dropped = extract_pasted_file_paths(text);
+                if !dropped.is_empty() {
+                    let mut added = 0usize;
+                    for p in &dropped {
+                        if self.add_draft_attachment(p, false) {
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.set_toast(format!("已附加 {added} 个文件"));
+                    } else {
+                        self.set_toast("文件已在附件列表中");
+                    }
+                } else {
+                    self.draft_history.reset_browse();
+                    self.reset_slash_nav();
+                    self.draft.insert_str(text);
+                }
             }
-            ActiveView::Session(idx) => {
-                if let Some(item) = self.sessions.get(idx) {
-                    if let Some(ref rt) = item.runtime {
-                        let mut payload = Vec::with_capacity(text.len() + 16);
-                        payload.extend_from_slice(b"\x1b[200~");
-                        payload.extend_from_slice(text.as_bytes());
-                        payload.extend_from_slice(b"\x1b[201~");
-                        rt.write_bytes(&payload);
+            ActiveView::Session(_) => {
+                if let Some(target_idx) = self.focused_session_index() {
+                    if let Some(item) = self.sessions.get(target_idx) {
+                        if let Some(ref rt) = item.runtime {
+                            let mut payload = Vec::with_capacity(text.len() + 16);
+                            payload.extend_from_slice(b"\x1b[200~");
+                            payload.extend_from_slice(text.as_bytes());
+                            payload.extend_from_slice(b"\x1b[201~");
+                            rt.write_bytes(&payload);
+                        }
                     }
                 }
             }
@@ -5964,17 +7279,287 @@ fn in_rect(r: Rect, col: u16, row: u16) -> bool {
     r.width > 0 && r.height > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
 }
 
+fn run_cli_theme(args: &[String]) -> io::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    match sub {
+        "list" | "ls" => {
+            let cfg = QcinConfig::load_or_create();
+            let merged = cfg.merged_custom_themes();
+            let ids = config::all_theme_ids(&merged);
+            let active = cfg.theme.trim().to_ascii_lowercase();
+            for id in ids {
+                let mark = if id == active { "*" } else { " " };
+                let label = resolve_theme_display_name(&id, &merged);
+                let tag = if merged.contains_key(&id) {
+                    "  [DIY]"
+                } else {
+                    ""
+                };
+                println!("{mark} {id:<12} {label}{tag}");
+            }
+            println!("\nthemes dir: {}", QcinConfig::themes_dir().display());
+            Ok(())
+        }
+        "set" => {
+            let Some(raw) = args.get(1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: qcin theme set <id>",
+                ));
+            };
+            let mut cfg = QcinConfig::load_or_create();
+            let merged = cfg.merged_custom_themes();
+            let lower = raw.trim().to_ascii_lowercase();
+            let resolved = if merged.contains_key(&lower) {
+                lower
+            } else {
+                let norm = normalize_theme_id(&lower);
+                if norm != "vivid" || lower == "vivid" || lower == "default" {
+                    norm.to_string()
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("未知主题: {raw}（运行 `qcin theme list` 查看可用主题）"),
+                    ));
+                }
+            };
+            let label = resolve_theme_display_name(&resolved, &merged);
+            cfg.theme = resolved.clone();
+            cfg.save().map_err(io::Error::other)?;
+            println!("主题已切换 -> {resolved} ({label})");
+            Ok(())
+        }
+        "init" | "new" | "diy" => {
+            let name = args.get(1).map(String::as_str).unwrap_or("my-diy");
+            let (id, path) = create_diy_theme_template(name)
+                .map_err(io::Error::other)?;
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.theme = id.clone();
+            cfg.save().map_err(io::Error::other)?;
+            println!("已创建并启用 DIY 主题 [{id}]: {}", path.display());
+            println!("编辑该文件保存后，运行中的 Qcin 将在 1 秒内自动热重载。");
+            Ok(())
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("未知 theme 子命令: {other}（支持: list | set <id> | init [name]）"),
+        )),
+    }
+}
+
+fn run_cli_banner(args: &[String]) -> io::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("show");
+    match sub {
+        "show" | "get" => {
+            let cfg = QcinConfig::load_or_create();
+            let cur = cfg.banner_image.trim();
+            if cur.is_empty() {
+                println!("banner: (none)");
+            } else {
+                println!("banner: {cur}");
+            }
+            println!(
+                "presets: {}",
+                config::BANNER_PRESETS
+                    .iter()
+                    .filter(|p| !p.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            Ok(())
+        }
+        "clear" | "none" | "off" => {
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.banner_image.clear();
+            cfg.save().map_err(io::Error::other)?;
+            println!("启动图已清空（恢复极简模式）");
+            Ok(())
+        }
+        "set" => {
+            let Some(raw) = args.get(1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: qcin banner set <path|preset:cat|preset:crab|preset:bolt|none>",
+                ));
+            };
+            let trimmed = raw.trim();
+            let value = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                String::new()
+            } else if trimmed.to_ascii_lowercase().starts_with("preset:") {
+                let lower = trimmed.to_ascii_lowercase();
+                if !config::BANNER_PRESETS.contains(&lower.as_str()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("未知预设: {trimmed}（可选: preset:cat | preset:crab | preset:bolt）"),
+                    ));
+                }
+                lower
+            } else {
+                let expanded = config::expand_tilde(trimmed);
+                if !expanded.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("找不到启动图文件: {}", expanded.display()),
+                    ));
+                }
+                expanded.to_string_lossy().to_string()
+            };
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.banner_image = value.clone();
+            cfg.save().map_err(io::Error::other)?;
+            if value.is_empty() {
+                println!("启动图已清空（恢复极简模式）");
+            } else {
+                println!("启动图已设置 -> {value}");
+            }
+            Ok(())
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("未知 banner 子命令: {other}（支持: show | set <path|preset:*|none> | clear）"),
+        )),
+    }
+}
+
+fn run_cli_wallpaper(args: &[String]) -> io::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("show");
+    match sub {
+        "show" | "get" => {
+            let cfg = QcinConfig::load_or_create();
+            let cur = cfg.wallpaper_image.trim();
+            if cur.is_empty() {
+                println!("wallpaper: (none)");
+            } else {
+                println!("wallpaper: {cur}");
+            }
+            println!("opacity:   {}%", cfg.wallpaper_opacity.clamp(15, 100));
+            println!(
+                "presets:   {}",
+                WALLPAPER_PRESETS
+                    .iter()
+                    .filter(|p| !p.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            Ok(())
+        }
+        "clear" | "none" | "off" => {
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.wallpaper_image.clear();
+            cfg.save().map_err(io::Error::other)?;
+            println!("壁纸已关闭");
+            Ok(())
+        }
+        "opacity" => {
+            let Some(raw) = args.get(1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: qcin wp opacity <15..100>",
+                ));
+            };
+            let val: u8 = raw.trim().trim_end_matches('%').parse().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, format!("无效融合度数值: {raw}"))
+            })?;
+            let clamped = val.clamp(15, 100);
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.wallpaper_opacity = clamped;
+            cfg.save().map_err(io::Error::other)?;
+            println!("壁纸融合度已设置 -> {clamped}%");
+            Ok(())
+        }
+        "set" => {
+            let Some(raw) = args.get(1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: qcin wp set <path|preset:nebula|preset:wave|preset:sakura|none> [--opacity <15..100>]",
+                ));
+            };
+            let trimmed = raw.trim();
+            let value = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                String::new()
+            } else if trimmed.to_ascii_lowercase().starts_with("preset:") {
+                let lower = trimmed.to_ascii_lowercase();
+                if !WALLPAPER_PRESETS.contains(&lower.as_str()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("未知壁纸预设: {trimmed}（可选: preset:nebula | preset:wave | preset:sakura）"),
+                    ));
+                }
+                lower
+            } else {
+                let expanded = config::expand_tilde(trimmed);
+                if !expanded.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("找不到壁纸文件: {}", expanded.display()),
+                    ));
+                }
+                expanded.to_string_lossy().to_string()
+            };
+            let mut cfg = QcinConfig::load_or_create();
+            cfg.wallpaper_image = value.clone();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--opacity" | "-o" => {
+                        if let Some(o) = args.get(i + 1) {
+                            let val: u8 =
+                                o.trim().trim_end_matches('%').parse().map_err(|_| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        format!("无效融合度数值: {o}"),
+                                    )
+                                })?;
+                            cfg.wallpaper_opacity = val.clamp(15, 100);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            cfg.save().map_err(io::Error::other)?;
+            if value.is_empty() {
+                println!("壁纸已关闭");
+            } else {
+                println!("壁纸已设置 -> {value} ({}%)", cfg.wallpaper_opacity);
+            }
+            Ok(())
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("未知 wp 子命令: {other}（支持: show | set <path|preset:*|none> | opacity <15..100> | clear）"),
+        )),
+    }
+}
+
 fn main() -> io::Result<()> {
     updater::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .first()
-        .map(|a| a == "update" || a == "--update")
-        .unwrap_or(false)
-    {
-        let check_only = args.iter().any(|a| a == "--check" || a == "-c");
-        let force = args.iter().any(|a| a == "--force" || a == "-f");
-        return updater::run_cli_update(check_only, force);
+    if let Some(cmd) = args.first().map(String::as_str) {
+        match cmd {
+            "up" | "u" | "update" | "--update" => {
+                let check_only = args.iter().any(|a| a == "--check" || a == "-c");
+                let force = args.iter().any(|a| a == "--force" || a == "-f");
+                return updater::run_cli_update(check_only, force);
+            }
+            "install" | "setup" => {
+                return updater::run_cli_install();
+            }
+            "theme" => {
+                return run_cli_theme(&args[1..]);
+            }
+            "banner" => {
+                return run_cli_banner(&args[1..]);
+            }
+            "wp" | "wallpaper" => {
+                return run_cli_wallpaper(&args[1..]);
+            }
+            _ => {}
+        }
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("qcin {}", env!("CARGO_PKG_VERSION"));
@@ -5988,13 +7573,19 @@ fn main() -> io::Result<()> {
                qcin <prompt>                     Auto-name & launch a new session immediately\n\
                qcin --dir <path> | qcin .        Attach & open an existing project directory\n\
                qcin --import <path|session-id>   Import an existing Pi/Codex/Claude conversation\n\
-               qcin update [--check] [--force]   Self-update to latest GitHub Release (SHA-256 verified)\n\
+               qcin up|u|update [--check|-f]     Self-update to latest GitHub Release (SHA-256 verified)\n\
+               qcin install                      Install current binary to PATH (~/.local/bin or LocalAppData)\n\
+               qcin theme [list|set <id>|init [name]]   Manage built-in & DIY themes\n\
+               qcin banner [show|set <path|preset:*>|clear]  Manage DIY start-screen banner\n\
+               qcin wp|wallpaper [show|set|opacity|clear]  Manage DIY terminal-blended wallpaper\n\
                qcin -H, --harness <name>         Override default harness (pi/codex/claude/opencode)\n\
                qcin --check | --version | --help\n\
              Config: {}\n\
-             Shortcuts: Alt+P palette | Alt+I import | Alt+T shell | Alt+F find | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
+             Themes: {}\n\
+             Shortcuts: Alt+P palette | Alt+\\ split | Alt+; queue | Alt+Y handoff/worktree | Alt+A attach | Alt+V media | Alt+I import | Alt+T shell | Alt+F find | Alt+N new | Alt+1..9 jump | Alt+Tab MRU | Alt+J/K switch | Alt+/ search | Alt+C copy path | Alt+M harness | Alt+B sidebar | Alt+, settings | Alt+? help | Alt+Q quit",
             env!("CARGO_PKG_VERSION"),
-            QcinConfig::config_path().display()
+            QcinConfig::config_path().display(),
+            QcinConfig::themes_dir().display()
         );
         return Ok(());
     }
@@ -6002,10 +7593,35 @@ fn main() -> io::Result<()> {
         let cfg = QcinConfig::load_or_create();
         let ws = cfg.resolved_workspace_dir();
         let _ = fs::create_dir_all(&ws);
+        let merged = cfg.merged_custom_themes();
+        let banner_label = if cfg.banner_image.trim().is_empty() {
+            "(none)"
+        } else {
+            cfg.banner_image.trim()
+        };
+        let wp_label = if cfg.wallpaper_image.trim().is_empty() {
+            "(none)".to_string()
+        } else {
+            format!(
+                "{} ({}%)",
+                cfg.wallpaper_image.trim(),
+                cfg.wallpaper_opacity.clamp(15, 100)
+            )
+        };
         println!("config:    {}", QcinConfig::config_path().display());
         println!("workspace: {}", ws.display());
         println!("harness:   {}", cfg.default_harness);
-        println!("theme:     {}", theme_display_name(&cfg.theme));
+        println!(
+            "theme:     {} (custom: {})",
+            resolve_theme_display_name(&cfg.theme, &merged),
+            merged.len()
+        );
+        println!("banner:    {banner_label}");
+        println!("wallpaper: {wp_label}");
+        println!(
+            "notify:    {}",
+            if cfg.desktop_notifications { "on" } else { "off" }
+        );
         match cfg.resolve_naming_endpoint(&cfg.default_harness) {
             Some(ep) => println!(
                 "naming:    {} -> {} (model: {})",
@@ -6098,7 +7714,7 @@ fn main() -> io::Result<()> {
         if let Some(rx) = update_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Some(tag)) => {
-                    app.set_toast(format!("↑ 新版本 {tag} 可用 (运行 qcin update 升级)"));
+                    app.set_toast(format!("↑ 新版本 {tag} 可用 (运行 qcin up 升级)"));
                     scheduler.mark_dirty();
                     update_rx = None;
                 }
@@ -6108,6 +7724,59 @@ fn main() -> io::Result<()> {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if let Some(rx) = app.pending_self_update.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    app.set_toast(msg);
+                    app.pending_self_update = None;
+                    scheduler.mark_dirty();
+                }
+                Ok(Err(err)) => {
+                    app.set_toast(format!("更新失败: {err}"));
+                    app.pending_self_update = None;
+                    scheduler.mark_dirty();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    app.set_toast("后台更新线程已退出");
+                    app.pending_self_update = None;
+                    scheduler.mark_dirty();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let picker_event = app.pending_image_picker.as_ref().and_then(|(target, rx)| {
+            match rx.try_recv() {
+                Ok(res) => Some((*target, Ok(res))),
+                Err(mpsc::TryRecvError::Disconnected) => Some((*target, Err(()))),
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        });
+        if let Some((target, ev)) = picker_event {
+            app.pending_image_picker = None;
+            match ev {
+                Ok(Ok(Some(path))) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    match target {
+                        ImagePickerTarget::Wallpaper => {
+                            if let ModalState::Settings(ref mut sm) = app.modal {
+                                sm.wallpaper_image = path_str.clone();
+                            }
+                            app.set_wallpaper_spec(&path_str);
+                        }
+                        ImagePickerTarget::Banner => {
+                            if let ModalState::Settings(ref mut sm) = app.modal {
+                                sm.banner_image = path_str.clone();
+                            }
+                            app.set_banner_spec(&path_str);
+                        }
+                    }
+                }
+                Ok(Ok(None)) => app.set_toast("已取消选择图片"),
+                Ok(Err(e)) => app.set_toast(e),
+                Err(()) => {}
+            }
+            scheduler.mark_dirty();
+        }
         if app.poll_pending_renames() {
             scheduler.mark_dirty();
         }
@@ -6116,9 +7785,13 @@ fn main() -> io::Result<()> {
             ActiveView::Session(idx) => Some(idx),
             ActiveView::Draft => None,
         };
+        let split_idx = app.split_session_index();
+        let now_inst = Instant::now();
         let mut notify_toast: Option<String> = None;
         let mut any_working = false;
+        let mut visible_working = false;
         for (idx, item) in app.sessions.iter_mut().enumerate() {
+            let slug = item.meta.name.clone();
             let prev = item.cached_status;
             let next = item.status();
             if prev != next {
@@ -6126,19 +7799,39 @@ fn main() -> io::Result<()> {
             }
             if next == SessionStatus::Working {
                 any_working = true;
+                if active_idx == Some(idx) || split_idx == Some(idx) {
+                    visible_working = true;
+                }
+                app.working_since.entry(slug.clone()).or_insert(now_inst);
             }
+            let elapsed_done = if prev == SessionStatus::Working && next != SessionStatus::Working {
+                app.working_since.remove(&slug).map(|t| {
+                    let s = t.elapsed().as_secs();
+                    app.last_run_secs.insert(slug.clone(), s);
+                    s
+                })
+            } else {
+                None
+            };
+            let is_visible = active_idx == Some(idx) || split_idx == Some(idx);
             let became_urgent_blocked =
                 prev != SessionStatus::Blocked && next == SessionStatus::Blocked;
-            if active_idx != Some(idx)
-                && (became_urgent_blocked
-                    || (prev == SessionStatus::Working
-                        && matches!(next, SessionStatus::Idle | SessionStatus::Exited)))
+            if became_urgent_blocked
+                || (!is_visible
+                    && prev == SessionStatus::Working
+                    && matches!(next, SessionStatus::Idle | SessionStatus::Exited))
             {
-                item.has_unread = true;
+                if !is_visible {
+                    item.has_unread = true;
+                }
                 let nz_exit = item
                     .runtime
                     .as_ref()
                     .and_then(session::SessionRuntime::last_nonzero_exit_code);
+                let dur_suffix = elapsed_done
+                    .filter(|&s| s >= 2)
+                    .map(|s| format!(" ({})", format_duration_short(s)))
+                    .unwrap_or_default();
                 let tag = match next {
                     SessionStatus::Blocked => {
                         if let Some(code) = nz_exit {
@@ -6151,9 +7844,53 @@ fn main() -> io::Result<()> {
                     SessionStatus::Exited => "× 已退出".to_string(),
                     _ => String::new(),
                 };
-                notify_toast = Some(format!("{tag}: {}", item.meta.display_title()));
-                let _ = write!(io::stdout(), "\x07");
-                let _ = io::stdout().flush();
+                let msg = format!("{tag}{dur_suffix}: {}", item.meta.display_title());
+                if !is_visible {
+                    notify_toast = Some(msg.clone());
+                    let _ = write!(io::stdout(), "\x07");
+                    let _ = io::stdout().flush();
+                } else if became_urgent_blocked {
+                    notify_toast = Some(msg.clone());
+                }
+                if app.config.desktop_notifications
+                    && (became_urgent_blocked
+                        || (!is_visible && elapsed_done.unwrap_or(0) >= 5))
+                    && app.notify_gate.should_notify(&slug, now_inst)
+                {
+                    send_desktop_notification("Qcin", &msg, became_urgent_blocked);
+                }
+            }
+            match app
+                .prompt_queues
+                .poll_ready_dispatch(&slug, next, now_inst, 1200)
+            {
+                QueuePollOutcome::Idle => {}
+                QueuePollOutcome::AutoPaused(reason) => {
+                    notify_toast = Some(format!(
+                        "⏸ 队列已自动暂停 ({}): {reason}",
+                        item.meta.display_title()
+                    ));
+                    scheduler.mark_dirty();
+                }
+                QueuePollOutcome::Dispatch(qitem) => {
+                    if let Some(ref rt) = item.runtime {
+                        let mut payload = Vec::with_capacity(qitem.text.len() + 16);
+                        payload.extend_from_slice(b"\x1b[200~");
+                        payload.extend_from_slice(qitem.text.as_bytes());
+                        payload.extend_from_slice(b"\x1b[201~");
+                        payload.push(b'\r');
+                        rt.write_bytes(&payload);
+                        item.meta.last_active_at = now_secs();
+                        item.cached_status = SessionStatus::Working;
+                        app.working_since.insert(slug.clone(), now_inst);
+                        let rem = app.prompt_queues.pending_count(&slug);
+                        notify_toast = Some(format!(
+                            "⚡ 自动派发队列指令 -> {} (剩余 {rem})",
+                            item.meta.display_title()
+                        ));
+                        scheduler.mark_dirty();
+                    }
+                }
             }
         }
         if let Some(msg) = notify_toast {
@@ -6194,18 +7931,30 @@ fn main() -> io::Result<()> {
         } else {
             app.last_areas = new_areas;
         }
+        if app.active_view == ActiveView::Draft {
+            app.refresh_draft_banner(app.last_areas.main_pane);
+        }
 
+        let timer_sec = if visible_working { now_secs() } else { 0 };
         let active_pty_gen = active_idx
             .and_then(|idx| app.sessions.get(idx))
             .and_then(|item| item.runtime.as_ref())
             .map(session::SessionRuntime::dirty_generation)
             .unwrap_or(0)
             .wrapping_add(
+                split_idx
+                    .and_then(|idx| app.sessions.get(idx))
+                    .and_then(|item| item.runtime.as_ref())
+                    .map(|rt| rt.dirty_generation().wrapping_mul(17))
+                    .unwrap_or(0),
+            )
+            .wrapping_add(
                 app.subshell
                     .as_ref()
                     .map(|s| s.runtime.dirty_generation().wrapping_mul(31))
                     .unwrap_or(0),
-            );
+            )
+            .wrapping_add(timer_sec.wrapping_mul(131));
 
         let naming_ms = app.active_session_index().and_then(|idx| {
             let slug = &app.sessions.get(idx)?.meta.name;
@@ -6225,18 +7974,76 @@ fn main() -> io::Result<()> {
             Instant::now(),
         ) {
             let visible_indices = app.visible_session_indices();
+            if let ModalState::MediaPreview {
+                selected,
+                kitty_supported: false,
+                ..
+            } = app.modal
+            {
+                let preview = media_modal_rects(total).preview;
+                if let Some(cand) = app.media_candidates.get(selected) {
+                    let path = cand.path.clone();
+                    app.ensure_media_halfblock(&path, preview.width, preview.height);
+                } else {
+                    app.media_halfblock = None;
+                }
+            } else {
+                app.media_halfblock = None;
+            }
+            let wp_area = match app.active_view {
+                ActiveView::Draft => {
+                    let mp = app.last_areas.main_pane;
+                    Some(Rect::new(
+                        mp.x,
+                        mp.y.saturating_add(1),
+                        mp.width,
+                        mp.height.saturating_sub(2),
+                    ))
+                }
+                ActiveView::Session(idx)
+                    if app
+                        .sessions
+                        .get(idx)
+                        .map(|s| s.runtime.is_none())
+                        .unwrap_or(false) =>
+                {
+                    Some(app.last_areas.pty_area)
+                }
+                _ => None,
+            };
+            if let Some(area) = wp_area {
+                app.refresh_wallpaper(area);
+            }
             let slash_query = if app.active_view == ActiveView::Draft {
                 active_slash_query(&app.draft.text, app.draft.cursor, app.slash_dismissed)
             } else {
                 None
             };
+            let session_elapsed: HashMap<String, u64> = app
+                .working_since
+                .iter()
+                .map(|(k, t)| (k.clone(), t.elapsed().as_secs()))
+                .collect();
+            let queue_badges = app.prompt_queues.badge_map();
+            let (queue_items, queue_paused, queue_pause_reason) = match &app.modal {
+                ModalState::PromptQueue { session_name, .. } => (
+                    app.prompt_queues.items(session_name),
+                    app.prompt_queues.is_paused(session_name),
+                    app.prompt_queues
+                        .pause_reason(session_name)
+                        .map(str::to_string),
+                ),
+                _ => (Vec::new(), false, None),
+            };
             let mut ime_anchor: Option<(u16, u16)> = None;
             let mut kitty_rect: Option<Rect> = None;
+            let mut kitty_banner_rect: Option<Rect> = None;
             let mut drawn_areas = app.last_areas;
             let _sync_guard = SyncFrameGuard::begin();
             terminal.draw(|frame| {
                 let rs = RenderState {
                     config: &app.config,
+                    custom_themes: &app.custom_themes,
                     sessions: &app.sessions,
                     visible_indices: &visible_indices,
                     session_filter: app.session_filter,
@@ -6250,6 +8057,13 @@ fn main() -> io::Result<()> {
                     sidebar_width: app.sidebar_width,
                     sidebar_scroll: app.sidebar_scroll,
                     draft: &app.draft,
+                    draft_attachments: &app.draft_attachments,
+                    draft_banner: &app.draft_banner,
+                    wallpaper_grid: if wp_area.is_some() {
+                        app.wallpaper_grid.as_ref()
+                    } else {
+                        None
+                    },
                     draft_harness: &app.draft_harness,
                     harness_profile: &app.harness_profile,
                     slash_query,
@@ -6261,7 +8075,18 @@ fn main() -> io::Result<()> {
                     header_sleep_hovered: app.header_sleep_hovered,
                     header_urgent_hovered: app.header_urgent_hovered,
                     header_diff_hovered: app.header_diff_hovered,
+                    header_queue_hovered: app.header_queue_hovered,
                     dormant_wake_hovered: app.dormant_wake_hovered,
+                    split_session: split_idx,
+                    split_focus_secondary: app.split_focus_secondary,
+                    split_ratio_pct: app.split_ratio_pct,
+                    split_close_hovered: app.split_close_hovered,
+                    split_dormant_wake_hovered: app.split_dormant_wake_hovered,
+                    session_elapsed: &session_elapsed,
+                    queue_badges: &queue_badges,
+                    queue_items: &queue_items,
+                    queue_paused,
+                    queue_pause_reason: queue_pause_reason.as_deref(),
                     active_git_branch: app.active_git_branch.as_deref(),
                     subshell: app.subshell.as_ref().map(|s| SubshellRender {
                         title: &s.title,
@@ -6274,6 +8099,7 @@ fn main() -> io::Result<()> {
                     import_candidates: &app.import_candidates,
                     swarm_entries: &app.swarm_entries,
                     media_candidates: &app.media_candidates,
+                    media_halfblock: app.media_halfblock.as_ref().map(|(_, _, _, g)| g),
                     git_diff: &app.git_diff,
                     git_commits: &app.git_commits,
                     git_diff_lines: &app.git_diff_lines,
@@ -6289,9 +8115,63 @@ fn main() -> io::Result<()> {
                 let drawn = draw(frame, &rs);
                 ime_anchor = drawn.ime_anchor;
                 kitty_rect = drawn.kitty_preview_rect;
+                kitty_banner_rect = drawn.kitty_banner_rect;
                 drawn_areas = drawn;
             })?;
             app.last_areas = drawn_areas;
+            app.resize_active_pty();
+            if let Some(vp) = kitty_banner_rect {
+                let target = match &app.draft_banner {
+                    RenderedBanner::KittyFile { path, .. } => Some(path.clone()),
+                    _ => None,
+                };
+                match target {
+                    Some(path) => {
+                        if app.active_kitty_banner.as_ref() != Some(&(path.clone(), vp)) {
+                            let mut stdout = io::stdout();
+                            let del = build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID);
+                            let _ = write!(stdout, "{del}");
+                            match load_kitty_image_sequence(
+                                &path,
+                                KITTY_BANNER_IMAGE_ID,
+                                vp.width,
+                                vp.height,
+                            ) {
+                                Ok(seq) => {
+                                    let _ = execute!(stdout, crossterm::cursor::MoveTo(vp.x, vp.y));
+                                    let _ = write!(stdout, "{seq}");
+                                    let _ = stdout.flush();
+                                    app.active_kitty_banner = Some((path, vp));
+                                }
+                                Err(_) => {
+                                    let _ = stdout.flush();
+                                    app.active_kitty_banner = None;
+                                }
+                            }
+                        }
+                    }
+                    None if app.active_kitty_banner.is_some() => {
+                        let mut stdout = io::stdout();
+                        let _ = write!(
+                            stdout,
+                            "{}",
+                            build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID)
+                        );
+                        let _ = stdout.flush();
+                        app.active_kitty_banner = None;
+                    }
+                    None => {}
+                }
+            } else if app.active_kitty_banner.is_some() {
+                let mut stdout = io::stdout();
+                let _ = write!(
+                    stdout,
+                    "{}",
+                    build_kitty_delete_sequence(KITTY_BANNER_IMAGE_ID)
+                );
+                let _ = stdout.flush();
+                app.active_kitty_banner = None;
+            }
             if let Some(vp) = kitty_rect {
                 let target = match app.modal {
                     ModalState::MediaPreview {
@@ -6307,7 +8187,7 @@ fn main() -> io::Result<()> {
                             let mut stdout = io::stdout();
                             let del = build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID);
                             let _ = write!(stdout, "{del}");
-                            match load_kitty_png_sequence(
+                            match load_kitty_image_sequence(
                                 &path,
                                 KITTY_PREVIEW_IMAGE_ID,
                                 vp.width,
@@ -6350,7 +8230,9 @@ fn main() -> io::Result<()> {
         let poll_ms = RenderScheduler::poll_timeout(
             any_working,
             !app.pending_renames.is_empty(),
-            toast.is_some(),
+            toast.is_some()
+                || app.pending_image_picker.is_some()
+                || app.prompt_queues.has_any_active_idle_wait(),
         );
         if event::poll(poll_ms)? {
             loop {
@@ -6821,6 +8703,35 @@ mod tests {
     fn sync_frame_sequences_match_dec_mode_2026_spec() {
         assert_eq!(DEC_SYNC_BEGIN, b"\x1b[?2026h");
         assert_eq!(DEC_SYNC_END, b"\x1b[?2026l");
+    }
+
+    #[test]
+    fn draft_attachment_dedup_and_harness_dispatch_integration() {
+        let dir = std::env::temp_dir().join(format!(
+            "qcin-main-att-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("shot.png");
+        fs::write(
+            &img,
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde",
+        )
+        .unwrap();
+        let att = make_draft_attachment(&img, false).expect("attachment");
+        assert!(att.is_image);
+        assert_eq!(att.dimensions, Some((1, 1)));
+        let (args, prompt) = compose_harness_launch_args_and_prompt(
+            harness::HarnessKind::Codex,
+            &dir,
+            "看看这张图",
+            &[att],
+        );
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "-i");
+        assert_eq!(prompt, "看看这张图");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

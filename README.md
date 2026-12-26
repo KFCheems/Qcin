@@ -12,7 +12,7 @@
 <p>
   <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 官网与发布下载页</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.11 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.12 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-安装与快速上手"><strong>⚡ 快速安装</strong></a>
   &nbsp;·&nbsp;
@@ -94,7 +94,7 @@
 
 ### 方式一：下载预编译系统安装器（推荐）
 
-前往 **[Latest Release (v0.5.11)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
+前往 **[Latest Release (v0.5.12)](https://github.com/KFCheems/Qcin/releases/latest)** 直接下载对应系统的预编译安装器（均附带便携包与 `SHA256SUMS.txt` 校验）：
 
 | 平台 | 架构 | 原生安装器（推荐） | 免安装便携包 |
 | --- | --- | --- | --- |
@@ -103,16 +103,22 @@
 | **Linux (Ubuntu/Debian)** | `x86_64` | `qcin-linux-x86_64.deb`（`sudo apt install ./qcin-linux-x86_64.deb`） | `qcin-linux-x86_64.tar.gz` |
 | **Linux (Fedora/RHEL)** | `x86_64` | `qcin-linux-x86_64.rpm`（`sudo dnf install ./qcin-linux-x86_64.rpm`） | `qcin-linux-x86_64.tar.gz` |
 
-或使用终端一行命令自动下载安装最新版本：
+或使用超短命令一键自动安装 / 更新最新版本（自动校验 SHA-256 与配置 PATH）：
 
 ```bash
 # Linux / macOS
-curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh
+curl -fsSL https://kfcheems.github.io/Qcin/i | sh
+
+# 短命令：自动更新 / DIY 主题 / 启动图 / 壁纸
+qcin up           # 更新至最新版本（别名: qcin u）
+qcin theme init   # 创建并启用 DIY 主题模板
+qcin banner set preset:cat
+qcin wp set preset:nebula --opacity 60
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://kfcheems.github.io/Qcin/install.ps1 | iex
+irm https://kfcheems.github.io/Qcin/i.ps1 | iex
 ```
 
 ### 方式二：从源码编译
@@ -143,8 +149,21 @@ qcin --dir ~/workspace/my-repo -H codex
 # 导入指定的 Pi / Codex / Claude 历史对话（支持 .jsonl 路径或 Session ID）
 qcin --import <path|session-id>
 
-# 一键自更新到最新 Release（三端支持，Windows 自动 .exe.old 热替换 + SHA-256 校验）
-qcin update
+# 一键自更新到最新 Release（支持短命令 `qcin up` / `qcin u`，Windows 自动热替换）
+qcin up
+
+# 自动安装到系统用户 PATH 目录
+qcin install
+
+# 查看 / 切换 / 创建 DIY 主题（支持 ~/.config/qcin/themes/*.toml 实时热重载）
+qcin theme list
+qcin theme set cyberpunk
+qcin theme init neon
+
+# 设置自定义启动图（支持 PNG/JPG/BMP/TXT ASCII 或 preset:cat / preset:crab / preset:bolt）
+qcin banner set preset:crab
+qcin banner set ~/Pictures/logo.png
+qcin banner clear
 ```
 
 ---
@@ -160,6 +179,9 @@ qcin update
 | `Alt+↑` / `Alt+↓` / `[◀ 历史]` | 草稿态翻阅最近 50 条持久化历史提示词（保留未发送草稿） |
 | `Alt+P` | 打开全局模糊命令面板（中英文模糊搜索全部操作与会话，支持鼠键操作） |
 | `Alt+T` / 点击 `[ >_Shell ]` | 在当前会话目录弹出 / 关闭临时本机子 Shell（不中断运行中的 Agent） |
+| `Alt+\` / `Alt+[ ]` | 开启/关闭左右双栏实时分屏对比 · 调整分屏比例（支持拖拽分隔线） |
+| `Alt+;` | 打开当前会话自动排队队列（空闲 1.2s 自动派发，待确认/报错自动暂停） |
+| `Alt+Y` | 分叉新 Agent（可选 Git Worktree 隔离、`[c]` 携带上下文接力、`[s]` 右侧分屏打开） |
 | `Alt+I` | 导入已有对话（自动扫描本地 Pi/Codex/Claude 历史会话，或粘贴 `.jsonl` / Session ID） |
 | `Alt+F` | 搜索当前会话 2000 行终端回滚输出，支持一键跳转回滚与 OSC 52 复制命中行 |
 | `Alt+N` / 点击 `+ New Session` | 新建草稿会话（旧会话在后台 PTY 继续运行，随时可切回） |

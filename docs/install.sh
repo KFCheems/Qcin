@@ -2,7 +2,20 @@
 set -eu
 
 REPO="KFCheems/Qcin"
-INSTALL_DIR="${QCIN_INSTALL_DIR:-$HOME/.local/bin}"
+
+if [ -n "${QCIN_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$QCIN_INSTALL_DIR"
+elif command -v qcin >/dev/null 2>&1; then
+  EXISTING_BIN="$(command -v qcin)"
+  EXISTING_DIR="$(dirname "$EXISTING_BIN")"
+  if [ -w "$EXISTING_DIR" ]; then
+    INSTALL_DIR="$EXISTING_DIR"
+  else
+    INSTALL_DIR="$HOME/.local/bin"
+  fi
+else
+  INSTALL_DIR="$HOME/.local/bin"
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -26,11 +39,25 @@ case "$OS" in
     ;;
 esac
 
+LATEST_TAG=""
+if command -v curl >/dev/null 2>&1; then
+  LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+
+if [ "${QCIN_FORCE:-0}" != "1" ] && [ -n "$LATEST_TAG" ] && [ -x "${INSTALL_DIR}/qcin" ]; then
+  CUR_VER="$("${INSTALL_DIR}/qcin" --version 2>/dev/null | awk '{print $2}' || true)"
+  LATEST_VER="${LATEST_TAG#v}"
+  if [ -n "$CUR_VER" ] && [ "$CUR_VER" = "$LATEST_VER" ]; then
+    echo "Qcin is already up to date (${LATEST_TAG}) at ${INSTALL_DIR}/qcin"
+    exit 0
+  fi
+fi
+
 BASE_URL="https://github.com/${REPO}/releases/latest/download"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "Downloading ${ASSET} from ${REPO}..."
+echo "Installing Qcin ${LATEST_TAG:-latest} (${ASSET})..."
 curl -fL --progress-bar "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
 if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
@@ -62,7 +89,14 @@ echo "Installed Qcin to ${INSTALL_DIR}/qcin"
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *)
-    echo "Note: add ${INSTALL_DIR} to your PATH, e.g.:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    for RC in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+      if [ -f "$RC" ] && ! grep -qsF "${INSTALL_DIR}" "$RC"; then
+        printf '\nexport PATH="%s:$PATH"\n' "${INSTALL_DIR}" >> "$RC"
+        echo "Added ${INSTALL_DIR} to ${RC}"
+      fi
+    done
+    echo "Restart your shell or run: export PATH=\"${INSTALL_DIR}:\$PATH\""
     ;;
 esac
+
+echo "Tip: run 'qcin up' anytime to auto-update."

@@ -1,8 +1,16 @@
-use crate::config::{format_short_path, normalize_theme_id, NamingMode, PromptSnippet, QcinConfig};
+use crate::config::{
+    format_short_path, normalize_theme_id, parse_hex_rgb, CustomThemeConfig, NamingMode,
+    PromptSnippet, QcinConfig,
+};
 use crate::gitdiff::{GitCommitEntry, GitDiffSnapshot};
 use crate::harness::{filter_slash_commands, HarnessProfile};
 use crate::input::DraftInput;
-use crate::media::{format_bytes_short, MediaCandidate};
+use crate::media::{
+    fit_kitty_dims, format_bytes_short, DraftAttachment, HalfBlockGrid, MediaCandidate,
+    RenderedBanner,
+};
+use crate::notify::format_duration_short;
+use crate::queue::QueuedPrompt;
 use crate::session::{
     expand_tilde_path, filter_importable_conversations, format_relative_time,
     search_scrollback_lines, DirCandidate, ExtractedCodeBlock, ImportableConversation,
@@ -15,6 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
@@ -135,6 +144,106 @@ impl ThemePalette {
             text_muted: Color::Rgb(88, 110, 117),
         }
     }
+
+    pub const fn cyberpunk() -> Self {
+        Self {
+            bg_panel: Color::Rgb(11, 10, 20),
+            bg_surface: Color::Rgb(22, 16, 36),
+            bg_header: Color::Rgb(17, 13, 29),
+            bg_selected: Color::Rgb(44, 24, 66),
+            border_dim: Color::Rgb(86, 46, 118),
+            border_active: Color::Rgb(255, 220, 0),
+            accent_cyan: Color::Rgb(0, 245, 212),
+            accent_violet: Color::Rgb(191, 90, 242),
+            accent_pink: Color::Rgb(255, 42, 133),
+            status_working: Color::Rgb(0, 245, 160),
+            status_blocked: Color::Rgb(255, 214, 10),
+            status_idle: Color::Rgb(0, 194, 255),
+            status_dormant: Color::Rgb(120, 100, 148),
+            text_main: Color::Rgb(245, 244, 255),
+            text_muted: Color::Rgb(154, 138, 184),
+        }
+    }
+
+    pub const fn matrix() -> Self {
+        Self {
+            bg_panel: Color::Rgb(6, 12, 8),
+            bg_surface: Color::Rgb(10, 22, 14),
+            bg_header: Color::Rgb(8, 17, 11),
+            bg_selected: Color::Rgb(18, 46, 26),
+            border_dim: Color::Rgb(28, 76, 42),
+            border_active: Color::Rgb(57, 255, 120),
+            accent_cyan: Color::Rgb(57, 255, 120),
+            accent_violet: Color::Rgb(0, 214, 143),
+            accent_pink: Color::Rgb(255, 92, 92),
+            status_working: Color::Rgb(118, 255, 122),
+            status_blocked: Color::Rgb(218, 255, 92),
+            status_idle: Color::Rgb(52, 211, 153),
+            status_dormant: Color::Rgb(64, 110, 78),
+            text_main: Color::Rgb(206, 255, 216),
+            text_muted: Color::Rgb(92, 156, 112),
+        }
+    }
+
+    pub const fn sakura() -> Self {
+        Self {
+            bg_panel: Color::Rgb(26, 18, 26),
+            bg_surface: Color::Rgb(38, 26, 38),
+            bg_header: Color::Rgb(32, 22, 33),
+            bg_selected: Color::Rgb(62, 40, 60),
+            border_dim: Color::Rgb(104, 72, 98),
+            border_active: Color::Rgb(255, 154, 194),
+            accent_cyan: Color::Rgb(255, 154, 194),
+            accent_violet: Color::Rgb(216, 160, 255),
+            accent_pink: Color::Rgb(255, 107, 150),
+            status_working: Color::Rgb(152, 232, 186),
+            status_blocked: Color::Rgb(255, 214, 153),
+            status_idle: Color::Rgb(166, 206, 255),
+            status_dormant: Color::Rgb(142, 118, 138),
+            text_main: Color::Rgb(252, 238, 246),
+            text_muted: Color::Rgb(178, 148, 172),
+        }
+    }
+
+    pub const fn nord() -> Self {
+        Self {
+            bg_panel: Color::Rgb(46, 52, 64),
+            bg_surface: Color::Rgb(59, 66, 82),
+            bg_header: Color::Rgb(42, 47, 58),
+            bg_selected: Color::Rgb(67, 76, 94),
+            border_dim: Color::Rgb(76, 86, 106),
+            border_active: Color::Rgb(136, 192, 208),
+            accent_cyan: Color::Rgb(136, 192, 208),
+            accent_violet: Color::Rgb(180, 142, 173),
+            accent_pink: Color::Rgb(191, 97, 106),
+            status_working: Color::Rgb(163, 190, 140),
+            status_blocked: Color::Rgb(235, 203, 139),
+            status_idle: Color::Rgb(129, 161, 193),
+            status_dormant: Color::Rgb(108, 118, 138),
+            text_main: Color::Rgb(236, 239, 244),
+            text_muted: Color::Rgb(160, 170, 188),
+        }
+    }
+
+    pub const fn monochrome() -> Self {
+        Self {
+            bg_panel: Color::Rgb(14, 14, 14),
+            bg_surface: Color::Rgb(26, 26, 26),
+            bg_header: Color::Rgb(20, 20, 20),
+            bg_selected: Color::Rgb(44, 44, 44),
+            border_dim: Color::Rgb(68, 68, 68),
+            border_active: Color::Rgb(220, 220, 220),
+            accent_cyan: Color::Rgb(232, 232, 232),
+            accent_violet: Color::Rgb(176, 176, 176),
+            accent_pink: Color::Rgb(240, 112, 112),
+            status_working: Color::Rgb(152, 224, 152),
+            status_blocked: Color::Rgb(238, 206, 122),
+            status_idle: Color::Rgb(168, 192, 218),
+            status_dormant: Color::Rgb(102, 102, 102),
+            text_main: Color::Rgb(240, 240, 240),
+            text_muted: Color::Rgb(132, 132, 132),
+        }
+    }
 }
 
 pub fn theme_palette(name: &str) -> ThemePalette {
@@ -143,6 +252,11 @@ pub fn theme_palette(name: &str) -> ThemePalette {
         "catppuccin" => ThemePalette::catppuccin(),
         "gruvbox" => ThemePalette::gruvbox(),
         "solarized" => ThemePalette::solarized(),
+        "cyberpunk" => ThemePalette::cyberpunk(),
+        "matrix" => ThemePalette::matrix(),
+        "sakura" => ThemePalette::sakura(),
+        "nord" => ThemePalette::nord(),
+        "monochrome" => ThemePalette::monochrome(),
         _ => ThemePalette::vivid(),
     }
 }
@@ -153,8 +267,71 @@ pub fn theme_display_name(name: &str) -> &'static str {
         "catppuccin" => "catppuccin (Catppuccin Mocha 摩卡)",
         "gruvbox" => "gruvbox (Gruvbox Dark 复古暖暗)",
         "solarized" => "solarized (Solarized Light 日光浅色)",
+        "cyberpunk" => "cyberpunk (赛博霓虹 2077)",
+        "matrix" => "matrix (黑客帝国磷光绿)",
+        "sakura" => "sakura (夜樱微光)",
+        "nord" => "nord (北欧冰霜)",
+        "monochrome" => "monochrome (极简禅意黑白)",
         _ => "vivid (Vivid Dark 默认高对比)",
     }
+}
+
+pub fn resolve_theme_palette(
+    name: &str,
+    custom: &BTreeMap<String, CustomThemeConfig>,
+) -> ThemePalette {
+    let key = name.trim().to_ascii_lowercase();
+    let Some(ct) = custom.get(&key) else {
+        return theme_palette(name);
+    };
+    let mut p = theme_palette(ct.base.as_deref().unwrap_or("vivid"));
+    let apply = |slot: &mut Color, raw: &Option<String>| {
+        if let Some(s) = raw.as_deref() {
+            if let Some((r, g, b)) = parse_hex_rgb(s) {
+                *slot = Color::Rgb(r, g, b);
+            }
+        }
+    };
+    apply(&mut p.bg_panel, &ct.bg_panel);
+    apply(&mut p.bg_surface, &ct.bg_surface);
+    apply(&mut p.bg_header, &ct.bg_header);
+    apply(&mut p.bg_selected, &ct.bg_selected);
+    apply(&mut p.border_dim, &ct.border_dim);
+    apply(&mut p.border_active, &ct.border_active);
+    apply(&mut p.accent_cyan, &ct.accent_cyan);
+    apply(&mut p.accent_violet, &ct.accent_violet);
+    apply(&mut p.accent_pink, &ct.accent_pink);
+    apply(&mut p.status_working, &ct.status_working);
+    apply(&mut p.status_blocked, &ct.status_blocked);
+    apply(&mut p.status_idle, &ct.status_idle);
+    apply(&mut p.status_dormant, &ct.status_dormant);
+    apply(&mut p.text_main, &ct.text_main);
+    apply(&mut p.text_muted, &ct.text_muted);
+    p
+}
+
+pub fn color_to_rgb(c: Color) -> (u8, u8, u8) {
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (16, 18, 26),
+    }
+}
+
+pub fn resolve_theme_display_name(
+    name: &str,
+    custom: &BTreeMap<String, CustomThemeConfig>,
+) -> String {
+    let key = name.trim().to_ascii_lowercase();
+    if let Some(ct) = custom.get(&key) {
+        if let Some(ref label) = ct.name {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                return format!("{key} ({trimmed})");
+            }
+        }
+        return format!("{key} (DIY 自定义)");
+    }
+    theme_display_name(name).to_string()
 }
 
 thread_local! {
@@ -240,8 +417,19 @@ pub enum PaletteAction {
     ForkActive,
     OpenCodeBlocks,
     ToggleSubshell,
+    ToggleSplitView,
+    SwapSplitPanes,
+    OpenPromptQueue,
+    HandoffActive,
+    ToggleNotifications,
     CycleHarness,
     CycleTheme,
+    CreateDiyTheme,
+    CycleBannerPreset,
+    CycleWallpaperPreset,
+    PickWallpaperFile,
+    CycleWallpaperOpacity,
+    SelfUpdate,
     CycleSessionFilter,
     ReloadConfig,
     CopyPath,
@@ -369,9 +557,23 @@ pub enum ModalState {
         selected: usize,
         /// true = create isolated Git Worktree (`git worktree add`), false = shared directory
         use_worktree: bool,
+        /// true = carry source session context brief into the forked harness
+        carry_context: bool,
+        /// true = keep source visible and open forked session in right split pane
+        open_in_split: bool,
         /// Whether the source session directory is inside a Git repo
         is_git_repo: bool,
-        /// Some(10) = fork btn, Some(11) = cancel btn, Some(12) = worktree toggle, Some(13) = prune orphan WT
+        /// Some(10) = fork btn, Some(11) = cancel btn, Some(12) = worktree toggle,
+        /// Some(13) = handoff toggle, Some(14) = split toggle, Some(15) = prune orphan WT
+        hover_target: Option<u8>,
+    },
+    PromptQueue {
+        session_name: String,
+        input: String,
+        selected: usize,
+        scroll: usize,
+        /// Some(10) = enqueue, Some(11) = send now, Some(12) = pause/resume,
+        /// Some(13) = delete, Some(14) = close
         hover_target: Option<u8>,
     },
     CodeBlocks {
@@ -608,6 +810,72 @@ pub fn filter_palette_entries(
             action: PaletteAction::CycleTheme,
         },
         PaletteEntry {
+            label: "生成 DIY 自定义主题模板 (Create DIY Theme)".to_string(),
+            hint: "TOML".to_string(),
+            category: "操作",
+            action: PaletteAction::CreateDiyTheme,
+        },
+        PaletteEntry {
+            label: "切换启动图预设 (Banner: cat/crab/bolt/none)".to_string(),
+            hint: "Banner".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleBannerPreset,
+        },
+        PaletteEntry {
+            label: "切换壁纸预设 (Wallpaper: nebula/wave/sakura/none)".to_string(),
+            hint: "Wallpaper".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleWallpaperPreset,
+        },
+        PaletteEntry {
+            label: "开启 / 关闭双栏分屏对比 (Toggle Split View)".to_string(),
+            hint: "Alt+\\".to_string(),
+            category: "操作",
+            action: PaletteAction::ToggleSplitView,
+        },
+        PaletteEntry {
+            label: "交换左右分屏会话 (Swap Split Panes)".to_string(),
+            hint: "Split".to_string(),
+            category: "操作",
+            action: PaletteAction::SwapSplitPanes,
+        },
+        PaletteEntry {
+            label: "打开会话自动排队队列 (Prompt Queue)".to_string(),
+            hint: "Alt+;".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenPromptQueue,
+        },
+        PaletteEntry {
+            label: "跨引擎上下文接力分叉 (Handoff to Another Harness)".to_string(),
+            hint: "Handoff".to_string(),
+            category: "操作",
+            action: PaletteAction::HandoffActive,
+        },
+        PaletteEntry {
+            label: "开启 / 关闭桌面完成通知 (Toggle Desktop Notifications)".to_string(),
+            hint: "Notify".to_string(),
+            category: "操作",
+            action: PaletteAction::ToggleNotifications,
+        },
+        PaletteEntry {
+            label: "从文件管理器选择壁纸 (Browse Wallpaper Image)".to_string(),
+            hint: "Open".to_string(),
+            category: "操作",
+            action: PaletteAction::PickWallpaperFile,
+        },
+        PaletteEntry {
+            label: "调节壁纸融合度 (Wallpaper Opacity 35/55/75/90%)".to_string(),
+            hint: "WP %".to_string(),
+            category: "操作",
+            action: PaletteAction::CycleWallpaperOpacity,
+        },
+        PaletteEntry {
+            label: "检查并自动更新 Qcin (Self Update)".to_string(),
+            hint: "qcin up".to_string(),
+            category: "操作",
+            action: PaletteAction::SelfUpdate,
+        },
+        PaletteEntry {
             label: "切换会话筛选分组 (全部/活跃/置顶)".to_string(),
             hint: "Alt+G".to_string(),
             category: "操作",
@@ -807,7 +1075,7 @@ pub fn filter_snippets<'a>(snippets: &'a [PromptSnippet], query: &str) -> Vec<&'
     scored.into_iter().map(|(_, _, s)| s).collect()
 }
 
-pub const CONTEXT_MENU_COUNT: usize = 10;
+pub const CONTEXT_MENU_COUNT: usize = 11;
 
 pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CONTEXT_MENU_COUNT] {
     [
@@ -824,6 +1092,7 @@ pub fn context_menu_labels(pinned: bool, is_external: bool) -> [&'static str; CO
         "休眠释放内存 (Sleep · Z)",
         "导出为 Markdown (Export · E)",
         "同目录分叉新 Agent (Fork · F)",
+        "分屏对比打开 (Split · V)",
         if is_external {
             "从列表移除 (Unlink)"
         } else {
@@ -892,22 +1161,49 @@ pub fn confirm_delete_rects(frame: Rect) -> (Rect, Rect, Rect) {
     (modal, confirm_btn, cancel_btn)
 }
 
-pub fn settings_modal_rects(frame: Rect) -> (Rect, [Rect; 7], Rect, Rect) {
-    let modal = centered_rect(78, 72, frame);
+pub struct SettingsModalRects {
+    pub modal: Rect,
+    pub fields: [Rect; 10],
+    pub banner_browse_btn: Rect,
+    pub wallpaper_browse_btn: Rect,
+    pub save_btn: Rect,
+    pub cancel_btn: Rect,
+}
+
+pub fn settings_modal_rects(frame: Rect) -> SettingsModalRects {
+    let modal = centered_rect(80, 84, frame);
     let inner_x = modal.x + 1;
     let inner_w = modal.width.saturating_sub(2);
-    let mut fields = [Rect::default(); 7];
-    let step: u16 = if modal.height >= 19 { 2 } else { 1 };
+    let mut fields = [Rect::default(); 10];
+    let step: u16 = if modal.height >= 27 { 2 } else { 1 };
     for (i, slot) in fields.iter_mut().enumerate() {
         let fy = modal.y + 2 + (i as u16) * step;
         if fy < modal.y + modal.height.saturating_sub(3) {
             *slot = Rect::new(inner_x, fy, inner_w, 1);
         }
     }
+    let browse_rect = |r: Rect| -> Rect {
+        if r.height > 0 && r.width >= 32 {
+            let bw: u16 = 14;
+            let bx = r.x + r.width.saturating_sub(bw + 1);
+            Rect::new(bx, r.y, bw, 1)
+        } else {
+            Rect::default()
+        }
+    };
+    let banner_browse_btn = browse_rect(fields[7]);
+    let wallpaper_browse_btn = browse_rect(fields[8]);
     let btn_y = modal.y + modal.height.saturating_sub(2);
     let save_btn = Rect::new(modal.x + 3, btn_y, 17.min(inner_w), 1);
     let cancel_btn = Rect::new(save_btn.x + save_btn.width + 3, btn_y, 15.min(inner_w), 1);
-    (modal, fields, save_btn, cancel_btn)
+    SettingsModalRects {
+        modal,
+        fields,
+        banner_browse_btn,
+        wallpaper_browse_btn,
+        save_btn,
+        cancel_btn,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -920,7 +1216,11 @@ pub struct SettingsModal {
     pub custom_model: String,
     pub custom_api_key_env: String,
     pub theme: String,
-    /// Some(0..=6) = field row hover, Some(10) = save btn, Some(11) = cancel btn
+    pub banner_image: String,
+    pub wallpaper_image: String,
+    pub wallpaper_opacity: u8,
+    /// Some(0..=9) = field row hover, Some(20) = save, Some(21) = cancel,
+    /// Some(22) = banner browse btn, Some(23) = wallpaper browse btn
     pub hover_target: Option<u8>,
 }
 
@@ -934,13 +1234,16 @@ impl SettingsModal {
             custom_base_url: cfg.naming.custom_base_url.clone(),
             custom_model: cfg.naming.custom_model.clone(),
             custom_api_key_env: cfg.naming.custom_api_key_env.clone(),
-            theme: normalize_theme_id(&cfg.theme).to_string(),
+            theme: cfg.theme.clone(),
+            banner_image: cfg.banner_image.clone(),
+            wallpaper_image: cfg.wallpaper_image.clone(),
+            wallpaper_opacity: cfg.wallpaper_opacity,
             hover_target: None,
         }
     }
 
     pub fn field_count() -> usize {
-        7
+        10
     }
 }
 
@@ -1019,6 +1322,7 @@ impl PtySelection {
 
 pub struct RenderState<'a> {
     pub config: &'a QcinConfig,
+    pub custom_themes: &'a BTreeMap<String, CustomThemeConfig>,
     pub sessions: &'a [SessionItem],
     pub visible_indices: &'a [usize],
     pub session_filter: SessionFilter,
@@ -1032,6 +1336,9 @@ pub struct RenderState<'a> {
     pub sidebar_width: u16,
     pub sidebar_scroll: usize,
     pub draft: &'a DraftInput,
+    pub draft_attachments: &'a [DraftAttachment],
+    pub draft_banner: &'a RenderedBanner,
+    pub wallpaper_grid: Option<&'a HalfBlockGrid>,
     pub draft_harness: &'a str,
     pub harness_profile: &'a HarnessProfile,
     pub slash_query: Option<&'a str>,
@@ -1043,7 +1350,18 @@ pub struct RenderState<'a> {
     pub header_sleep_hovered: bool,
     pub header_urgent_hovered: bool,
     pub header_diff_hovered: bool,
+    pub header_queue_hovered: bool,
     pub dormant_wake_hovered: bool,
+    pub split_session: Option<usize>,
+    pub split_focus_secondary: bool,
+    pub split_ratio_pct: u8,
+    pub split_close_hovered: bool,
+    pub split_dormant_wake_hovered: bool,
+    pub session_elapsed: &'a HashMap<String, u64>,
+    pub queue_badges: &'a HashMap<String, (usize, bool)>,
+    pub queue_items: &'a [QueuedPrompt],
+    pub queue_paused: bool,
+    pub queue_pause_reason: Option<&'a str>,
     pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
     pub pty_selection: Option<PtySelection>,
@@ -1051,6 +1369,7 @@ pub struct RenderState<'a> {
     pub import_candidates: &'a [ImportableConversation],
     pub swarm_entries: &'a [SwarmEntry],
     pub media_candidates: &'a [MediaCandidate],
+    pub media_halfblock: Option<&'a HalfBlockGrid>,
     pub git_diff: &'a GitDiffSnapshot,
     pub git_commits: &'a [GitCommitEntry],
     pub git_diff_lines: &'a [String],
@@ -1068,9 +1387,11 @@ pub struct RenderState<'a> {
 pub struct DraftGeometry {
     pub top_bar: Rect,
     pub bottom_bar: Rect,
+    pub banner_area: Option<Rect>,
     pub title_row: Option<Rect>,
     pub card: Rect,
     pub text_area: Rect,
+    pub attachments_row: Option<Rect>,
     pub footer_area: Rect,
     pub harness_btn: Rect,
     pub hist_prev_btn: Rect,
@@ -1081,11 +1402,30 @@ pub struct DraftGeometry {
     pub slash_list_area: Option<Rect>,
 }
 
+#[cfg(test)]
 pub fn compute_draft_geometry(
     main_pane: Rect,
     visual_text_lines: usize,
     history_browsing: bool,
     slash_item_count: Option<usize>,
+) -> DraftGeometry {
+    compute_draft_geometry_ex(
+        main_pane,
+        visual_text_lines,
+        history_browsing,
+        slash_item_count,
+        0,
+        false,
+    )
+}
+
+pub fn compute_draft_geometry_ex(
+    main_pane: Rect,
+    visual_text_lines: usize,
+    history_browsing: bool,
+    slash_item_count: Option<usize>,
+    banner_rows: u16,
+    has_attachments: bool,
 ) -> DraftGeometry {
     let top_bar = Rect::new(
         main_pane.x,
@@ -1130,17 +1470,35 @@ pub fn compute_draft_geometry(
     } else {
         (0, 0, 0)
     };
+    let attach_h: u16 = if has_attachments && body.height >= 6 {
+        1
+    } else {
+        0
+    };
     let footer_h = 1u16;
-    let chrome = top_pad + gap + footer_h + bottom_pad;
+    let chrome = top_pad + gap + attach_h + footer_h + bottom_pad;
     let max_text_rows = body.height.saturating_sub(chrome + 3).clamp(1, 7);
     let text_rows = (visual_text_lines as u16).clamp(2u16.min(max_text_rows), max_text_rows);
     let card_h = (text_rows + chrome).min(body.height.saturating_sub(1).max(1));
 
-    let avail_y = body.height.saturating_sub(card_h + 1);
-    let card_y = body.y + (avail_y * 36 / 100);
+    let show_banner = banner_rows > 0 && body.height >= card_h + banner_rows + 4;
+    let avail_y = if show_banner {
+        body.height.saturating_sub(card_h + banner_rows + 2)
+    } else {
+        body.height.saturating_sub(card_h + 1)
+    };
+    let (banner_area, card_y) = if show_banner {
+        let top_margin = avail_y * 35 / 100;
+        let by = body.y + top_margin;
+        let cy = by + banner_rows + 1;
+        (Some(Rect::new(card_x, by, card_w, banner_rows)), cy)
+    } else {
+        let cy = body.y + (avail_y * 36 / 100);
+        (None, cy)
+    };
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
-    let title_row = if card_y >= body.y + 2 && card_w >= 4 {
+    let title_row = if banner_area.is_none() && card_y >= body.y + 2 && card_w >= 4 {
         Some(Rect::new(card_x, card_y - 2, card_w, 1))
     } else {
         None
@@ -1151,19 +1509,25 @@ pub fn compute_draft_geometry(
     let inner_x = card_x + pad_l;
     let inner_w = card_w.saturating_sub(pad_l + pad_r);
 
-    let text_y = (card_y + top_pad).min(card_y + card_h.saturating_sub(1));
-    let avail_text_h = (card_y + card_h)
-        .saturating_sub(text_y + footer_h + bottom_pad)
-        .max(1);
-    let text_area = if inner_w > 0 && card_h > 0 {
-        Rect::new(inner_x, text_y, inner_w, text_rows.min(avail_text_h))
+    let footer_y = card_y + card_h.saturating_sub(1 + bottom_pad);
+    let footer_area = if inner_w > 0 && footer_y >= card_y && footer_y < card_y + card_h {
+        Rect::new(inner_x, footer_y, inner_w, 1)
     } else {
         Rect::default()
     };
 
-    let footer_y = card_y + card_h.saturating_sub(1 + bottom_pad);
-    let footer_area = if inner_w > 0 && footer_y >= card_y && footer_y < card_y + card_h {
-        Rect::new(inner_x, footer_y, inner_w, 1)
+    let attachments_row = if attach_h > 0 && inner_w > 0 && footer_y > card_y {
+        Some(Rect::new(inner_x, footer_y - 1, inner_w, 1))
+    } else {
+        None
+    };
+
+    let text_y = (card_y + top_pad).min(card_y + card_h.saturating_sub(1));
+    let avail_text_h = (card_y + card_h)
+        .saturating_sub(text_y + attach_h + footer_h + bottom_pad)
+        .max(1);
+    let text_area = if inner_w > 0 && card_h > 0 {
+        Rect::new(inner_x, text_y, inner_w, text_rows.min(avail_text_h))
     } else {
         Rect::default()
     };
@@ -1220,9 +1584,11 @@ pub fn compute_draft_geometry(
     DraftGeometry {
         top_bar,
         bottom_bar,
+        banner_area,
         title_row,
         card,
         text_area,
+        attachments_row,
         footer_area,
         harness_btn,
         hist_prev_btn,
@@ -1246,15 +1612,22 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_queue_btn: Rect,
     pub header_diff_btn: Rect,
     pub header_urgent_btn: Rect,
     pub header_sleep_btn: Rect,
     pub header_shell_btn: Rect,
+    pub split_divider_x: u16,
+    pub split_header: Rect,
+    pub split_close_btn: Rect,
+    pub split_pty_area: Rect,
+    pub split_dormant_wake_btn: Rect,
     pub draft_card: Rect,
     pub draft_harness_btn: Rect,
     pub draft_hist_prev_btn: Rect,
     pub draft_hist_next_btn: Rect,
     pub draft_submit_btn: Rect,
+    pub draft_attach_btns: [Rect; 6],
     pub draft_slash_popup: Rect,
     pub draft_slash_list: Rect,
     pub pty_area: Rect,
@@ -1267,6 +1640,82 @@ pub struct LayoutAreas {
     pub ime_anchor: Option<(u16, u16)>,
     /// Inner viewport rect for Kitty Graphics inline PNG preview when `ModalState::MediaPreview` is open.
     pub kitty_preview_rect: Option<Rect>,
+    /// Viewport rect for Kitty Graphics DIY start-screen banner in Draft view.
+    pub kitty_banner_rect: Option<Rect>,
+}
+
+pub fn compute_split_areas(main_pane: Rect, split_ratio_pct: u8) -> Option<(Rect, u16, Rect)> {
+    if main_pane.width < 60 || main_pane.height < 4 {
+        return None;
+    }
+    let pct = split_ratio_pct.clamp(25, 75) as u32;
+    let max_left = main_pane.width.saturating_sub(27) as u32;
+    let left_w = ((main_pane.width as u32 * pct) / 100).clamp(26, max_left.max(26)) as u16;
+    let divider_x = main_pane.x.saturating_add(left_w);
+    let right_x = divider_x.saturating_add(1);
+    let right_w = main_pane.x.saturating_add(main_pane.width).saturating_sub(right_x);
+    if right_w < 20 {
+        return None;
+    }
+    Some((
+        Rect::new(main_pane.x, main_pane.y, left_w, main_pane.height),
+        divider_x,
+        Rect::new(right_x, main_pane.y, right_w, main_pane.height),
+    ))
+}
+
+fn compute_pane_header_and_pty(pane: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
+    let header_toggle_btn = if pane.width >= 4 && pane.height >= 1 {
+        Rect::new(pane.x, pane.y, 3, 1)
+    } else {
+        Rect::default()
+    };
+    let header_shell_btn = if pane.width >= 32 && pane.height >= 1 {
+        Rect::new(pane.x + pane.width - 10, pane.y, 10, 1)
+    } else {
+        Rect::default()
+    };
+    let header_sleep_btn = if pane.width >= 48 && pane.height >= 1 {
+        Rect::new(header_shell_btn.x.saturating_sub(9), pane.y, 9, 1)
+    } else {
+        Rect::default()
+    };
+    let header_urgent_btn = if pane.width >= 64 && pane.height >= 1 {
+        Rect::new(header_sleep_btn.x.saturating_sub(12), pane.y, 12, 1)
+    } else {
+        Rect::default()
+    };
+    let header_diff_btn = if pane.width >= 76 && pane.height >= 1 {
+        Rect::new(header_urgent_btn.x.saturating_sub(8), pane.y, 8, 1)
+    } else {
+        Rect::default()
+    };
+    let header_queue_btn = if pane.width >= 86 && pane.height >= 1 {
+        Rect::new(header_diff_btn.x.saturating_sub(8), pane.y, 8, 1)
+    } else if pane.width >= 56 && pane.height >= 1 && header_diff_btn.width == 0 {
+        Rect::new(header_urgent_btn.x.saturating_sub(8).max(pane.x + 12), pane.y, 8, 1)
+    } else {
+        Rect::default()
+    };
+    let pty_area = if pane.height > 1 {
+        Rect {
+            x: pane.x,
+            y: pane.y + 1,
+            width: pane.width,
+            height: pane.height - 1,
+        }
+    } else {
+        pane
+    };
+    (
+        header_toggle_btn,
+        header_queue_btn,
+        header_diff_btn,
+        header_urgent_btn,
+        header_sleep_btn,
+        header_shell_btn,
+        pty_area,
+    )
 }
 
 pub fn compute_layout(
@@ -1346,48 +1795,17 @@ pub fn compute_layout(
         )
     };
 
-    let header_toggle_btn = if main_pane.width >= 4 && main_pane.height >= 1 {
-        Rect::new(main_pane.x, main_pane.y, 3, 1)
-    } else {
-        Rect::default()
-    };
+    let (
+        header_toggle_btn,
+        header_queue_btn,
+        header_diff_btn,
+        header_urgent_btn,
+        header_sleep_btn,
+        header_shell_btn,
+        pty_area,
+    ) = compute_pane_header_and_pty(main_pane);
 
-    let header_shell_btn = if main_pane.width >= 32 && main_pane.height >= 1 {
-        Rect::new(main_pane.x + main_pane.width - 10, main_pane.y, 10, 1)
-    } else {
-        Rect::default()
-    };
-
-    let header_sleep_btn = if main_pane.width >= 48 && main_pane.height >= 1 {
-        Rect::new(header_shell_btn.x.saturating_sub(9), main_pane.y, 9, 1)
-    } else {
-        Rect::default()
-    };
-
-    let header_urgent_btn = if main_pane.width >= 64 && main_pane.height >= 1 {
-        Rect::new(header_sleep_btn.x.saturating_sub(12), main_pane.y, 12, 1)
-    } else {
-        Rect::default()
-    };
-
-    let header_diff_btn = if main_pane.width >= 76 && main_pane.height >= 1 {
-        Rect::new(header_urgent_btn.x.saturating_sub(8), main_pane.y, 8, 1)
-    } else {
-        Rect::default()
-    };
-
-    let pty_area = if main_pane.height > 1 {
-        Rect {
-            x: main_pane.x,
-            y: main_pane.y + 1,
-            width: main_pane.width,
-            height: main_pane.height - 1,
-        }
-    } else {
-        main_pane
-    };
-
-    let dg = compute_draft_geometry(main_pane, 2, false, None);
+    let dg = compute_draft_geometry_ex(main_pane, 2, false, None, 0, false);
 
     LayoutAreas {
         sidebar,
@@ -1400,20 +1818,28 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_queue_btn,
         header_diff_btn,
         header_urgent_btn,
         header_sleep_btn,
         header_shell_btn,
+        split_divider_x: 0,
+        split_header: Rect::default(),
+        split_close_btn: Rect::default(),
+        split_pty_area: Rect::default(),
+        split_dormant_wake_btn: Rect::default(),
         draft_card: dg.card,
         draft_harness_btn: dg.harness_btn,
         draft_hist_prev_btn: dg.hist_prev_btn,
         draft_hist_next_btn: dg.hist_next_btn,
         draft_submit_btn: dg.submit_btn,
+        draft_attach_btns: [Rect::default(); 6],
         draft_slash_popup: dg.slash_popup.unwrap_or_default(),
         draft_slash_list: dg.slash_list_area.unwrap_or_default(),
         pty_area,
         ime_anchor: None,
         kitty_preview_rect: None,
+        kitty_banner_rect: None,
         dormant_wake_btn: Rect::default(),
     }
 }
@@ -1486,37 +1912,62 @@ pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rec
     (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn)
 }
 
-pub fn media_modal_rects(frame: Rect) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+pub struct MediaModalRects {
+    pub modal: Rect,
+    pub list: Rect,
+    pub preview: Rect,
+    pub shot_btn: Rect,
+    pub wallpaper_btn: Rect,
+    pub banner_btn: Rect,
+    pub refresh_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn media_modal_rects(frame: Rect) -> MediaModalRects {
     let modal = centered_rect(88, 84, frame);
-    let inner_x = modal.x.saturating_add(1);
-    let inner_y = modal.y.saturating_add(1);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_y = modal.y.saturating_add(1).min(modal_bottom);
     let inner_w = modal.width.saturating_sub(2);
     let inner_h = modal.height.saturating_sub(4);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
     let left_w = (inner_w / 3).clamp(18.min(inner_w), 34.min(inner_w));
-    let list_rect = Rect::new(inner_x, inner_y, left_w, inner_h);
-    let right_x = inner_x.saturating_add(left_w + 1);
-    let right_w = inner_w.saturating_sub(left_w + 1);
-    // Reserve 2 header lines above the Kitty Graphics image viewport for metadata
-    let img_y = inner_y.saturating_add(2);
+    let list = Rect::new(inner_x, inner_y, left_w, inner_h);
+    let right_x = inner_x.saturating_add(left_w + 1).min(right_edge);
+    let right_w = right_edge.saturating_sub(right_x);
+    let img_y = inner_y.saturating_add(2).min(modal_bottom);
     let img_h = inner_h.saturating_sub(2);
-    let preview_rect = Rect::new(right_x, img_y, right_w, img_h);
-    let btn_y = modal.y + modal.height.saturating_sub(2);
-    let shot_btn = Rect::new(inner_x.saturating_add(1), btn_y, 16.min(inner_w), 1);
-    let refresh_x = shot_btn.x.saturating_add(shot_btn.width + 2);
-    let refresh_btn = Rect::new(
-        refresh_x,
-        btn_y,
-        12.min((inner_x + inner_w).saturating_sub(refresh_x)),
-        1,
-    );
-    let close_w = 12.min(inner_w);
-    let close_btn = Rect::new(
-        (inner_x + inner_w).saturating_sub(close_w + 1),
-        btn_y,
-        close_w,
-        1,
-    );
-    (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn)
+    let preview = Rect::new(right_x, img_y, right_w, img_h);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+    let shot_x = inner_x.saturating_add(1).min(right_edge);
+    let shot_w = 12.min(right_edge.saturating_sub(shot_x));
+    let shot_btn = Rect::new(shot_x, btn_y, shot_w, if shot_w > 0 { btn_h } else { 0 });
+    let wp_x = shot_x.saturating_add(shot_w + 1).min(right_edge);
+    let wp_w = 13.min(right_edge.saturating_sub(wp_x));
+    let wallpaper_btn = Rect::new(wp_x, btn_y, wp_w, if wp_w > 0 { btn_h } else { 0 });
+    let bn_x = wp_x.saturating_add(wp_w + 1).min(right_edge);
+    let bn_w = 13.min(right_edge.saturating_sub(bn_x));
+    let banner_btn = Rect::new(bn_x, btn_y, bn_w, if bn_w > 0 { btn_h } else { 0 });
+    let rf_x = bn_x.saturating_add(bn_w + 1).min(right_edge);
+    let rf_w = 10.min(right_edge.saturating_sub(rf_x));
+    let refresh_btn = Rect::new(rf_x, btn_y, rf_w, if rf_w > 0 { btn_h } else { 0 });
+    let min_cl_x = rf_x.saturating_add(rf_w + 1).min(right_edge);
+    let cl_w = 10.min(right_edge.saturating_sub(min_cl_x));
+    let cl_x = right_edge.saturating_sub(cl_w + 1).max(min_cl_x);
+    let cl_w = cl_w.min(right_edge.saturating_sub(cl_x));
+    let close_btn = Rect::new(cl_x, btn_y, cl_w, if cl_w > 0 { btn_h } else { 0 });
+    MediaModalRects {
+        modal,
+        list,
+        preview,
+        shot_btn,
+        wallpaper_btn,
+        banner_btn,
+        refresh_btn,
+        close_btn,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1801,6 +2252,8 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
 pub struct ForkModalRects {
     pub modal: Rect,
     pub worktree_toggle_btn: Rect,
+    pub handoff_toggle_btn: Rect,
+    pub split_toggle_btn: Rect,
     pub list: Rect,
     pub fork_btn: Rect,
     pub prune_wt_btn: Rect,
@@ -1809,7 +2262,7 @@ pub struct ForkModalRects {
 
 pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
     let w = 68u16.min(frame.width);
-    let h = 16u16.min(frame.height);
+    let h = 18u16.min(frame.height);
     let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
     let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 2);
     let modal = Rect::new(x, y, w, h);
@@ -1821,7 +2274,14 @@ pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
     let wt_y = modal.y.saturating_add(3).min(modal_bottom);
     let wt_h = if wt_y < modal_bottom.saturating_sub(2) && inner_w > 0 { 1 } else { 0 };
     let worktree_toggle_btn = Rect::new(inner_x, wt_y, inner_w, wt_h);
-    let list_y = modal.y.saturating_add(5).min(modal_bottom);
+    let opts_y = modal.y.saturating_add(4).min(modal_bottom);
+    let opts_h = if opts_y < modal_bottom.saturating_sub(2) && inner_w >= 4 { 1 } else { 0 };
+    let half_w = inner_w / 2;
+    let handoff_toggle_btn = Rect::new(inner_x, opts_y, half_w.saturating_sub(1), opts_h);
+    let split_x = inner_x.saturating_add(half_w).min(right_edge);
+    let split_w = right_edge.saturating_sub(split_x);
+    let split_toggle_btn = Rect::new(split_x, opts_y, split_w, opts_h);
+    let list_y = modal.y.saturating_add(6).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
     let list = Rect::new(inner_x, list_y, inner_w, list_h);
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
@@ -1842,10 +2302,79 @@ pub fn fork_modal_rects(frame: Rect) -> ForkModalRects {
     ForkModalRects {
         modal,
         worktree_toggle_btn,
+        handoff_toggle_btn,
+        split_toggle_btn,
         list,
         fork_btn,
         prune_wt_btn,
         cancel_btn,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PromptQueueModalRects {
+    pub modal: Rect,
+    pub input: Rect,
+    pub status_bar: Rect,
+    pub list: Rect,
+    pub enqueue_btn: Rect,
+    pub send_now_btn: Rect,
+    pub pause_btn: Rect,
+    pub delete_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn prompt_queue_modal_rects(frame: Rect) -> PromptQueueModalRects {
+    let modal = centered_rect(80, 76, frame);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom { 1 } else { 0 };
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let status_y = modal.y.saturating_add(3).min(modal_bottom);
+    let status_h = if status_y < modal_bottom { 1 } else { 0 };
+    let status_bar = Rect::new(inner_x, status_y, inner_w, status_h);
+    let list_y = modal.y.saturating_add(5).min(modal_bottom);
+    let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
+    let list = Rect::new(inner_x, list_y, inner_w, list_h);
+    let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
+
+    let enq_x = inner_x.saturating_add(1).min(right_edge);
+    let enq_w = 13.min(right_edge.saturating_sub(enq_x));
+    let enqueue_btn = Rect::new(enq_x, btn_y, enq_w, if enq_w > 0 { btn_h } else { 0 });
+
+    let sn_x = enq_x.saturating_add(enq_w + 1).min(right_edge);
+    let sn_w = 13.min(right_edge.saturating_sub(sn_x));
+    let send_now_btn = Rect::new(sn_x, btn_y, sn_w, if sn_w > 0 { btn_h } else { 0 });
+
+    let ps_x = sn_x.saturating_add(sn_w + 1).min(right_edge);
+    let ps_w = 12.min(right_edge.saturating_sub(ps_x));
+    let pause_btn = Rect::new(ps_x, btn_y, ps_w, if ps_w > 0 { btn_h } else { 0 });
+
+    let dl_x = ps_x.saturating_add(ps_w + 1).min(right_edge);
+    let dl_w = 11.min(right_edge.saturating_sub(dl_x));
+    let delete_btn = Rect::new(dl_x, btn_y, dl_w, if dl_w > 0 { btn_h } else { 0 });
+
+    let min_cl_x = dl_x.saturating_add(dl_w + 1).min(right_edge);
+    let cl_w = 10.min(right_edge.saturating_sub(min_cl_x));
+    let cl_x = right_edge.saturating_sub(cl_w + 1).max(min_cl_x);
+    let cl_w = cl_w.min(right_edge.saturating_sub(cl_x));
+    let close_btn = Rect::new(cl_x, btn_y, cl_w, if cl_w > 0 { btn_h } else { 0 });
+
+    PromptQueueModalRects {
+        modal,
+        input,
+        status_bar,
+        list,
+        enqueue_btn,
+        send_now_btn,
+        pause_btn,
+        delete_btn,
+        close_btn,
     }
 }
 
@@ -1986,7 +2515,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
         ModalState::Settings(sm) => sm.theme.as_str(),
         _ => state.config.theme.as_str(),
     };
-    ACTIVE_THEME.with(|c| c.set(theme_palette(preview_theme)));
+    ACTIVE_THEME.with(|c| c.set(resolve_theme_palette(preview_theme, state.custom_themes)));
 
     let mut areas = compute_layout(
         frame.area(),
@@ -2002,15 +2531,102 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
     match state.active_view {
         ActiveView::Draft => draw_draft(frame, &mut areas, state),
         ActiveView::Session(idx) => {
-            if state
-                .sessions
-                .get(idx)
-                .map(|s| s.runtime.is_none())
-                .unwrap_or(false)
-            {
-                areas.dormant_wake_btn = dormant_wake_btn_rect(areas.pty_area);
+            if let Some(sec_idx) = state.split_session.filter(|&s| s != idx && s < state.sessions.len()) {
+                if let Some((left_pane, div_x, right_pane)) =
+                    compute_split_areas(areas.main_pane, state.split_ratio_pct)
+                {
+                    let (ht, hq, hd, hu, hs, hsh, lpty) = compute_pane_header_and_pty(left_pane);
+                    let mut left_areas = areas;
+                    left_areas.main_pane = left_pane;
+                    left_areas.header_toggle_btn = ht;
+                    left_areas.header_queue_btn = hq;
+                    left_areas.header_diff_btn = hd;
+                    left_areas.header_urgent_btn = hu;
+                    left_areas.header_sleep_btn = hs;
+                    left_areas.header_shell_btn = hsh;
+                    left_areas.pty_area = lpty;
+                    if state
+                        .sessions
+                        .get(idx)
+                        .map(|s| s.runtime.is_none())
+                        .unwrap_or(false)
+                    {
+                        left_areas.dormant_wake_btn = dormant_wake_btn_rect(left_areas.pty_area);
+                    }
+                    areas.header_toggle_btn = ht;
+                    areas.header_queue_btn = hq;
+                    areas.header_diff_btn = hd;
+                    areas.header_urgent_btn = hu;
+                    areas.header_sleep_btn = hs;
+                    areas.header_shell_btn = hsh;
+                    areas.pty_area = lpty;
+                    areas.dormant_wake_btn = left_areas.dormant_wake_btn;
+                    areas.split_divider_x = div_x;
+                    areas.split_header = Rect::new(right_pane.x, right_pane.y, right_pane.width, 1);
+                    let close_w = 5u16.min(right_pane.width);
+                    areas.split_close_btn = Rect::new(
+                        right_pane.x + right_pane.width.saturating_sub(close_w),
+                        right_pane.y,
+                        close_w,
+                        1,
+                    );
+                    areas.split_pty_area = Rect::new(
+                        right_pane.x,
+                        right_pane.y.saturating_add(1),
+                        right_pane.width,
+                        right_pane.height.saturating_sub(1),
+                    );
+                    if state
+                        .sessions
+                        .get(sec_idx)
+                        .map(|s| s.runtime.is_none())
+                        .unwrap_or(false)
+                    {
+                        areas.split_dormant_wake_btn = dormant_wake_btn_rect(areas.split_pty_area);
+                    }
+
+                    let primary_anchor =
+                        draw_session(frame, left_areas, idx, state, !state.split_focus_secondary);
+                    let div_color = if state.split_focus_secondary {
+                        pal().border_active
+                    } else {
+                        pal().border_dim
+                    };
+                    let buf = frame.buffer_mut();
+                    for y in areas.main_pane.y..areas.main_pane.y.saturating_add(areas.main_pane.height) {
+                        if let Some(cell) = buf.cell_mut((div_x, y)) {
+                            cell.set_symbol("│");
+                            cell.set_style(Style::default().fg(div_color).bg(pal().bg_panel));
+                        }
+                    }
+                    let sec_anchor = draw_secondary_split_session(frame, &areas, sec_idx, state);
+                    areas.ime_anchor = if state.split_focus_secondary {
+                        sec_anchor
+                    } else {
+                        primary_anchor
+                    };
+                } else {
+                    if state
+                        .sessions
+                        .get(idx)
+                        .map(|s| s.runtime.is_none())
+                        .unwrap_or(false)
+                    {
+                        areas.dormant_wake_btn = dormant_wake_btn_rect(areas.pty_area);
+                    }
+                    areas.ime_anchor = draw_session(frame, areas, idx, state, true);
+                }
+            } else {
+                if state
+                    .sessions
+                    .get(idx)
+                    .map(|s| s.runtime.is_none())
+                    .unwrap_or(false)
+                {
+                    areas.dormant_wake_btn = dormant_wake_btn_rect(areas.pty_area);
+                }
+                areas.ime_anchor = draw_session(frame, areas, idx, state, true);
             }
-            areas.ime_anchor = draw_session(frame, areas, idx, state);
         }
     }
 
@@ -2027,7 +2643,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
 
     match state.modal {
         ModalState::None => {}
-        ModalState::Settings(sm) => draw_settings_modal(frame, sm),
+        ModalState::Settings(sm) => draw_settings_modal(frame, sm, state.custom_themes),
         ModalState::ContextMenu { idx, x, y, selected } => {
             if let Some(item) = state.sessions.get(*idx) {
                 draw_context_menu(
@@ -2127,6 +2743,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             areas.kitty_preview_rect = draw_media_modal(
                 frame,
                 state.media_candidates,
+                state.media_halfblock,
                 *selected,
                 *scroll,
                 *hover_target,
@@ -2221,6 +2838,8 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             harnesses,
             selected,
             use_worktree,
+            carry_context,
+            open_in_split,
             is_git_repo,
             hover_target,
         } => {
@@ -2230,7 +2849,34 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 harnesses,
                 *selected,
                 *use_worktree,
+                *carry_context,
+                *open_in_split,
                 *is_git_repo,
+                *hover_target,
+            );
+        }
+        ModalState::PromptQueue {
+            session_name,
+            input,
+            selected,
+            scroll,
+            hover_target,
+        } => {
+            let title = state
+                .sessions
+                .iter()
+                .find(|s| &s.meta.name == session_name)
+                .map(|s| s.meta.display_title())
+                .unwrap_or(session_name.as_str());
+            draw_prompt_queue_modal(
+                frame,
+                title,
+                input,
+                state.queue_items,
+                state.queue_paused,
+                state.queue_pause_reason,
+                *selected,
+                *scroll,
                 *hover_target,
             );
         }
@@ -2467,13 +3113,28 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         if item.meta.pinned && item.cached_status != SessionStatus::Dormant {
             prefix_title.push('★');
         }
+        if state.split_session == Some(real_idx) {
+            prefix_title.push('◫');
+        }
         if item.is_external() {
             prefix_title.push('↗');
         }
         prefix_title.push_str(item.meta.display_title());
 
-        let (display_title, used_w) = truncate_display_width(&prefix_title, max_name_w);
-        let pad = max_name_w.saturating_sub(used_w);
+        let q_badge = state.queue_badges.get(&item.meta.name).copied();
+        let q_tag = q_badge
+            .map(|(cnt, paused)| {
+                if paused {
+                    format!(" ⏸{cnt}")
+                } else {
+                    format!(" ⏳{cnt}")
+                }
+            })
+            .unwrap_or_default();
+        let q_w = unicode_width::UnicodeWidthStr::width(q_tag.as_str());
+        let name_budget = max_name_w.saturating_sub(q_w);
+        let (display_title, used_w) = truncate_display_width(&prefix_title, name_budget);
+        let pad = name_budget.saturating_sub(used_w);
         let rel = format_relative_time(item.meta.last_active_at);
         let tag = short_harness_tag(&item.meta.harness);
 
@@ -2492,7 +3153,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             dot_color
         };
 
-        lines.push(Line::from(vec![
+        let mut row_spans = vec![
             Span::styled(
                 format!(" {dot_display} "),
                 Style::default()
@@ -2516,15 +3177,28 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
                     }),
             ),
             Span::styled(" ".repeat(pad + 1), Style::default().bg(row_bg)),
-            Span::styled(
-                tag.to_string(),
-                Style::default().fg(pal().accent_violet).bg(row_bg),
-            ),
-            Span::styled(
-                format!(" {rel:>3}"),
-                Style::default().fg(pal().text_muted).bg(row_bg),
-            ),
-        ]));
+        ];
+        if let Some((_, paused)) = q_badge {
+            row_spans.push(Span::styled(
+                q_tag,
+                Style::default()
+                    .fg(if paused {
+                        pal().status_blocked
+                    } else {
+                        pal().accent_cyan
+                    })
+                    .bg(row_bg),
+            ));
+        }
+        row_spans.push(Span::styled(
+            tag.to_string(),
+            Style::default().fg(pal().accent_violet).bg(row_bg),
+        ));
+        row_spans.push(Span::styled(
+            format!(" {rel:>3}"),
+            Style::default().fg(pal().text_muted).bg(row_bg),
+        ));
+        lines.push(Line::from(row_spans));
     }
 
     if state.visible_indices.is_empty() {
@@ -2701,15 +3375,109 @@ fn paint_left_stripe(frame: &mut Frame, rect: Rect, fg: Color, bg: Color, ch: &s
     }
 }
 
+fn render_wallpaper_halfblock(frame: &mut Frame, area: Rect, grid: &HalfBlockGrid) {
+    if area.width == 0 || area.height == 0 || grid.width == 0 || grid.height == 0 {
+        return;
+    }
+    let buf = frame.buffer_mut();
+    let max_rows = grid.height.min(area.height);
+    let max_cols = grid.width.min(area.width);
+    for r in 0..max_rows {
+        for c in 0..max_cols {
+            let idx = (r as usize) * (grid.width as usize) + (c as usize);
+            let Some(&(top, bot)) = grid.cells.get(idx) else {
+                continue;
+            };
+            let Some(cell) = buf.cell_mut((area.x + c, area.y + r)) else {
+                continue;
+            };
+            match (top, bot) {
+                (Some((tr, tg, tb)), Some((br, bg, bb))) => {
+                    cell.set_symbol("▀");
+                    cell.set_style(
+                        Style::default()
+                            .fg(Color::Rgb(tr, tg, tb))
+                            .bg(Color::Rgb(br, bg, bb)),
+                    );
+                }
+                (Some((tr, tg, tb)), None) => {
+                    cell.set_symbol("▀");
+                    cell.set_style(Style::default().fg(Color::Rgb(tr, tg, tb)));
+                }
+                (None, Some((br, bg, bb))) => {
+                    cell.set_symbol("▄");
+                    cell.set_style(Style::default().fg(Color::Rgb(br, bg, bb)));
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+fn render_halfblock_grid(frame: &mut Frame, area: Rect, grid: &HalfBlockGrid) {
+    if area.width == 0 || area.height == 0 || grid.width == 0 || grid.height == 0 {
+        return;
+    }
+    let ox = area.x + area.width.saturating_sub(grid.width) / 2;
+    let oy = area.y + area.height.saturating_sub(grid.height) / 2;
+    let buf = frame.buffer_mut();
+    let max_rows = grid.height.min(area.height);
+    let max_cols = grid.width.min(area.width);
+    for r in 0..max_rows {
+        for c in 0..max_cols {
+            let idx = (r as usize) * (grid.width as usize) + (c as usize);
+            let Some(&(top, bot)) = grid.cells.get(idx) else {
+                continue;
+            };
+            let Some(cell) = buf.cell_mut((ox + c, oy + r)) else {
+                continue;
+            };
+            match (top, bot) {
+                (Some((tr, tg, tb)), Some((br, bg, bb))) => {
+                    cell.set_symbol("▀");
+                    cell.set_style(
+                        Style::default()
+                            .fg(Color::Rgb(tr, tg, tb))
+                            .bg(Color::Rgb(br, bg, bb)),
+                    );
+                }
+                (Some((tr, tg, tb)), None) => {
+                    cell.set_symbol("▀");
+                    cell.set_style(Style::default().fg(Color::Rgb(tr, tg, tb)));
+                }
+                (None, Some((br, bg, bb))) => {
+                    cell.set_symbol("▄");
+                    cell.set_style(Style::default().fg(Color::Rgb(br, bg, bb)));
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
 fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     let area = areas.main_pane;
     let slash_matches = state
         .slash_query
         .map(|q| filter_slash_commands(&state.harness_profile.commands, q));
     let slash_count = slash_matches.as_ref().map(std::vec::Vec::len);
+    let has_attachments = !state.draft_attachments.is_empty();
+    let banner_rows = match state.draft_banner {
+        RenderedBanner::None => 0,
+        RenderedBanner::HalfBlock(g) => g.height.min(10),
+        RenderedBanner::KittyFile { rows, .. } => (*rows).clamp(3, 10),
+        RenderedBanner::TextArt(lines) => (lines.len() as u16).clamp(1, 10),
+    };
 
     // Compute preliminary geometry to get exact soft-wrap width, then refine with visual line count
-    let prelim = compute_draft_geometry(area, 2, state.draft_history_pos.is_some(), slash_count);
+    let prelim = compute_draft_geometry_ex(
+        area,
+        2,
+        state.draft_history_pos.is_some(),
+        slash_count,
+        banner_rows,
+        has_attachments,
+    );
     let wrap_w = prelim.text_area.width.max(1) as usize;
     let (wrapped, vis_cur_row, vis_cur_col) =
         wrap_draft_lines(&state.draft.text, state.draft.cursor, wrap_w);
@@ -2718,16 +3486,31 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
     } else {
         wrapped.len().max(2)
     };
-    let geom = compute_draft_geometry(
+    let geom = compute_draft_geometry_ex(
         area,
         visual_lines,
         state.draft_history_pos.is_some(),
         slash_count,
+        banner_rows,
+        has_attachments,
     );
 
     areas.draft_card = geom.card;
+    areas.draft_attach_btns = [Rect::default(); 6];
     areas.draft_slash_popup = geom.slash_popup.unwrap_or_default();
     areas.draft_slash_list = geom.slash_list_area.unwrap_or_default();
+    areas.kitty_banner_rect = None;
+
+    // Optional DIY TrueColor wallpaper softly blended behind Draft composer
+    if let Some(wp) = state.wallpaper_grid {
+        let wp_area = Rect::new(
+            area.x,
+            area.y.saturating_add(1),
+            area.width,
+            area.height.saturating_sub(2),
+        );
+        render_wallpaper_halfblock(frame, wp_area, wp);
+    }
 
     // Minimal top bar: only the sidebar toggle glyph (plus urgent badge if a background session waits)
     if geom.top_bar.height > 0 && geom.top_bar.width > 0 {
@@ -2748,17 +3531,67 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
         );
     }
 
-    // Quiet 1-line brand mark (no giant ASCII logo)
-    if let Some(title_row) = geom.title_row {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "qcin",
-                Style::default()
-                    .fg(pal().text_muted)
-                    .add_modifier(Modifier::BOLD),
-            ))),
-            title_row,
-        );
+    // Optional DIY start-screen banner OR quiet 1-line brand mark
+    if let Some(ba) = geom.banner_area {
+        match state.draft_banner {
+            RenderedBanner::HalfBlock(grid) => render_halfblock_grid(frame, ba, grid),
+            RenderedBanner::TextArt(lines) => {
+                let text_lines: Vec<Line> = lines
+                    .iter()
+                    .take(ba.height as usize)
+                    .map(|l| {
+                        let (fit, w) = truncate_display_width(l, ba.width as usize);
+                        let pad = (ba.width as usize).saturating_sub(w) / 2;
+                        Line::from(Span::styled(
+                            format!("{}{fit}", " ".repeat(pad)),
+                            Style::default().fg(pal().accent_cyan),
+                        ))
+                    })
+                    .collect();
+                frame.render_widget(Paragraph::new(text_lines), ba);
+            }
+            RenderedBanner::KittyFile { cols, rows, .. } => {
+                let (fc, fr) = fit_kitty_dims(
+                    *cols as u32,
+                    (*rows as u32) * 2,
+                    ba.width,
+                    ba.height,
+                );
+                if matches!(state.modal, ModalState::None)
+                    && state.subshell.is_none()
+                    && !state.search_active
+                {
+                    let ox = ba.x + ba.width.saturating_sub(fc) / 2;
+                    let oy = ba.y + ba.height.saturating_sub(fr) / 2;
+                    areas.kitty_banner_rect = Some(Rect::new(ox, oy, fc, fr));
+                }
+            }
+            RenderedBanner::None => {}
+        }
+    } else if let Some(title_row) = geom.title_row {
+        if state.wallpaper_grid.is_some() {
+            let badge_w = 6u16.min(title_row.width);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " qcin ",
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(pal().bg_panel)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                Rect::new(title_row.x, title_row.y, badge_w, 1),
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "qcin",
+                    Style::default()
+                        .fg(pal().text_muted)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                title_row,
+            );
+        }
     }
 
     // OpenCode-style elevated composer card with left accent bar
@@ -2836,6 +3669,54 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
                 .collect();
 
             frame.render_widget(Paragraph::new(render_lines), geom.text_area);
+        }
+    }
+
+    // Removable attachment chips row (single-width ◆/◇ symbols, safe across Windows/Linux)
+    if let Some(att_row) = geom.attachments_row {
+        let mut cx = att_row.x;
+        let max_x = att_row.x + att_row.width;
+        let total = state.draft_attachments.len();
+        for (i, att) in state.draft_attachments.iter().enumerate() {
+            if i >= areas.draft_attach_btns.len() {
+                let more = format!(" +{} ", total - i);
+                let mw = more.len() as u16;
+                if cx + mw <= max_x {
+                    frame.render_widget(
+                        Paragraph::new(Line::from(Span::styled(
+                            more,
+                            Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                        ))),
+                        Rect::new(cx, att_row.y, mw, 1),
+                    );
+                }
+                break;
+            }
+            let glyph = if att.is_image { "◆" } else { "◇" };
+            let fg = if att.is_image {
+                pal().accent_violet
+            } else {
+                pal().accent_cyan
+            };
+            let (short_name, _) = truncate_display_width(&att.name, 16);
+            let label = format!(" {glyph} {short_name} · {} × ", format_bytes_short(att.size_bytes));
+            let lw = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+            let avail = max_x.saturating_sub(cx);
+            if avail < 6 {
+                break;
+            }
+            let cw = lw.min(avail);
+            let (fit, _) = truncate_display_width(&label, cw as usize);
+            let chip_rect = Rect::new(cx, att_row.y, cw, 1);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    fit,
+                    Style::default().fg(fg).bg(pal().bg_selected),
+                ))),
+                chip_rect,
+            );
+            areas.draft_attach_btns[i] = chip_rect;
+            cx = cx.saturating_add(cw + 1);
         }
     }
 
@@ -3122,32 +4003,63 @@ fn draw_draft(frame: &mut Frame, areas: &mut LayoutAreas, state: &RenderState) {
             );
         }
     } else if geom.hint_row.height > 0 && geom.hint_row.width >= 20 {
-        let hints: &[(&str, &str)] = if geom.hint_row.width >= 60 {
+        let hints: &[(&str, &str)] = if geom.hint_row.width >= 72 {
+            &[
+                ("/", "命令"),
+                ("Ctrl+V", "贴图/文件"),
+                ("Alt+M", "引擎"),
+                ("Alt+↑", "历史"),
+                ("Alt+P", "面板"),
+            ]
+        } else if geom.hint_row.width >= 60 {
             &[("/", "命令"), ("Alt+M", "引擎"), ("Alt+↑", "历史"), ("Alt+P", "面板")]
         } else if geom.hint_row.width >= 44 {
             &[("/", "命令"), ("Alt+M", "引擎"), ("Alt+P", "面板")]
         } else {
             &[("/", "命令"), ("Alt+P", "面板")]
         };
+        let has_wp = state.wallpaper_grid.is_some();
+        let (key_style, lbl_style, sep_style) = if has_wp {
+            (
+                Style::default().fg(pal().text_main).bg(pal().bg_panel),
+                Style::default().fg(pal().text_muted).bg(pal().bg_panel),
+                Style::default().bg(pal().bg_panel),
+            )
+        } else {
+            (
+                Style::default().fg(pal().text_main),
+                Style::default().fg(pal().text_muted),
+                Style::default(),
+            )
+        };
         let mut spans: Vec<Span> = Vec::new();
         let mut total_w = 0usize;
+        if has_wp {
+            spans.push(Span::styled(" ", sep_style));
+            total_w += 1;
+        }
         for (i, (k, lbl)) in hints.iter().enumerate() {
             if i > 0 {
-                spans.push(Span::raw("   "));
+                spans.push(Span::styled("   ", sep_style));
                 total_w += 3;
             }
-            spans.push(Span::styled(*k, Style::default().fg(pal().text_main)));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(*lbl, Style::default().fg(pal().text_muted)));
+            spans.push(Span::styled(*k, key_style));
+            spans.push(Span::styled(" ", sep_style));
+            spans.push(Span::styled(*lbl, lbl_style));
             total_w += unicode_width::UnicodeWidthStr::width(*k)
                 + 1
                 + unicode_width::UnicodeWidthStr::width(*lbl);
         }
-        let pad_l = (geom.hint_row.width as usize).saturating_sub(total_w);
-        if pad_l > 0 {
-            spans.insert(0, Span::raw(" ".repeat(pad_l)));
+        if has_wp {
+            spans.push(Span::styled(" ", sep_style));
+            total_w += 1;
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), geom.hint_row);
+        let pill_w = total_w.min(geom.hint_row.width as usize) as u16;
+        let pill_x = geom.hint_row.x + geom.hint_row.width.saturating_sub(pill_w);
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(pill_x, geom.hint_row.y, pill_w, 1),
+        );
     }
 
     // Hardware cursor synced to soft-wrapped visual position
@@ -3198,6 +4110,7 @@ fn draw_session(
     areas: LayoutAreas,
     idx: usize,
     state: &RenderState,
+    pane_focused: bool,
 ) -> Option<(u16, u16)> {
     let item = state.sessions.get(idx)?;
 
@@ -3243,6 +4156,16 @@ fn draw_session(
             Style::default().fg(pal().text_muted),
         ),
     ];
+    if item.cached_status == SessionStatus::Working {
+        if let Some(&secs) = state.session_elapsed.get(&item.meta.name) {
+            if secs > 0 {
+                header_spans.push(Span::styled(
+                    format!("  ⏱ {}", format_duration_short(secs)),
+                    Style::default().fg(pal().text_muted),
+                ));
+            }
+        }
+    }
     if state.naming_in_progress.is_some() {
         header_spans.push(Span::styled(
             "  ✦ 命名中…",
@@ -3269,9 +4192,45 @@ fn draw_session(
     }
     let header = Line::from(header_spans);
     frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(pal().bg_header)),
+        Paragraph::new(header).style(Style::default().bg(if pane_focused {
+            pal().bg_header
+        } else {
+            pal().bg_panel
+        })),
         header_area,
     );
+
+    if areas.header_queue_btn.width >= 6 {
+        if let Some(&(cnt, paused)) = state.queue_badges.get(&item.meta.name) {
+            if cnt > 0 {
+                let q_bg = if state.header_queue_hovered {
+                    pal().bg_selected
+                } else {
+                    pal().bg_header
+                };
+                let q_fg = if paused {
+                    pal().status_blocked
+                } else {
+                    pal().accent_cyan
+                };
+                let lbl = if paused {
+                    format!(" ⏸{cnt} ")
+                } else {
+                    format!(" ⏳{cnt} ")
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        lbl,
+                        Style::default()
+                            .fg(q_fg)
+                            .bg(q_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ))),
+                    areas.header_queue_btn,
+                );
+            }
+        }
+    }
 
     let urgent_cnt = count_urgent_sessions(state.sessions, state.active_view);
     if state.active_git_branch.is_some() && areas.header_diff_btn.width >= 8 {
@@ -3367,6 +4326,9 @@ fn draw_session(
 
     let pty_area = areas.pty_area;
     let Some(ref rt) = item.runtime else {
+        if let Some(wp) = state.wallpaper_grid {
+            render_wallpaper_halfblock(frame, pty_area, wp);
+        }
         let card = dormant_card_rect(pty_area);
         if card.width >= 20 && card.height >= 5 {
             fill_rect_bg(frame, card, pal().bg_surface);
@@ -3498,10 +4460,11 @@ fn draw_session(
                         } else {
                             dst.set_symbol(&contents);
                         }
-                        let selected = state
-                            .pty_selection
-                            .map(|s| s.contains(r, c))
-                            .unwrap_or(false);
+                        let selected = pane_focused
+                            && state
+                                .pty_selection
+                                .map(|s| s.contains(r, c))
+                                .unwrap_or(false);
                         dst.set_style(if selected {
                             sel_style
                         } else {
@@ -3512,7 +4475,197 @@ fn draw_session(
             }
         }
 
-        if state.focus == FocusPane::Main
+        if pane_focused
+            && state.focus == FocusPane::Main
+            && matches!(state.modal, ModalState::None)
+            && state.subshell.is_none()
+            && !state.search_active
+        {
+            if !screen.hide_cursor() {
+                let (cr, cc) = screen.cursor_position();
+                if cr < pty_area.height && cc < pty_area.width {
+                    frame.set_cursor_position((pty_area.x + cc, pty_area.y + cr));
+                }
+            } else {
+                return locate_hidden_ime_cursor(screen, pty_area);
+            }
+        }
+    }
+    None
+}
+
+fn draw_secondary_split_session(
+    frame: &mut Frame,
+    areas: &LayoutAreas,
+    idx: usize,
+    state: &RenderState,
+) -> Option<(u16, u16)> {
+    let item = state.sessions.get(idx)?;
+    let hdr = areas.split_header;
+    let pty_area = areas.split_pty_area;
+    let focused = state.split_focus_secondary;
+    let (st_label, st_color) = match item.cached_status {
+        SessionStatus::Working => ("RUN", pal().status_working),
+        SessionStatus::Blocked => ("WAIT", pal().status_blocked),
+        SessionStatus::Idle => ("OK", pal().status_idle),
+        SessionStatus::Dormant => ("ZZZ", pal().status_dormant),
+        SessionStatus::Exited => ("END", pal().accent_pink),
+    };
+    let hbg = if focused { pal().bg_header } else { pal().bg_panel };
+    let mut spans = vec![
+        Span::styled(
+            format!(" {st_label} "),
+            Style::default()
+                .fg(Color::Rgb(12, 14, 22))
+                .bg(st_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {} ", item.meta.display_title()),
+            Style::default()
+                .fg(if focused { pal().text_main } else { pal().text_muted })
+                .bg(hbg)
+                .add_modifier(if focused { Modifier::BOLD } else { Modifier::empty() }),
+        ),
+        Span::styled(
+            format!("· {}", item.meta.harness),
+            Style::default().fg(pal().text_muted).bg(hbg),
+        ),
+    ];
+    if item.cached_status == SessionStatus::Working {
+        if let Some(&secs) = state.session_elapsed.get(&item.meta.name) {
+            if secs > 0 {
+                spans.push(Span::styled(
+                    format!("  ⏱{}", format_duration_short(secs)),
+                    Style::default().fg(pal().text_muted).bg(hbg),
+                ));
+            }
+        }
+    }
+    if let Some(&(cnt, paused)) = state.queue_badges.get(&item.meta.name) {
+        if cnt > 0 {
+            spans.push(Span::styled(
+                if paused { format!("  ⏸{cnt}") } else { format!("  ⏳{cnt}") },
+                Style::default()
+                    .fg(if paused { pal().status_blocked } else { pal().accent_cyan })
+                    .bg(hbg),
+            ));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(hbg)),
+        hdr,
+    );
+    if areas.split_close_btn.width >= 3 {
+        let cb_bg = if state.split_close_hovered {
+            pal().accent_pink
+        } else {
+            hbg
+        };
+        let cb_fg = if state.split_close_hovered {
+            pal().bg_panel
+        } else {
+            pal().text_muted
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [×] ",
+                Style::default().fg(cb_fg).bg(cb_bg).add_modifier(Modifier::BOLD),
+            ))),
+            areas.split_close_btn,
+        );
+    }
+
+    let Some(ref rt) = item.runtime else {
+        if let Some(wp) = state.wallpaper_grid {
+            render_wallpaper_halfblock(frame, pty_area, wp);
+        }
+        let card = dormant_card_rect(pty_area);
+        if card.width >= 20 && card.height >= 5 {
+            fill_rect_bg(frame, card, pal().bg_surface);
+            paint_left_stripe(frame, card, pal().status_idle, pal().bg_surface, "▌");
+            let inner_x = card.x + 2;
+            let inner_w = card.width.saturating_sub(3) as usize;
+            let (title_disp, _) = truncate_display_width(item.meta.display_title(), inner_w);
+            let lines = vec![
+                Line::from(Span::styled(
+                    title_disp,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(pal().bg_surface)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "分屏会话已休眠 · 点击或按 Enter 唤醒",
+                    Style::default().fg(pal().text_muted).bg(pal().bg_surface),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines),
+                Rect::new(inner_x, card.y + 1, inner_w as u16, card.height.saturating_sub(3).max(1)),
+            );
+            let btn = areas.split_dormant_wake_btn;
+            if btn.width > 0 && btn.height > 0 {
+                let btn_style = if state.split_dormant_wake_hovered {
+                    Style::default()
+                        .fg(pal().bg_panel)
+                        .bg(pal().accent_cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(pal().bg_panel)
+                        .bg(pal().status_working)
+                        .add_modifier(Modifier::BOLD)
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(" ▶ 唤醒继续 (Enter) ", btn_style)))
+                        .style(btn_style),
+                    btn,
+                );
+            }
+        } else {
+            frame.render_widget(
+                Paragraph::new("已休眠").style(Style::default().fg(pal().text_muted)),
+                pty_area,
+            );
+        }
+        return None;
+    };
+
+    if let Ok(parser) = rt.parser.lock() {
+        let screen = parser.screen();
+        let buf = frame.buffer_mut();
+        let max_rows = pty_area.height.min(screen.size().0);
+        let max_cols = pty_area.width.min(screen.size().1);
+        let sel_style = Style::default()
+            .fg(Color::Rgb(248, 250, 255))
+            .bg(Color::Rgb(56, 128, 220));
+        for r in 0..max_rows {
+            for c in 0..max_cols {
+                if let Some(cell) = screen.cell(r, c) {
+                    if let Some(dst) = buf.cell_mut((pty_area.x + c, pty_area.y + r)) {
+                        let contents = cell.contents();
+                        if contents.is_empty() {
+                            dst.set_symbol(" ");
+                        } else {
+                            dst.set_symbol(&contents);
+                        }
+                        let selected = focused
+                            && state
+                                .pty_selection
+                                .map(|s| s.contains(r, c))
+                                .unwrap_or(false);
+                        dst.set_style(if selected {
+                            sel_style
+                        } else {
+                            vt_cell_style(cell)
+                        });
+                    }
+                }
+            }
+        }
+        if focused
+            && state.focus == FocusPane::Main
             && matches!(state.modal, ModalState::None)
             && state.subshell.is_none()
             && !state.search_active
@@ -3613,8 +4766,16 @@ fn draw_subshell_overlay(
     None
 }
 
-fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
-    let (area, field_rects, save_btn, cancel_btn) = settings_modal_rects(frame.area());
+fn draw_settings_modal(
+    frame: &mut Frame,
+    sm: &SettingsModal,
+    custom_themes: &BTreeMap<String, CustomThemeConfig>,
+) {
+    let sr = settings_modal_rects(frame.area());
+    let area = sr.modal;
+    let field_rects = sr.fields;
+    let save_btn = sr.save_btn;
+    let cancel_btn = sr.cancel_btn;
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -3633,7 +4794,28 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         NamingMode::Inherit => "inherit · 复用当前引擎模型",
         NamingMode::Custom => "custom · 使用下方独立命名模型",
     };
-    let theme_str = theme_display_name(&sm.theme);
+    let theme_str = resolve_theme_display_name(&sm.theme, custom_themes);
+    let banner_str = match sm.banner_image.trim() {
+        "" => "none (极简文字)".to_string(),
+        "preset:cat" => "preset:cat (霓虹猫)".to_string(),
+        "preset:crab" => "preset:crab (Rust 螃蟹)".to_string(),
+        "preset:bolt" => "preset:bolt (Qcin 闪电)".to_string(),
+        other => other.to_string(),
+    };
+    let wallpaper_str = match sm.wallpaper_image.trim() {
+        "" => "none (关闭)".to_string(),
+        "preset:nebula" => "preset:nebula (星云)".to_string(),
+        "preset:wave" => "preset:wave (波浪)".to_string(),
+        "preset:sakura" => "preset:sakura (樱花)".to_string(),
+        other => other.to_string(),
+    };
+    let filled = ((sm.wallpaper_opacity as usize + 5) / 10).min(10);
+    let wp_blend_str = format!(
+        "{}%  {}{}  [←/→ 调节]",
+        sm.wallpaper_opacity,
+        "█".repeat(filled),
+        "░".repeat(10 - filled)
+    );
 
     let rows = [
         ("Workspace Dir", sm.workspace_dir.as_str()),
@@ -3642,7 +4824,10 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         ("Custom Base URL", sm.custom_base_url.as_str()),
         ("Custom Model", sm.custom_model.as_str()),
         ("Custom API Key Env", sm.custom_api_key_env.as_str()),
-        ("Color Theme", theme_str),
+        ("Color Theme", theme_str.as_str()),
+        ("Banner Image (DIY)", banner_str.as_str()),
+        ("Wallpaper (DIY)", wallpaper_str.as_str()),
+        ("Wallpaper Blend", wp_blend_str.as_str()),
     ];
 
     for (i, (label, val)) in rows.iter().enumerate() {
@@ -3673,15 +4858,45 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
         } else {
             Style::default().fg(pal().text_main)
         };
+        let browse_btn = match i {
+            7 if sr.banner_browse_btn.width > 0 => Some((sr.banner_browse_btn, 22u8)),
+            8 if sr.wallpaper_browse_btn.width > 0 => Some((sr.wallpaper_browse_btn, 23u8)),
+            _ => None,
+        };
+        let label_txt = format!("{prefix}{label}: ");
+        let max_row_w = browse_btn
+            .map(|(br, _)| br.x.saturating_sub(r.x + 1) as usize)
+            .unwrap_or(r.width as usize);
+        let label_w = unicode_width::UnicodeWidthStr::width(label_txt.as_str());
+        let val_budget = max_row_w.saturating_sub(label_w + 2);
+        let (val_fit, _) = if browse_btn.is_some() {
+            truncate_display_width(val, val_budget)
+        } else {
+            ((*val).to_string(), 0)
+        };
+        let text_rect = Rect::new(r.x, r.y, max_row_w.min(r.width as usize) as u16, 1);
         let line = Line::from(vec![
-            Span::styled(format!("{prefix}{label}: "), lstyle),
-            Span::styled(format!(" {val} "), vstyle),
+            Span::styled(label_txt, lstyle),
+            Span::styled(format!(" {val_fit} "), vstyle),
         ]);
-        frame.render_widget(Paragraph::new(line), r);
+        frame.render_widget(Paragraph::new(line), text_rect);
+        if let Some((br, hover_id)) = browse_btn {
+            let b_hover = sm.hover_target == Some(hover_id);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "[ ▸ 选择图片 ]",
+                    Style::default()
+                        .fg(if b_hover { pal().bg_panel } else { pal().accent_cyan })
+                        .bg(if b_hover { pal().accent_cyan } else { pal().bg_selected })
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                br,
+            );
+        }
     }
 
-    let save_hover = sm.hover_target == Some(10);
-    let cancel_hover = sm.hover_target == Some(11);
+    let save_hover = sm.hover_target == Some(20);
+    let cancel_hover = sm.hover_target == Some(21);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "  [ 保存 (Enter) ] ",
@@ -3715,7 +4930,7 @@ fn draw_settings_modal(frame: &mut Frame, sm: &SettingsModal) {
     if max_x >= hint_x + 16 {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "Space/点击 切换选项",
+                "Space/点击 切换 · Ctrl+O 选图",
                 Style::default().fg(pal().text_muted),
             ))),
             Rect::new(hint_x, cancel_btn.y, max_x - hint_x, 1),
@@ -3922,7 +5137,9 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+A", "模糊搜索当前项目文件并一键 @path 注入到 Agent 对话"),
         ("Alt+S", "打开快捷 Prompt 模板库（支持 config.toml [[snippets]] 自定义）"),
         ("Alt+X", "多 Agent 并行群发指令（批量派发/注入到多个并发会话）"),
-        ("Alt+Y", "同目录分叉新 Agent 会话（切换 Harness 并行协作，绝不删原目录）"),
+        ("Alt+Y", "同目录/Worktree/上下文接力/右侧分屏分叉新 Agent"),
+        ("Alt+\\ / Alt+[ ]", "开启/关闭双栏分屏对比 · 调整分屏比例"),
+        ("Alt+;", "打开会话自动排队队列（空闲 1.2s 自动派发）"),
         ("Alt+R", "提取当前终端输出中的代码块/命令（一键复制或发送到临时终端）"),
         ("Alt+O", "挂载本机已有项目目录到侧栏（仅移除引用，绝不删除原目录）"),
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
@@ -3931,6 +5148,8 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
         ("Alt+F", "搜索当前会话终端回滚输出并一键跳转/复制"),
         ("/", "草稿态调用当前 Harness 斜杠命令（内置 / Skills / 扩展）"),
+        ("Ctrl+V (草稿态)", "粘贴剪贴板截图/文件为附件（或拖入文件路径）"),
+        ("qcin up / theme / banner / wp", "短命令更新 / DIY 主题 / 启动图 / 壁纸"),
         ("Enter / Shift+Enter", "0ms 秒启或执行命令 / 休眠态唤醒 / 换行"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
@@ -4586,33 +5805,43 @@ fn draw_swarm_modal(
 fn draw_media_modal(
     frame: &mut Frame,
     candidates: &[MediaCandidate],
+    media_halfblock: Option<&HalfBlockGrid>,
     selected: usize,
     scroll: usize,
     hover_target: Option<u8>,
     kitty_supported: bool,
 ) -> Option<Rect> {
-    let (modal, list_rect, preview_rect, shot_btn, refresh_btn, close_btn) =
-        media_modal_rects(frame.area());
+    let mr = media_modal_rects(frame.area());
+    let (modal, list_rect, preview_rect, shot_btn, wallpaper_btn, banner_btn, refresh_btn, close_btn) = (
+        mr.modal,
+        mr.list,
+        mr.preview,
+        mr.shot_btn,
+        mr.wallpaper_btn,
+        mr.banner_btn,
+        mr.refresh_btn,
+        mr.close_btn,
+    );
     frame.render_widget(Clear, modal);
 
     let proto_tag = if kitty_supported {
-        "Kitty Graphics 已就绪"
+        "Kitty Graphics"
     } else {
-        "非 Kitty 终端（元信息模式）"
+        "TrueColor 半块渲染"
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(pal().accent_violet))
         .style(Style::default().bg(pal().bg_header))
         .title(Span::styled(
-            format!(" 🖼 终端内联视觉预览 · {proto_tag} (↑/↓ 切换 · s 截屏 · r 刷新 · Esc 关闭) "),
+            format!(" 图片预览 · {proto_tag} (↑/↓ 切换 · w 设壁纸 · b 设顶图 · s 截屏 · r 刷新) "),
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(block, modal);
 
-    // Left list of discovered PNG candidates
+    // Left list of discovered image candidates
     let mut list_lines: Vec<Line> = Vec::new();
     let list_h = list_rect.height as usize;
     let lw = list_rect.width as usize;
@@ -4638,7 +5867,7 @@ fn draw_media_modal(
     }
     if candidates.is_empty() {
         list_lines.push(Line::from(Span::styled(
-            "  (暂无 PNG 图片)",
+            "  (暂无 PNG/JPG/BMP 图片)",
             Style::default().fg(pal().text_muted),
         )));
         list_lines.push(Line::from(Span::styled(
@@ -4680,16 +5909,14 @@ fn draw_media_modal(
         if preview_rect.width >= 6 && preview_rect.height >= 3 {
             if kitty_supported {
                 active_vp = Some(preview_rect);
+            } else if let Some(grid) = media_halfblock {
+                render_halfblock_grid(frame, preview_rect, grid);
             } else {
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(""),
                         Line::from(Span::styled(
-                            "  当前终端未声明 Kitty Graphics 协议支持。",
-                            Style::default().fg(pal().status_blocked),
-                        )),
-                        Line::from(Span::styled(
-                            "  在 Kitty / Ghostty / WezTerm / Konsole 中打开 Qcin 即可原生内联渲染此 PNG。",
+                            "  正在解码图片预览…",
                             Style::default().fg(pal().text_muted),
                         )),
                     ]),
@@ -4699,38 +5926,70 @@ fn draw_media_modal(
         }
     }
 
-    let sh_hover = hover_target == Some(10);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ 📷 截取桌面 ] ",
-            Style::default()
-                .fg(pal().bg_panel)
-                .bg(if sh_hover { pal().accent_cyan } else { pal().status_working })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        shot_btn,
-    );
-    let rf_hover = hover_target == Some(11);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↻ 刷新 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        refresh_btn,
-    );
-    let cl_hover = hover_target == Some(12);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ✕ 关闭 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
-        ))),
-        close_btn,
-    );
+    if shot_btn.width >= 10 {
+        let sh_hover = hover_target == Some(10);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ 截取桌面 ]",
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(if sh_hover { pal().accent_cyan } else { pal().status_working })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            shot_btn,
+        );
+    }
+    if wallpaper_btn.width >= 10 {
+        let wp_hover = hover_target == Some(14);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ ✦ 设壁纸 ]",
+                Style::default()
+                    .fg(if wp_hover { pal().bg_panel } else { pal().accent_cyan })
+                    .bg(if wp_hover { pal().accent_cyan } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            wallpaper_btn,
+        );
+    }
+    if banner_btn.width >= 10 {
+        let bn_hover = hover_target == Some(13);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ ★ 设顶图 ]",
+                Style::default()
+                    .fg(if bn_hover { pal().bg_panel } else { pal().status_blocked })
+                    .bg(if bn_hover { pal().status_blocked } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            banner_btn,
+        );
+    }
+    if refresh_btn.width >= 8 {
+        let rf_hover = hover_target == Some(11);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ ↻ 刷新 ]",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            refresh_btn,
+        );
+    }
+    if close_btn.width >= 8 {
+        let cl_hover = hover_target == Some(12);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ ✕ 关闭 ]",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
+            ))),
+            close_btn,
+        );
+    }
 
     active_vp
 }
@@ -5911,12 +7170,15 @@ fn draw_broadcast_modal(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_fork_modal(
     frame: &mut Frame,
     src: Option<&SessionItem>,
     harnesses: &[String],
     selected: usize,
     use_worktree: bool,
+    carry_context: bool,
+    open_in_split: bool,
     is_git_repo: bool,
     hover_target: Option<u8>,
 ) {
@@ -6022,6 +7284,84 @@ fn draw_fork_modal(
         );
     }
 
+    if r.handoff_toggle_btn.height > 0 && r.handoff_toggle_btn.width > 2 {
+        let ho_hover = hover_target == Some(13);
+        let ho_label = if carry_context {
+            " [c] 接力: ✦ 携带上下文"
+        } else {
+            " [c] 接力: ○ 空白新会话"
+        };
+        let (ho_fit, _) = truncate_display_width(ho_label, r.handoff_toggle_btn.width as usize);
+        let ho_bg = if ho_hover {
+            pal().accent_cyan
+        } else if carry_context {
+            pal().bg_selected
+        } else {
+            pal().bg_panel
+        };
+        let ho_fg = if ho_hover {
+            pal().bg_panel
+        } else if carry_context {
+            pal().accent_cyan
+        } else {
+            pal().text_muted
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                ho_fit,
+                Style::default()
+                    .fg(ho_fg)
+                    .bg(ho_bg)
+                    .add_modifier(if carry_context || ho_hover {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            )))
+            .style(Style::default().bg(ho_bg)),
+            r.handoff_toggle_btn,
+        );
+    }
+
+    if r.split_toggle_btn.height > 0 && r.split_toggle_btn.width > 2 {
+        let sp_hover = hover_target == Some(14);
+        let sp_label = if open_in_split {
+            " [s] 打开: ◫ 右侧分屏"
+        } else {
+            " [s] 打开: ○ 切换视图"
+        };
+        let (sp_fit, _) = truncate_display_width(sp_label, r.split_toggle_btn.width as usize);
+        let sp_bg = if sp_hover {
+            pal().accent_violet
+        } else if open_in_split {
+            pal().bg_selected
+        } else {
+            pal().bg_panel
+        };
+        let sp_fg = if sp_hover {
+            pal().bg_panel
+        } else if open_in_split {
+            pal().accent_violet
+        } else {
+            pal().text_muted
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                sp_fit,
+                Style::default()
+                    .fg(sp_fg)
+                    .bg(sp_bg)
+                    .add_modifier(if open_in_split || sp_hover {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            )))
+            .style(Style::default().bg(sp_bg)),
+            r.split_toggle_btn,
+        );
+    }
+
     let cur_harness = src.map(|s| s.meta.harness.as_str()).unwrap_or("");
     let mut lines: Vec<Line> = Vec::new();
     for (i, h) in harnesses.iter().enumerate().take(r.list.height as usize) {
@@ -6074,7 +7414,7 @@ fn draw_fork_modal(
     );
 
     if is_git_repo && r.prune_wt_btn.width > 0 && r.prune_wt_btn.height > 0 {
-        let prune_hover = hover_target == Some(13);
+        let prune_hover = hover_target == Some(15);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 " [p] 清理孤立WT ",
@@ -6107,6 +7447,177 @@ fn draw_fork_modal(
                 }),
         ))),
         r.cancel_btn,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_prompt_queue_modal(
+    frame: &mut Frame,
+    session_title: &str,
+    input: &str,
+    items: &[QueuedPrompt],
+    paused: bool,
+    pause_reason: Option<&str>,
+    selected: usize,
+    scroll: usize,
+    hover_target: Option<u8>,
+) {
+    let r = prompt_queue_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_header))
+        .title(Span::styled(
+            format!(" ⏳ 自动排队队列 · {session_title} ({}) · Alt+↑/↓ 调序 · Esc 关闭 ", items.len()),
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, r.modal);
+
+    if r.input.height > 0 && r.input.width > 2 {
+        let iw = r.input.width as usize;
+        let (clipped, _) = truncate_display_width(input, iw.saturating_sub(14));
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" 入队指令: ", Style::default().fg(pal().text_muted)),
+                Span::styled(
+                    clipped,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+            ]))
+            .style(Style::default().bg(pal().bg_surface)),
+            r.input,
+        );
+    }
+
+    if r.status_bar.height > 0 && r.status_bar.width > 2 {
+        let status_line = if paused {
+            let reason = pause_reason.unwrap_or("已暂停");
+            Line::from(vec![
+                Span::styled(
+                    " ⏸ 已暂停 ",
+                    Style::default()
+                        .fg(pal().bg_panel)
+                        .bg(pal().status_blocked)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  {reason}  (点击「恢复」继续自动派发)"),
+                    Style::default().fg(pal().status_blocked),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(
+                    " ● 自动派发 ",
+                    Style::default()
+                        .fg(pal().bg_panel)
+                        .bg(pal().status_working)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "  目标会话空闲满 1.2s 后按序发送；遇到待确认/异常退出自动暂停",
+                    Style::default().fg(pal().text_muted),
+                ),
+            ])
+        };
+        frame.render_widget(Paragraph::new(status_line), r.status_bar);
+    }
+
+    let list_h = r.list.height as usize;
+    let lw = r.list.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (队列为空；在上方输入指令并按 Enter 即可排队执行)",
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        let sel = selected.min(items.len().saturating_sub(1));
+        for (idx, q) in items.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = idx == sel;
+            let bg = if is_sel { pal().bg_selected } else { pal().bg_header };
+            let prefix = format!("{} {}. ", if is_sel { " ▶" } else { "  " }, idx + 1);
+            let pw = unicode_width::UnicodeWidthStr::width(prefix.as_str());
+            let (body, _) = truncate_display_width(&q.text, lw.saturating_sub(pw + 2));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(if is_sel { pal().accent_cyan } else { pal().text_muted })
+                        .bg(bg),
+                ),
+                Span::styled(
+                    body,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), r.list);
+
+    let draw_btn = |frame: &mut Frame, rect: Rect, text: &str, hover: bool, fg: Color, bg: Color| {
+        if rect.width >= 8 && rect.height > 0 {
+            let (fit, _) = truncate_display_width(text, rect.width as usize);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    fit,
+                    Style::default()
+                        .fg(if hover { pal().bg_panel } else { fg })
+                        .bg(if hover { pal().accent_cyan } else { bg })
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                rect,
+            );
+        }
+    };
+    draw_btn(
+        frame,
+        r.enqueue_btn,
+        "[ ↵ 入队 ]",
+        hover_target == Some(10),
+        pal().bg_panel,
+        pal().status_working,
+    );
+    draw_btn(
+        frame,
+        r.send_now_btn,
+        "[ ▶ 立即发 ]",
+        hover_target == Some(11),
+        pal().text_main,
+        pal().bg_selected,
+    );
+    draw_btn(
+        frame,
+        r.pause_btn,
+        if paused { "[ ▶ 恢复 ]" } else { "[ ⏸ 暂停 ]" },
+        hover_target == Some(12),
+        if paused { pal().status_working } else { pal().status_blocked },
+        pal().bg_selected,
+    );
+    draw_btn(
+        frame,
+        r.delete_btn,
+        "[ ⌫ 删除 ]",
+        hover_target == Some(13),
+        pal().accent_pink,
+        pal().bg_selected,
+    );
+    draw_btn(
+        frame,
+        r.close_btn,
+        "[ ✕ 关闭 ]",
+        hover_target == Some(14),
+        pal().text_main,
+        pal().bg_selected,
     );
 }
 
@@ -6436,15 +7947,61 @@ mod tests {
         assert_eq!(theme_palette("nonexistent"), ThemePalette::vivid());
 
         let frame = Rect::new(0, 0, 100, 32);
-        let (modal, fields, save_btn, cancel_btn) = settings_modal_rects(frame);
-        assert_eq!(fields.len(), SettingsModal::field_count());
-        assert!(fields.iter().all(|r| r.height == 1 && r.y < save_btn.y));
-        assert!(cancel_btn.x + cancel_btn.width <= modal.x + modal.width);
+        let sr = settings_modal_rects(frame);
+        assert_eq!(sr.fields.len(), SettingsModal::field_count());
+        assert!(sr.fields.iter().all(|r| r.height == 1 && r.y < sr.save_btn.y));
+        assert!(sr.cancel_btn.x + sr.cancel_btn.width <= sr.modal.x + sr.modal.width);
+        assert!(sr.banner_browse_btn.width == 14 && sr.banner_browse_btn.x + sr.banner_browse_btn.width <= sr.modal.x + sr.modal.width);
+        assert!(sr.wallpaper_browse_btn.width == 14 && sr.wallpaper_browse_btn.x + sr.wallpaper_browse_btn.width <= sr.modal.x + sr.modal.width);
+
+        let small = Rect::new(0, 0, 80, 24);
+        let sr2 = settings_modal_rects(small);
+        assert!(sr2.fields.iter().all(|r| r.height == 1 && r.y < sr2.save_btn.y));
+        assert!(sr2.banner_browse_btn.width == 14 && sr2.wallpaper_browse_btn.width == 14);
 
         let entries = filter_palette_entries(&[], None, "theme");
         assert!(entries.iter().any(|e| e.action == PaletteAction::CycleTheme));
+        assert!(entries.iter().any(|e| e.action == PaletteAction::CreateDiyTheme));
+        let wp_entries = filter_palette_entries(&[], None, "wallpaper");
+        assert!(wp_entries.iter().any(|e| e.action == PaletteAction::CycleWallpaperPreset));
+        assert!(wp_entries.iter().any(|e| e.action == PaletteAction::PickWallpaperFile));
+        assert!(wp_entries.iter().any(|e| e.action == PaletteAction::CycleWallpaperOpacity));
         let reload_entries = filter_palette_entries(&[], None, "reload");
         assert!(reload_entries.iter().any(|e| e.action == PaletteAction::ReloadConfig));
+        let upd_entries = filter_palette_entries(&[], None, "update");
+        assert!(upd_entries.iter().any(|e| e.action == PaletteAction::SelfUpdate));
+
+        for (w, h) in [(0u16, 0u16), (40, 16), (80, 24), (120, 40)] {
+            let mr = media_modal_rects(Rect::new(0, 0, w, h));
+            for r in [
+                mr.modal,
+                mr.list,
+                mr.preview,
+                mr.shot_btn,
+                mr.wallpaper_btn,
+                mr.banner_btn,
+                mr.refresh_btn,
+                mr.close_btn,
+            ] {
+                assert!(r.x + r.width <= w && r.y + r.height <= h, "media rect overflow at {w}x{h}: {r:?}");
+            }
+        }
+
+        // Verify DIY custom theme overrides base palette fields cleanly
+        let mut custom = BTreeMap::new();
+        custom.insert(
+            "my-neon".to_string(),
+            CustomThemeConfig {
+                name: Some("My Neon".to_string()),
+                base: Some("matrix".to_string()),
+                accent_pink: Some("#123456".to_string()),
+                ..CustomThemeConfig::default()
+            },
+        );
+        let p = resolve_theme_palette("my-neon", &custom);
+        assert_eq!(p.accent_pink, Color::Rgb(0x12, 0x34, 0x56));
+        assert_eq!(p.bg_panel, ThemePalette::matrix().bg_panel);
+        assert_eq!(resolve_theme_display_name("my-neon", &custom), "my-neon (My Neon)");
     }
 
     #[test]
@@ -6547,8 +8104,11 @@ mod tests {
             assert!(fp.x + fp.width <= w && fp.y + fp.height <= h);
             let (sp, _, _, _, _, _, _) = snippet_modal_rects(frame);
             assert!(sp.x + sp.width <= w && sp.y + sp.height <= h);
-            let (sm, _, _, _) = settings_modal_rects(frame);
+            let sr = settings_modal_rects(frame);
+            let sm = sr.modal;
             assert!(sm.x + sm.width <= w && sm.y + sm.height <= h);
+            assert!(sr.banner_browse_btn.x + sr.banner_browse_btn.width <= w);
+            assert!(sr.wallpaper_browse_btn.x + sr.wallpaper_browse_btn.width <= w);
             let (im, _, _, _, _, _) = import_modal_rects(frame);
             assert!(im.x + im.width <= w && im.y + im.height <= h);
             let (pm, _, _) = palette_modal_rects(frame);
@@ -6565,8 +8125,8 @@ mod tests {
             assert!(hp.x + hp.width <= w && hp.y + hp.height <= h);
             let (sw, _, _, _, _, _) = swarm_modal_rects(frame);
             assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
-            let (md, _, _, _, _, _) = media_modal_rects(frame);
-            assert!(md.x + md.width <= w && md.y + md.height <= h);
+            let md = media_modal_rects(frame);
+            assert!(md.modal.x + md.modal.width <= w && md.modal.y + md.modal.height <= h);
             let br = broadcast_modal_rects(frame);
             assert!(br.modal.x + br.modal.width <= w && br.modal.y + br.modal.height <= h);
             assert!(br.list.x + br.list.width <= w && br.list.y + br.list.height <= h);
@@ -6733,6 +8293,8 @@ mod tests {
             for r in [
                 fk.modal,
                 fk.worktree_toggle_btn,
+                fk.handoff_toggle_btn,
+                fk.split_toggle_btn,
                 fk.list,
                 fk.fork_btn,
                 fk.prune_wt_btn,
@@ -6749,6 +8311,42 @@ mod tests {
             if fk.prune_wt_btn.width > 0 && fk.cancel_btn.width > 0 {
                 assert!(fk.prune_wt_btn.x + fk.prune_wt_btn.width <= fk.cancel_btn.x);
             }
+            let pq = prompt_queue_modal_rects(f);
+            for r in [
+                pq.modal,
+                pq.input,
+                pq.status_bar,
+                pq.list,
+                pq.enqueue_btn,
+                pq.send_now_btn,
+                pq.pause_btn,
+                pq.delete_btn,
+                pq.close_btn,
+            ] {
+                assert!(
+                    r.x + r.width <= w && r.y + r.height <= h,
+                    "prompt_queue overflow at {w}x{h}: {r:?}"
+                );
+            }
+            if let Some((left, div_x, right)) = compute_split_areas(f, 50) {
+                assert_eq!(left.x + left.width, div_x);
+                assert_eq!(div_x + 1, right.x);
+                assert_eq!(right.x + right.width, f.x + f.width);
+            } else {
+                assert!(w < 60 || h < 4);
+            }
         }
+        assert!(filter_palette_entries(&[], None, "split")
+            .iter()
+            .any(|e| e.action == PaletteAction::ToggleSplitView));
+        assert!(filter_palette_entries(&[], None, "queue")
+            .iter()
+            .any(|e| e.action == PaletteAction::OpenPromptQueue));
+        assert!(filter_palette_entries(&[], None, "handoff")
+            .iter()
+            .any(|e| e.action == PaletteAction::HandoffActive));
+        assert!(filter_palette_entries(&[], None, "notify")
+            .iter()
+            .any(|e| e.action == PaletteAction::ToggleNotifications));
     }
 }

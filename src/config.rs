@@ -81,7 +81,51 @@ impl Default for NamingConfig {
     }
 }
 
-pub const THEME_IDS: [&str; 5] = ["vivid", "tokyo", "catppuccin", "gruvbox", "solarized"];
+pub const THEME_IDS: [&str; 10] = [
+    "vivid",
+    "tokyo",
+    "catppuccin",
+    "gruvbox",
+    "solarized",
+    "cyberpunk",
+    "matrix",
+    "sakura",
+    "nord",
+    "monochrome",
+];
+
+pub const BANNER_PRESETS: [&str; 4] = ["", "preset:cat", "preset:crab", "preset:bolt"];
+
+pub const WALLPAPER_PRESETS: [&str; 4] = ["", "preset:nebula", "preset:wave", "preset:sakura"];
+
+pub fn next_banner_preset(current: &str) -> &'static str {
+    let cur = current.trim().to_ascii_lowercase();
+    let pos = BANNER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
+    BANNER_PRESETS[(pos + 1) % BANNER_PRESETS.len()]
+}
+
+pub fn prev_banner_preset(current: &str) -> &'static str {
+    let cur = current.trim().to_ascii_lowercase();
+    let pos = BANNER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
+    BANNER_PRESETS[(pos + BANNER_PRESETS.len() - 1) % BANNER_PRESETS.len()]
+}
+
+pub fn next_wallpaper_preset(current: &str) -> &'static str {
+    let cur = current.trim().to_ascii_lowercase();
+    let pos = WALLPAPER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
+    WALLPAPER_PRESETS[(pos + 1) % WALLPAPER_PRESETS.len()]
+}
+
+pub fn prev_wallpaper_preset(current: &str) -> &'static str {
+    let cur = current.trim().to_ascii_lowercase();
+    let pos = WALLPAPER_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
+    WALLPAPER_PRESETS[(pos + WALLPAPER_PRESETS.len() - 1) % WALLPAPER_PRESETS.len()]
+}
+
+pub fn next_wallpaper_opacity(current: u8) -> u8 {
+    const STEPS: [u8; 4] = [35, 55, 75, 90];
+    STEPS.iter().copied().find(|&s| s > current).unwrap_or(STEPS[0])
+}
 
 pub fn normalize_theme_id(name: &str) -> &'static str {
     match name.trim().to_ascii_lowercase().as_str() {
@@ -89,16 +133,239 @@ pub fn normalize_theme_id(name: &str) -> &'static str {
         "catppuccin" | "mocha" | "catppuccin-mocha" => "catppuccin",
         "gruvbox" | "gruvbox-dark" => "gruvbox",
         "solarized" | "solarized-light" | "light" => "solarized",
+        "cyberpunk" | "cyber" | "2077" | "neon" => "cyberpunk",
+        "matrix" | "hacker" | "green" | "crt" => "matrix",
+        "sakura" | "cherry" | "blossom" | "pink" => "sakura",
+        "nord" | "nordic" | "frost" => "nord",
+        "monochrome" | "mono" | "zen" | "minimal" | "opencode" => "monochrome",
         _ => "vivid",
     }
 }
 
+pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().trim_start_matches('#');
+    match s.len() {
+        6 => {
+            let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+            Some((r, g, b))
+        }
+        3 => {
+            let r = u8::from_str_radix(&s[0..1], 16).ok()?;
+            let g = u8::from_str_radix(&s[1..2], 16).ok()?;
+            let b = u8::from_str_radix(&s[2..3], 16).ok()?;
+            Some((r * 17, g * 17, b * 17))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomThemeConfig {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub bg_panel: Option<String>,
+    #[serde(default)]
+    pub bg_surface: Option<String>,
+    #[serde(default)]
+    pub bg_header: Option<String>,
+    #[serde(default)]
+    pub bg_selected: Option<String>,
+    #[serde(default)]
+    pub border_dim: Option<String>,
+    #[serde(default)]
+    pub border_active: Option<String>,
+    #[serde(default)]
+    pub accent_cyan: Option<String>,
+    #[serde(default)]
+    pub accent_violet: Option<String>,
+    #[serde(default)]
+    pub accent_pink: Option<String>,
+    #[serde(default)]
+    pub status_working: Option<String>,
+    #[serde(default)]
+    pub status_blocked: Option<String>,
+    #[serde(default)]
+    pub status_idle: Option<String>,
+    #[serde(default)]
+    pub status_dormant: Option<String>,
+    #[serde(default)]
+    pub text_main: Option<String>,
+    #[serde(default)]
+    pub text_muted: Option<String>,
+}
+
+pub fn load_custom_themes_from_dir(dir: &Path) -> BTreeMap<String, CustomThemeConfig> {
+    let mut map = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = stem.trim().to_ascii_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(theme_cfg) = toml::from_str::<CustomThemeConfig>(&raw) {
+                map.insert(id, theme_cfg);
+            }
+        }
+    }
+    map
+}
+
+pub fn themes_dir_stamp(dir: &Path) -> Option<u64> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut items: Vec<(String, u64, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let meta = fs::metadata(&path).ok();
+        let len = meta.as_ref().map(fs::Metadata::len).unwrap_or(0);
+        let mtime = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        items.push((name, len, mtime));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (name, len, mtime) in items {
+        for b in name.bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= len;
+        hash = hash.wrapping_mul(0x100000001b3);
+        hash ^= mtime;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(hash)
+}
+
+pub fn all_theme_ids(custom: &BTreeMap<String, CustomThemeConfig>) -> Vec<String> {
+    let mut ids: Vec<String> = THEME_IDS.iter().map(|s| (*s).to_string()).collect();
+    for key in custom.keys() {
+        let lower = key.trim().to_ascii_lowercase();
+        if !lower.is_empty() && !ids.iter().any(|existing| existing == &lower) {
+            ids.push(lower);
+        }
+    }
+    ids
+}
+
+pub fn cycle_theme_id(
+    current: &str,
+    custom: &BTreeMap<String, CustomThemeConfig>,
+    forward: bool,
+) -> String {
+    let ids = all_theme_ids(custom);
+    if ids.is_empty() {
+        return "vivid".to_string();
+    }
+    let cur_raw = current.trim().to_ascii_lowercase();
+    let pos = ids
+        .iter()
+        .position(|t| t == &cur_raw)
+        .or_else(|| {
+            let norm = normalize_theme_id(&cur_raw);
+            ids.iter().position(|t| t == norm)
+        })
+        .unwrap_or(0);
+    let next = if forward {
+        (pos + 1) % ids.len()
+    } else {
+        (pos + ids.len() - 1) % ids.len()
+    };
+    ids[next].clone()
+}
+
+pub fn create_diy_theme_template(name: &str) -> Result<(String, PathBuf), String> {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let id = slug.trim_matches('-').to_string();
+    let id = if id.is_empty() {
+        "my-diy".to_string()
+    } else {
+        id
+    };
+
+    let dir = QcinConfig::themes_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建主题目录失败: {e}"))?;
+    let path = dir.join(format!("{id}.toml"));
+    if !path.exists() {
+        let template = format!(
+            r##"# Qcin DIY Theme — 保存后 1 秒内自动热重载生效
+# 支持任意 #RRGGBB 或 #RGB 十六进制色值；未填写的字段自动继承 base 预设。
+# 可选 base: vivid | tokyo | catppuccin | gruvbox | solarized | cyberpunk | matrix | sakura | nord | monochrome
+
+name = "DIY · {id}"
+base = "cyberpunk"
+
+bg_panel = "#0f101a"
+bg_surface = "#181a2c"
+bg_header = "#141626"
+bg_selected = "#282c48"
+border_dim = "#3d4266"
+border_active = "#00f5d4"
+
+accent_cyan = "#00f5d4"
+accent_violet = "#9b5de5"
+accent_pink = "#f15bb5"
+
+status_working = "#00f59b"
+status_blocked = "#fee440"
+status_idle = "#00bbf9"
+status_dormant = "#6b7094"
+
+text_main = "#f0f4ff"
+text_muted = "#8b92b8"
+"##
+        );
+        fs::write(&path, template).map_err(|e| format!("写入主题模板失败: {e}"))?;
+    }
+    Ok((id, path))
+}
+
+#[cfg(test)]
 pub fn next_theme_id(current: &str) -> &'static str {
     let cur = normalize_theme_id(current);
     let pos = THEME_IDS.iter().position(|&t| t == cur).unwrap_or(0);
     THEME_IDS[(pos + 1) % THEME_IDS.len()]
 }
 
+#[cfg(test)]
 pub fn prev_theme_id(current: &str) -> &'static str {
     let cur = normalize_theme_id(current);
     let pos = THEME_IDS.iter().position(|&t| t == cur).unwrap_or(0);
@@ -115,6 +382,18 @@ pub struct PromptSnippet {
     pub body: String,
 }
 
+fn default_banner_height() -> u16 {
+    6
+}
+
+fn default_wallpaper_opacity() -> u8 {
+    60
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QcinConfig {
     #[serde(default = "default_workspace_dir")]
@@ -129,6 +408,18 @@ pub struct QcinConfig {
     pub harnesses: BTreeMap<String, HarnessConfig>,
     #[serde(default)]
     pub snippets: Vec<PromptSnippet>,
+    #[serde(default)]
+    pub custom_themes: BTreeMap<String, CustomThemeConfig>,
+    #[serde(default)]
+    pub banner_image: String,
+    #[serde(default = "default_banner_height")]
+    pub banner_height: u16,
+    #[serde(default)]
+    pub wallpaper_image: String,
+    #[serde(default = "default_wallpaper_opacity")]
+    pub wallpaper_opacity: u8,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
 }
 
 fn default_workspace_dir() -> String {
@@ -201,6 +492,12 @@ impl Default for QcinConfig {
             naming: NamingConfig::default(),
             harnesses: default_harnesses(),
             snippets: Vec::new(),
+            custom_themes: BTreeMap::new(),
+            banner_image: String::new(),
+            banner_height: default_banner_height(),
+            wallpaper_image: String::new(),
+            wallpaper_opacity: default_wallpaper_opacity(),
+            desktop_notifications: true,
         }
     }
 }
@@ -262,6 +559,25 @@ impl QcinConfig {
         base.join("qcin").join("config.toml")
     }
 
+    pub fn themes_dir() -> PathBuf {
+        Self::config_path()
+            .parent()
+            .map(|p| p.join("themes"))
+            .unwrap_or_else(|| PathBuf::from("themes"))
+    }
+
+    pub fn merged_custom_themes(&self) -> BTreeMap<String, CustomThemeConfig> {
+        let mut merged: BTreeMap<String, CustomThemeConfig> = self
+            .custom_themes
+            .iter()
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.clone()))
+            .collect();
+        for (k, v) in load_custom_themes_from_dir(&Self::themes_dir()) {
+            merged.insert(k, v);
+        }
+        merged
+    }
+
     pub fn state_path() -> PathBuf {
         let base = dirs::state_dir()
             .or_else(dirs::data_local_dir)
@@ -289,10 +605,17 @@ impl QcinConfig {
     pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
         let mut cfg = toml::from_str::<QcinConfig>(&text).map_err(|e| format!("parse toml: {e}"))?;
-        cfg.theme = normalize_theme_id(&cfg.theme).to_string();
+        let raw_theme = cfg.theme.trim().to_ascii_lowercase();
+        let custom = cfg.merged_custom_themes();
+        if !custom.contains_key(&raw_theme) {
+            cfg.theme = normalize_theme_id(&cfg.theme).to_string();
+        } else {
+            cfg.theme = raw_theme;
+        }
         if cfg.harnesses.is_empty() {
             cfg.harnesses = default_harnesses();
         }
+        cfg.wallpaper_opacity = cfg.wallpaper_opacity.clamp(15, 100);
         Ok(cfg)
     }
 
@@ -522,6 +845,11 @@ mod tests {
         assert_eq!(normalize_theme_id("MOCHA"), "catppuccin");
         assert_eq!(normalize_theme_id("gruvbox-dark"), "gruvbox");
         assert_eq!(normalize_theme_id("light"), "solarized");
+        assert_eq!(normalize_theme_id("neon"), "cyberpunk");
+        assert_eq!(normalize_theme_id("hacker"), "matrix");
+        assert_eq!(normalize_theme_id("cherry"), "sakura");
+        assert_eq!(normalize_theme_id("frost"), "nord");
+        assert_eq!(normalize_theme_id("zen"), "monochrome");
         assert_eq!(normalize_theme_id("unknown-theme"), "vivid");
 
         let mut cur = "vivid";
@@ -531,8 +859,73 @@ mod tests {
             visited.push(cur);
         }
         assert_eq!(visited.first(), visited.last());
-        assert_eq!(prev_theme_id("vivid"), "solarized");
+        assert_eq!(prev_theme_id("vivid"), THEME_IDS[THEME_IDS.len() - 1]);
         assert_eq!(prev_theme_id("tokyo"), "vivid");
+    }
+
+    #[test]
+    fn hex_rgb_and_diy_themes_dir_and_banner_toml() {
+        assert_eq!(parse_hex_rgb("#00f5d4"), Some((0, 245, 212)));
+        assert_eq!(parse_hex_rgb("ff00aa"), Some((255, 0, 170)));
+        assert_eq!(parse_hex_rgb("#0f8"), Some((0, 255, 136)));
+        assert_eq!(parse_hex_rgb("invalid"), None);
+
+        let dir = std::env::temp_dir().join(format!("qcin-diy-themes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Ocean.toml"),
+            "name = \"Ocean\"\nbase = \"nord\"\naccent_cyan = \"#00ffff\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("broken.toml"), "base = [oops").unwrap();
+        let loaded = load_custom_themes_from_dir(&dir);
+        assert!(loaded.contains_key("ocean"));
+        assert!(!loaded.contains_key("broken"));
+
+        let next = cycle_theme_id("monochrome", &loaded, true);
+        assert_eq!(next, "ocean");
+        let prev = cycle_theme_id("ocean", &loaded, false);
+        assert_eq!(prev, "monochrome");
+        let wrap = cycle_theme_id("ocean", &loaded, true);
+        assert_eq!(wrap, "vivid");
+
+        let cfg: QcinConfig = toml::from_str(
+            "banner_image = \"preset:crab\"\nbanner_height = 8\nwallpaper_image = \"preset:nebula\"\nwallpaper_style = \"rain\"\nwallpaper_opacity = 200\n[custom_themes.demo]\naccent_pink = \"#f0f\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.banner_image, "preset:crab");
+        assert_eq!(cfg.banner_height, 8);
+        assert!(cfg.custom_themes.contains_key("demo"));
+        assert_eq!(next_banner_preset(""), "preset:cat");
+        assert_eq!(prev_banner_preset(""), "preset:bolt");
+        assert_eq!(cfg.wallpaper_image, "preset:nebula");
+        assert_eq!(cfg.wallpaper_opacity.clamp(15, 100), 100);
+        assert_eq!(next_wallpaper_preset(""), "preset:nebula");
+        assert_eq!(prev_wallpaper_preset(""), "preset:sakura");
+        assert_eq!(next_wallpaper_opacity(55), 75);
+        assert_eq!(next_wallpaper_opacity(90), 35);
+
+        // Verify try_load_from_path ignores legacy wallpaper_style and clamps opacity
+        let wp_tmp = dir.join("wp-cfg.toml");
+        fs::write(
+            &wp_tmp,
+            "wallpaper_image = \"preset:wave\"\nwallpaper_style = \"braille\"\nwallpaper_opacity = 3\n",
+        )
+        .unwrap();
+        let loaded_cfg = QcinConfig::try_load_from_path(&wp_tmp).expect("load wp cfg");
+        assert_eq!(loaded_cfg.wallpaper_image, "preset:wave");
+        assert_eq!(loaded_cfg.wallpaper_opacity, 15);
+
+        let def_cfg: QcinConfig = toml::from_str("").unwrap();
+        assert_eq!(def_cfg.wallpaper_image, "");
+        assert_eq!(def_cfg.wallpaper_opacity, 60);
+        assert!(def_cfg.desktop_notifications);
+
+        let no_notify: QcinConfig = toml::from_str("desktop_notifications = false\n").unwrap();
+        assert!(!no_notify.desktop_notifications);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

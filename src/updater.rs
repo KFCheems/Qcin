@@ -476,6 +476,149 @@ pub fn run_cli_update(check_only: bool, force: bool) -> io::Result<()> {
     }
 }
 
+/// Non-blocking in-TUI self-update triggered from Command Palette (`Alt+P`).
+pub fn spawn_background_self_update() -> Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let res = (|| -> Result<String, String> {
+            let release = fetch_latest_release(15)?;
+            if !is_newer_version(CURRENT_VERSION, &release.tag_name) {
+                return Ok(format!("已是最新版本 ({})", release.tag_name));
+            }
+            let asset_name = platform_asset_name()
+                .ok_or_else(|| "当前架构暂无预编译包".to_string())?;
+            let asset = release
+                .assets
+                .iter()
+                .find(|a| a.name == asset_name)
+                .ok_or_else(|| format!("Release {} 中未找到 {asset_name}", release.tag_name))?;
+            let agent = build_http_agent(60);
+            let archive_bytes = download_bytes(&agent, &asset.browser_download_url)?;
+            if let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA256SUMS.txt") {
+                let sums_bytes = download_bytes(&agent, &sums_asset.browser_download_url)?;
+                let sums_text = String::from_utf8_lossy(&sums_bytes);
+                if let Some(expected) = parse_sha256sums(&sums_text, &asset.name) {
+                    let actual = sha256_hex(&archive_bytes);
+                    if actual != expected {
+                        return Err("SHA-256 校验失败，已中止更新".to_string());
+                    }
+                }
+            }
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "qcin-selfupd-{}-{}",
+                std::process::id(),
+                unix_now()
+            ));
+            fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+            let archive_path = tmp_dir.join(&asset.name);
+            fs::write(&archive_path, &archive_bytes)
+                .map_err(|e| format!("写入安装包失败: {e}"))?;
+            if let Err(e) =
+                extract_archive(&archive_path, &tmp_dir, asset.name.ends_with(".zip"))
+            {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(e);
+            }
+            let Some(new_bin) = find_extracted_binary(&tmp_dir) else {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err("压缩包内未找到可执行文件".to_string());
+            };
+            let current_exe = std::env::current_exe()
+                .and_then(fs::canonicalize)
+                .map_err(|e| format!("无法定位当前程序: {e}"))?;
+            let rep = replace_current_binary(&current_exe, &new_bin);
+            let _ = fs::remove_dir_all(&tmp_dir);
+            rep.map_err(|e| format!("替换失败: {e}"))?;
+            Ok(format!(
+                "✓ 已自动更新至 {}，重启 Qcin 即生效",
+                release.tag_name
+            ))
+        })();
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+/// Install the currently running binary into the standard per-user bin directory and configure PATH.
+pub fn run_cli_install() -> io::Result<()> {
+    let current_exe = std::env::current_exe().and_then(fs::canonicalize)?;
+    #[cfg(windows)]
+    let install_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Programs")
+        .join("Qcin");
+    #[cfg(not(windows))]
+    let install_dir = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".local")
+        .join("bin");
+
+    fs::create_dir_all(&install_dir)?;
+    let bin_name = if cfg!(windows) { "qcin.exe" } else { "qcin" };
+    let target = install_dir.join(bin_name);
+    if current_exe != target {
+        if target.exists() {
+            replace_current_binary(&target, &current_exe)?;
+        } else {
+            fs::copy(&current_exe, &target)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let dir_str = install_dir.to_string_lossy();
+        let path_env = std::env::var("PATH").unwrap_or_default();
+        if !path_env.split(':').any(|p| p == dir_str.as_ref()) {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            let export_line = format!("\nexport PATH=\"{dir_str}:$PATH\"\n");
+            for rc in [".zshrc", ".bashrc", ".profile"] {
+                let rc_path = home.join(rc);
+                if rc_path.exists() {
+                    let existing = fs::read_to_string(&rc_path).unwrap_or_default();
+                    if !existing.contains(dir_str.as_ref()) {
+                        let _ = fs::OpenOptions::new()
+                            .append(true)
+                            .open(&rc_path)
+                            .and_then(|mut f| {
+                                use std::io::Write;
+                                f.write_all(export_line.as_bytes())
+                            });
+                        println!("已自动写入 PATH 到 {}", rc_path.display());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let dir_escaped = install_dir.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "$d='{dir_escaped}'; $p=[Environment]::GetEnvironmentVariable('Path','User'); \
+             $arr=if($p){{$p.Split(';', [StringSplitOptions]::RemoveEmptyEntries)}}else{{@()}}; \
+             if($arr -notcontains $d){{ $np=if($p){{\"$p;$d\"}}else{{$d}}; \
+             [Environment]::SetEnvironmentVariable('Path',$np,'User'); Write-Output 'ADDED' }}"
+        );
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .output()
+        {
+            if String::from_utf8_lossy(&out.stdout).contains("ADDED") {
+                println!("已自动添加到用户 PATH: {}", install_dir.display());
+            }
+        }
+    }
+
+    println!("已安装 Qcin v{CURRENT_VERSION} -> {}", target.display());
+    println!("后续只需运行 `qcin up`（或 `qcin u`）即可一键自动更新。");
+    Ok(())
+}
+
 /// Spawns a non-blocking, 24h-cached background check for newer Qcin releases.
 /// Never blocks TUI startup and silently ignores offline/network errors.
 pub fn spawn_background_update_check(cache_path: PathBuf) -> Receiver<Option<String>> {

@@ -12,7 +12,7 @@ Zero directory-creation friction — type your first prompt for **0ms instant PT
 <p>
   <a href="https://kfcheems.github.io/Qcin/"><strong>🌐 Landing & Download Page</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.6 Release</strong></a>
+  <a href="https://github.com/KFCheems/Qcin/releases/latest"><strong>📦 v0.5.12 Release</strong></a>
   &nbsp;·&nbsp;
   <a href="#-installation"><strong>⚡ Quick Install</strong></a>
   &nbsp;·&nbsp;
@@ -46,25 +46,30 @@ Zero directory-creation friction — type your first prompt for **0ms instant PT
 
 ## 📦 Installation
 
-Visit the **[Qcin Download Page](https://kfcheems.github.io/Qcin/)** for automatic OS detection, or grab the prebuilt native installer for your OS from **[Latest Release (v0.5.6)](https://github.com/KFCheems/Qcin/releases/latest)**:
+Visit the **[Qcin Download Page](https://kfcheems.github.io/Qcin/)** for automatic OS detection, or grab the prebuilt native installer for your OS from **[Latest Release (v0.5.12)](https://github.com/KFCheems/Qcin/releases/latest)**:
 
 - **Windows (`x86_64`)**: `qcin-windows-x86_64-setup.exe` (GUI installer with automatic PATH setup) or portable `qcin-windows-x86_64.zip`
 - **macOS (`arm64`)**: `qcin-macos-arm64.pkg` (native installer to `/usr/local/bin/qcin`) or portable `qcin-macos-arm64.tar.gz`
 - **Linux (`x86_64`)**: `qcin-linux-x86_64.deb` (Ubuntu/Debian), `qcin-linux-x86_64.rpm` (Fedora/RHEL), or portable `qcin-linux-x86_64.tar.gz`
 
-Or install via one-liner:
+Or install / auto-update via ultra-short one-liner (SHA-256 verified + PATH setup):
 
 ```bash
 # Linux / macOS
-curl -fsSL https://kfcheems.github.io/Qcin/install.sh | sh
+curl -fsSL https://kfcheems.github.io/Qcin/i | sh
 
-# Verify config & auto-detected naming endpoint
-qcin --check
+# Built-in short CLI commands
+qcin up           # update to latest release (alias: qcin u)
+qcin install      # install current binary to PATH
+qcin theme list   # list built-in + DIY themes (or: set <id> / init [name])
+qcin banner set preset:cat  # DIY start-screen banner (path | preset:* | clear)
+qcin wp set preset:nebula --opacity 60  # DIY terminal-blended wallpaper
+qcin --check      # verify config, theme, banner, wallpaper & naming endpoint
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://kfcheems.github.io/Qcin/install.ps1 | iex
+irm https://kfcheems.github.io/Qcin/i.ps1 | iex
 ```
 
 ## ⌨️ Keybindings & Mouse
@@ -78,6 +83,9 @@ All `Ctrl+*`, `Esc`, and `Tab` keys pass straight through to the active agent CL
 | `Alt+↑` / `Alt+↓` / `[◀ History]` | Browse 50-entry persistent draft prompt history (preserves unsaved text) |
 | `Alt+P` | Open global fuzzy Command Palette (all actions & sessions, keyboard + mouse) |
 | `Alt+T` / Click `[ >_Shell ]` | Toggle popup scratch shell in the active session directory |
+| `Alt+\` / `Alt+[ ]` | Toggle side-by-side dual-agent split view · adjust split ratio (or drag divider) |
+| `Alt+;` | Open per-session auto-dispatch prompt queue (fires after 1.2s idle; auto-pauses on block) |
+| `Alt+Y` | Fork agent (Git Worktree isolation, `[c]` carry context handoff, `[s]` open in split) |
 | `Alt+I` | Import an existing Pi/Codex/Claude conversation (auto-discovered list or paste `.jsonl`/UUID) |
 | `Alt+F` | Search 2,000-line session scrollback output with jump & OSC 52 copy |
 | `Alt+N` / Click `+ New Session` | Open a new draft (existing sessions keep running in background PTYs) |

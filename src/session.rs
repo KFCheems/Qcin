@@ -770,8 +770,32 @@ pub fn spawn_harness_pty(
     is_resume: bool,
     external_session_id: Option<&str>,
 ) -> Result<SessionRuntime, String> {
+    spawn_harness_pty_with_extra(
+        dir,
+        harness,
+        cols,
+        rows,
+        &[],
+        initial_prompt,
+        is_resume,
+        external_session_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_harness_pty_with_extra(
+    dir: &Path,
+    harness: &HarnessConfig,
+    cols: u16,
+    rows: u16,
+    extra_launch_args: &[String],
+    initial_prompt: Option<&str>,
+    is_resume: bool,
+    external_session_id: Option<&str>,
+) -> Result<SessionRuntime, String> {
     let mut args: Vec<String> = Vec::new();
     args.extend(harness.extra_args.iter().cloned());
+    args.extend(extra_launch_args.iter().cloned());
     let mut inject_prompt: Option<String> = None;
 
     if is_resume {
@@ -2347,6 +2371,72 @@ pub fn extract_code_blocks_from_lines(lines: &[ScrollbackLine]) -> Vec<Extracted
     blocks
 }
 
+/// Build a compact Markdown handoff brief summarizing a source session's workspace,
+/// modified files, and recent conversation turns (or live scrollback fallback)
+/// so another Harness can continue seamlessly.
+pub fn build_handoff_prompt(
+    item: &SessionItem,
+    git_branch: Option<&str>,
+    changed_files: &[String],
+    max_chars: usize,
+) -> String {
+    let mut out = String::new();
+    let branch_str = git_branch.unwrap_or("(none)");
+    out.push_str(&format!(
+        "[Qcin 上下文接力] 源会话: {} ({}) | 目录: {} | 分支: {}\n\n",
+        item.meta.display_title(),
+        item.meta.harness,
+        item.path.display(),
+        branch_str
+    ));
+
+    if !changed_files.is_empty() {
+        out.push_str("当前未提交变更文件:\n");
+        for f in changed_files.iter().take(12) {
+            out.push_str(&format!("- {f}\n"));
+        }
+        if changed_files.len() > 12 {
+            out.push_str(&format!("... (+{})\n", changed_files.len() - 12));
+        }
+        out.push('\n');
+    }
+
+    let turns = load_session_preview_messages(item, 6);
+    if !turns.is_empty() {
+        out.push_str("最近对话摘要:\n");
+        for turn in turns {
+            let snippet: String = turn.text.chars().take(300).collect();
+            out.push_str(&format!("{}: {}\n", turn.role, snippet));
+        }
+        out.push('\n');
+    } else if let Some(ref rt) = item.runtime {
+        let lines = rt.capture_scrollback_lines();
+        let mut tail: Vec<String> = lines
+            .into_iter()
+            .map(|l| l.text.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if tail.len() > 28 {
+            tail.drain(0..tail.len() - 28);
+        }
+        if !tail.is_empty() {
+            out.push_str("最近终端输出摘要:\n");
+            for l in tail {
+                let clipped: String = l.chars().take(180).collect();
+                out.push_str(&format!("{clipped}\n"));
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str("请基于以上交接上下文继续推进任务；先确认当前工作区状态，再给出或执行下一步。");
+    if out.chars().count() > max_chars {
+        out.chars().take(max_chars).collect()
+    } else {
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3117,5 +3207,49 @@ mod tests {
         bad.extend_from_slice(&[b'1'; 256]);
         assert!(collect_terminal_query_replies(&mut tail, &bad, (0, 0)).is_empty());
         assert!(tail.len() <= 24);
+    }
+
+    #[test]
+    fn build_handoff_prompt_packs_turns_files_and_respects_utf8_cap() {
+        let dir = std::env::temp_dir().join(format!("qcin-handoff-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let jsonl = dir.join("sess.jsonl");
+        let lines = [
+            r#"{"type":"message","message":{"role":"user","content":"帮我排查登录超时"}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":"已定位到连接池耗尽问题🚀，下一步补充重试逻辑。"}}"#,
+        ];
+        fs::write(&jsonl, lines.join("\n")).unwrap();
+        let item = SessionItem {
+            meta: SessionMeta {
+                name: "login-timeout".to_string(),
+                title: "登录超时排查".to_string(),
+                harness: "pi".to_string(),
+                created_at: 1,
+                last_active_at: 2,
+                pinned: false,
+                custom_path: None,
+                external_session_id: Some(jsonl.to_string_lossy().to_string()),
+            },
+            path: dir.clone(),
+            runtime: None,
+            cached_status: SessionStatus::Dormant,
+            has_unread: false,
+        };
+        let files: Vec<String> = (0..15).map(|i| format!("src/mod_{i}.rs")).collect();
+        let brief = build_handoff_prompt(&item, Some("feat/retry"), &files, 3500);
+        assert!(brief.contains("[Qcin 上下文接力]"));
+        assert!(brief.contains("登录超时排查"));
+        assert!(brief.contains("feat/retry"));
+        assert!(brief.contains("src/mod_0.rs"));
+        assert!(brief.contains("... (+3)"));
+        assert!(brief.contains("帮我排查登录超时"));
+        assert!(brief.contains("请基于以上交接上下文继续推进任务"));
+
+        // Safe UTF-8 truncation with CJK + emoji
+        let short = build_handoff_prompt(&item, Some("main"), &files, 40);
+        assert!(short.chars().count() <= 40);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
