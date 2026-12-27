@@ -461,6 +461,7 @@ pub enum PaletteAction {
     ToggleSubshell,
     ToggleSplitView,
     SwapSplitPanes,
+    RelaySplitOutput,
     OpenPromptQueue,
     HandoffActive,
     ToggleNotifications,
@@ -1045,6 +1046,12 @@ pub fn filter_palette_entries_with_mru(
             hint: "Split".to_string(),
             category: "操作",
             action: PaletteAction::SwapSplitPanes,
+        },
+        PaletteEntry {
+            label: "双栏分屏互传最新输出 (Relay Split Output)".to_string(),
+            hint: "Alt+.".to_string(),
+            category: "操作",
+            action: PaletteAction::RelaySplitOutput,
         },
         PaletteEntry {
             label: "打开会话自动排队队列 (Prompt Queue)".to_string(),
@@ -1954,6 +1961,7 @@ pub struct RenderState<'a> {
     pub split_focus_secondary: bool,
     pub split_ratio_pct: u8,
     pub split_close_hovered: bool,
+    pub split_relay_hovered: bool,
     pub split_dormant_wake_hovered: bool,
     pub session_elapsed: &'a HashMap<String, u64>,
     pub queue_badges: &'a HashMap<String, (usize, bool)>,
@@ -2220,6 +2228,7 @@ pub struct LayoutAreas {
     pub header_shell_btn: Rect,
     pub split_divider_x: u16,
     pub split_header: Rect,
+    pub split_relay_btn: Rect,
     pub split_close_btn: Rect,
     pub split_pty_area: Rect,
     pub split_dormant_wake_btn: Rect,
@@ -2425,6 +2434,7 @@ pub fn compute_layout(
         header_shell_btn,
         split_divider_x: 0,
         split_header: Rect::default(),
+        split_relay_btn: Rect::default(),
         split_close_btn: Rect::default(),
         split_pty_area: Rect::default(),
         split_dormant_wake_btn: Rect::default(),
@@ -2476,6 +2486,38 @@ pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
     let btn_x = card.x + 2.min(card.width.saturating_sub(btn_w));
     let btn_y = card.y + card.height.saturating_sub(2);
     Rect::new(btn_x, btn_y, btn_w, 1)
+}
+
+/// Compute `(relay_btn, close_btn)` rects inside a right-hand split pane header row without overlap.
+pub fn split_header_btn_rects(right_pane: Rect) -> (Rect, Rect) {
+    if right_pane.width == 0 || right_pane.height == 0 {
+        return (Rect::default(), Rect::default());
+    }
+    let close_w = 5u16.min(right_pane.width);
+    let close_x = right_pane
+        .x
+        .saturating_add(right_pane.width.saturating_sub(close_w));
+    let close_btn = Rect::new(close_x, right_pane.y, close_w, 1);
+    let relay_w = 9u16;
+    let relay_btn = if right_pane.width >= close_w.saturating_add(relay_w).saturating_add(9) {
+        Rect::new(close_x.saturating_sub(relay_w), right_pane.y, relay_w, 1)
+    } else {
+        Rect::default()
+    };
+    (relay_btn, close_btn)
+}
+
+/// Resolve `(source_idx, target_idx)` when relaying peer output into the currently focused split pane.
+pub fn resolve_split_relay_pair(
+    primary: usize,
+    secondary: usize,
+    focus_secondary: bool,
+) -> (usize, usize) {
+    if focus_secondary {
+        (primary, secondary)
+    } else {
+        (secondary, primary)
+    }
 }
 
 pub struct SwarmModalRects {
@@ -3498,13 +3540,9 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                     areas.dormant_wake_btn = left_areas.dormant_wake_btn;
                     areas.split_divider_x = div_x;
                     areas.split_header = Rect::new(right_pane.x, right_pane.y, right_pane.width, 1);
-                    let close_w = 5u16.min(right_pane.width);
-                    areas.split_close_btn = Rect::new(
-                        right_pane.x + right_pane.width.saturating_sub(close_w),
-                        right_pane.y,
-                        close_w,
-                        1,
-                    );
+                    let (relay_btn, close_btn) = split_header_btn_rects(right_pane);
+                    areas.split_relay_btn = relay_btn;
+                    areas.split_close_btn = close_btn;
                     areas.split_pty_area = Rect::new(
                         right_pane.x,
                         right_pane.y.saturating_add(1),
@@ -5803,9 +5841,12 @@ fn draw_secondary_split_session(
                 " {} ",
                 truncate_display_width(
                     item.meta.display_title(),
-                    hdr.width
-                        .saturating_sub(areas.split_close_btn.width + st_label.len() as u16 + 10)
-                        as usize,
+                    hdr.width.saturating_sub(
+                        areas.split_close_btn.width
+                            + areas.split_relay_btn.width
+                            + st_label.len() as u16
+                            + 10,
+                    ) as usize,
                 )
                 .0
             ),
@@ -5839,15 +5880,33 @@ fn draw_secondary_split_session(
             ));
         }
     }
+    let btns_w = areas
+        .split_close_btn
+        .width
+        .saturating_add(areas.split_relay_btn.width);
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(hbg)),
-        Rect::new(
-            hdr.x,
-            hdr.y,
-            hdr.width.saturating_sub(areas.split_close_btn.width),
-            1,
-        ),
+        Rect::new(hdr.x, hdr.y, hdr.width.saturating_sub(btns_w), 1),
     );
+    if areas.split_relay_btn.width >= 6 && areas.split_relay_btn.height > 0 {
+        let rb_bg = if state.split_relay_hovered {
+            pal().accent_cyan
+        } else {
+            hbg
+        };
+        let rb_fg = if state.split_relay_hovered {
+            pal().bg_panel
+        } else {
+            pal().accent_cyan
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⇄交接] ",
+                Style::default().fg(rb_fg).bg(rb_bg).add_modifier(Modifier::BOLD),
+            ))),
+            areas.split_relay_btn,
+        );
+    }
     if areas.split_close_btn.width >= 3 {
         let cb_bg = if state.split_close_hovered {
             pal().accent_pink
@@ -11474,5 +11533,33 @@ mod tests {
         let filtered = filter_palette_entries_with_mru(&[], None, "git", &short_mru);
         assert_eq!(filtered[0].action, PaletteAction::OpenGitDiff);
         assert_eq!(filtered[0].category, "最近");
+    }
+
+    #[test]
+    fn split_header_btn_rects_never_overlap_across_widths() {
+        for w in 0u16..=160 {
+            let pane = Rect::new(20, 2, w, 24);
+            let (relay, close) = split_header_btn_rects(pane);
+            assert!(relay.x + relay.width <= pane.x + pane.width);
+            assert!(close.x + close.width <= pane.x + pane.width);
+            if relay.width > 0 && close.width > 0 {
+                assert!(
+                    relay.x + relay.width <= close.x,
+                    "overlap at width {w}: relay={relay:?} close={close:?}"
+                );
+            }
+            if w < 23 {
+                assert_eq!(relay.width, 0, "relay should hide on narrow split header w={w}");
+            } else {
+                assert_eq!(relay.width, 9);
+                assert_eq!(close.width, 5);
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_split_relay_pair_routes_opposite_pane_into_focused_pane() {
+        assert_eq!(resolve_split_relay_pair(0, 3, false), (3, 0));
+        assert_eq!(resolve_split_relay_pair(0, 3, true), (0, 3));
     }
 }

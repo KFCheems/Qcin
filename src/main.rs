@@ -342,6 +342,7 @@ struct App {
     split_ratio_pct: u8,
     dragging_split_divider: bool,
     split_close_hovered: bool,
+    split_relay_hovered: bool,
     split_dormant_wake_hovered: bool,
     prompt_queues: PromptQueueManager,
     working_since: HashMap<String, Instant>,
@@ -450,6 +451,7 @@ impl App {
             split_ratio_pct: layout.split_ratio_pct,
             dragging_split_divider: false,
             split_close_hovered: false,
+            split_relay_hovered: false,
             split_dormant_wake_hovered: false,
             prompt_queues,
             working_since: HashMap::new(),
@@ -1421,6 +1423,7 @@ impl App {
         self.split_focus_secondary = false;
         self.dragging_split_divider = false;
         self.split_close_hovered = false;
+        self.split_relay_hovered = false;
         self.split_dormant_wake_hovered = false;
         self.pty_selection = None;
     }
@@ -1479,6 +1482,54 @@ impl App {
         self.split_session = Some(old_primary_slug);
         self.split_focus_secondary = !self.split_focus_secondary;
         self.set_toast("已交换左右分屏会话");
+    }
+
+    fn relay_split_peer_output(&mut self) {
+        let (Some(primary), Some(sec)) = (self.active_session_index(), self.split_session_index())
+        else {
+            self.set_toast(r"当前未处于双栏分屏模式（按 Alt+\ 开启分屏后再按 Alt+. 交接输出）");
+            return;
+        };
+        let (src_idx, dst_idx) =
+            ui::resolve_split_relay_pair(primary, sec, self.split_focus_secondary);
+        let Some((src_title, src_harness, lines)) = self.sessions.get(src_idx).map(|item| {
+            let lines = item
+                .runtime
+                .as_ref()
+                .map(|rt| rt.capture_recent_output_tail(80))
+                .unwrap_or_default();
+            (
+                item.meta.display_title().to_string(),
+                item.meta.harness.clone(),
+                lines,
+            )
+        }) else {
+            return;
+        };
+        let Some((prompt, count)) =
+            session::format_agent_handoff_prompt(&src_title, &src_harness, &lines)
+        else {
+            self.set_toast(format!("对侧分屏「{src_title}」当前暂无可交接的输出"));
+            return;
+        };
+        let dst_title = self
+            .sessions
+            .get(dst_idx)
+            .map(|s| s.meta.display_title().to_string())
+            .unwrap_or_default();
+        if let Some(rt) = self.sessions.get(dst_idx).and_then(|s| s.runtime.as_ref()) {
+            let payload = wrap_bracketed_paste(&prompt, false);
+            rt.write_bytes(&payload);
+            self.focus = FocusPane::Main;
+            self.set_toast(format!(
+                "⇄ 已将「{src_title}」{count} 行输出交接至「{dst_title}」（未自动回车）"
+            ));
+        } else {
+            copy_to_clipboard_osc52(&prompt);
+            self.set_toast(format!(
+                "目标分屏「{dst_title}」未唤醒，已复制「{src_title}」{count} 行输出"
+            ));
+        }
     }
 
     fn adjust_split_ratio(&mut self, delta: i8) {
@@ -3019,6 +3070,9 @@ impl App {
             PaletteAction::SwapSplitPanes => {
                 self.swap_split_panes();
             }
+            PaletteAction::RelaySplitOutput => {
+                self.relay_split_peer_output();
+            }
             PaletteAction::OpenPromptQueue => {
                 self.open_prompt_queue_modal(None);
             }
@@ -3396,6 +3450,10 @@ impl App {
                 }
                 KeyCode::Char(']') => {
                     self.adjust_split_ratio(5);
+                    return;
+                }
+                KeyCode::Char('.') | KeyCode::Char('>') => {
+                    self.relay_split_peer_output();
                     return;
                 }
                 KeyCode::Char(';') => {
@@ -8301,6 +8359,12 @@ impl App {
                     return;
                 }
                 if self.split_session_index().is_some()
+                    && in_rect(self.last_areas.split_relay_btn, mouse.column, mouse.row)
+                {
+                    self.relay_split_peer_output();
+                    return;
+                }
+                if self.split_session_index().is_some()
                     && in_rect(self.last_areas.split_close_btn, mouse.column, mouse.row)
                 {
                     self.close_split_view();
@@ -8572,6 +8636,8 @@ impl App {
                     .map(|s| self.prompt_queues.pending_count(&s.meta.name) > 0)
                     .unwrap_or(false)
                     && in_rect(self.last_areas.header_queue_btn, mouse.column, mouse.row);
+                self.split_relay_hovered = self.split_session_index().is_some()
+                    && in_rect(self.last_areas.split_relay_btn, mouse.column, mouse.row);
                 self.split_close_hovered = self.split_session_index().is_some()
                     && in_rect(self.last_areas.split_close_btn, mouse.column, mouse.row);
                 self.split_dormant_wake_hovered = self
@@ -9924,6 +9990,7 @@ fn main() -> io::Result<()> {
                     split_focus_secondary: app.split_focus_secondary,
                     split_ratio_pct: app.split_ratio_pct,
                     split_close_hovered: app.split_close_hovered,
+                    split_relay_hovered: app.split_relay_hovered,
                     split_dormant_wake_hovered: app.split_dormant_wake_hovered,
                     session_elapsed: &session_elapsed,
                     queue_badges: &queue_badges,
