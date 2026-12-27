@@ -191,7 +191,7 @@ fn normalize_version_tag(tag: &str) -> String {
     tag.trim().trim_start_matches(['v', 'V']).to_ascii_lowercase()
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn extract_release_markdown(raw: &str, tag: &str) -> Option<String> {
     let target = normalize_version_tag(tag);
     let mut capturing = false;

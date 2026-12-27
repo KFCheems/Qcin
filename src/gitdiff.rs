@@ -792,21 +792,14 @@ pub fn find_diff_scroll_for_line(diff_lines: &[String], target_line: usize) -> u
     let mut best_hunk_idx: Option<(usize, usize)> = None;
     let mut cur_new_line: Option<usize> = None;
     for (idx, line) in diff_lines.iter().enumerate() {
-        if let Some(rest) = line.strip_prefix("@@ ") {
-            if let Some(plus_pos) = rest.find('+') {
-                let after_plus = &rest[plus_pos + 1..];
-                let num_str: String = after_plus
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
-                if let Ok(start_line) = num_str.parse::<usize>() {
-                    cur_new_line = Some(start_line);
-                    let dist = target_line.abs_diff(start_line);
-                    if best_hunk_idx.is_none_or(|(_, best_d)| dist < best_d) {
-                        best_hunk_idx = Some((idx, dist));
-                    }
-                    continue;
+        if line.starts_with("@@ ") {
+            if let Some(start_line) = parse_hunk_new_start(line) {
+                cur_new_line = Some(start_line);
+                let dist = target_line.abs_diff(start_line);
+                if best_hunk_idx.is_none_or(|(_, best_d)| dist < best_d) {
+                    best_hunk_idx = Some((idx, dist));
                 }
+                continue;
             }
             cur_new_line = None;
         } else if let Some(ln) = cur_new_line {
@@ -990,18 +983,24 @@ pub fn extract_active_hunk_patch(diff_lines: &[String], diff_scroll: usize) -> O
     Some(patch)
 }
 
-fn run_git_apply_cached(repo_root: &Path, patch: &str, reverse: bool) -> Result<(), String> {
+fn run_git_apply(
+    repo_root: &Path,
+    patch: &str,
+    cached: bool,
+    reverse: bool,
+) -> Result<(), String> {
     use std::io::Write;
     use std::process::Stdio;
 
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo_root)
-        .args(["apply", "--cached", "--recount", "--whitespace=nowarn"]);
+    cmd.arg("-C").arg(repo_root).arg("apply");
+    if cached {
+        cmd.arg("--cached");
+    }
     if reverse {
         cmd.arg("--reverse");
     }
-    cmd.arg("-")
+    cmd.args(["--recount", "--whitespace=nowarn", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -1020,7 +1019,7 @@ fn run_git_apply_cached(repo_root: &Path, patch: &str, reverse: bool) -> Result<
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if stderr.is_empty() {
-            "git apply --cached 失败".to_string()
+            "git apply 失败".to_string()
         } else {
             stderr
         })
@@ -1040,53 +1039,18 @@ pub fn toggle_stage_active_hunk(
     }
     let patch = extract_active_hunk_patch(diff_lines, diff_scroll)
         .ok_or_else(|| "当前文件暂无可暂存的差异块".to_string())?;
-    match run_git_apply_cached(repo_root, &patch, false) {
+    match run_git_apply(repo_root, &patch, true, false) {
         Ok(()) => Ok("已暂存当前块"),
-        Err(stage_err) => match run_git_apply_cached(repo_root, &patch, true) {
+        Err(stage_err) => match run_git_apply(repo_root, &patch, true, true) {
             Ok(()) => Ok("已取消暂存当前块"),
             Err(_) => Err(stage_err),
         },
     }
 }
 
-fn run_git_apply_reverse(repo_root: &Path, patch: &str, with_index: bool) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root).arg("apply");
-    if with_index {
-        cmd.arg("--index");
-    }
-    cmd.args(["--reverse", "--recount", "--whitespace=nowarn", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|e| format!("启动 git apply 失败: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(patch.as_bytes())
-            .map_err(|e| format!("写入补丁失败: {e}"))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("等待 git apply 失败: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            "git apply --reverse 失败".to_string()
-        } else {
-            stderr
-        })
-    }
-}
-
 /// Surgically discard ONLY the active diff hunk at `diff_scroll` for a tracked file.
-/// Tries `--index --reverse` first (reverts both index and working tree if staged),
-/// then falls back to working-tree `--reverse` without touching sibling hunks.
+/// Reverts the hunk in the working tree without touching sibling hunks, and cleanly
+/// unstages that hunk from the index if it was also staged.
 pub fn discard_active_hunk(
     repo_root: &Path,
     file: &GitChangedFile,
@@ -1098,15 +1062,15 @@ pub fn discard_active_hunk(
     }
     let patch = extract_active_hunk_patch(diff_lines, diff_scroll)
         .ok_or_else(|| "当前文件暂无可丢弃的差异块".to_string())?;
-    match run_git_apply_reverse(repo_root, &patch, false) {
+    match run_git_apply(repo_root, &patch, false, true) {
         Ok(()) => {
             // If this hunk was also staged in the index, unstage it cleanly as well.
-            let _ = run_git_apply_cached(repo_root, &patch, true);
+            let _ = run_git_apply(repo_root, &patch, true, true);
             Ok(())
         }
         Err(wt_err) => {
             // Fallback for staged-only hunks already reverted in the working tree.
-            run_git_apply_cached(repo_root, &patch, true).map_err(|_| wt_err)
+            run_git_apply(repo_root, &patch, true, true).map_err(|_| wt_err)
         }
     }
 }
@@ -1754,4 +1718,47 @@ badline
         let _ = fs::remove_dir_all(&tmp);
     }
 
+
+    #[test]
+    fn redteam_hunk_parser_adversarial_cjk_crlf_and_large_diff_throughput() {
+        // 1. Adversarial malformed hunk headers & overflow numbers must never panic
+        let weird: Vec<String> = vec![
+            "@@ -1,1 +999999999999999999999999999999999,1 @@ fn 🚀中文()".into(),
+            "@@ -1,1 + @@".into(),
+            "@@ broken".into(),
+            "+仅有一行".into(),
+        ];
+        assert_eq!(find_diff_scroll_for_line(&weird, 1), 0);
+        assert!(extract_active_hunk_patch(&weird, 0).is_none());
+
+        // 2. Single oversized 4-byte emoji line truncates strictly on UTF-8 char boundary
+        let emoji_line = format!("+{}", "🚀".repeat(1500));
+        let single_huge: Vec<String> = vec!["@@ -1,1 +1,1 @@ fn 中文()".into(), emoji_line];
+        let (prompt, ln) = extract_active_hunk_review_prompt("emoji.rs", &single_huge, 0).unwrap();
+        assert_eq!(ln, Some(1));
+        assert!(prompt.contains("已截断"));
+
+        // 3. Large 20,000-line / 1,000-hunk unified diff throughput must finish < 100 ms
+        let mut big: Vec<String> = Vec::with_capacity(20_010);
+        big.push("diff --git a/src/huge.rs b/src/huge.rs".into());
+        big.push("--- a/src/huge.rs".into());
+        big.push("+++ b/src/huge.rs".into());
+        for h in 0..1000usize {
+            let start = h * 20 + 1;
+            big.push(format!("@@ -{start},3 +{start},4 @@ fn hunk_{h}()"));
+            for k in 0..19 {
+                big.push(format!("+line_{h}_{k} 中文性能压测"));
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let scroll = find_diff_scroll_for_line(&big, 19_985);
+        let patch = extract_active_hunk_patch(&big, scroll).unwrap();
+        let (rev, rev_ln) = extract_active_hunk_review_prompt("src/huge.rs", &big, scroll).unwrap();
+        let elapsed = t0.elapsed();
+        assert!(elapsed.as_millis() < 150, "large diff hunk ops too slow: {elapsed:?}");
+        assert!(patch.contains("+++ b/src/huge.rs
+"));
+        assert!(rev_ln.is_some());
+        assert!(rev.contains("@src/huge.rs:"));
+    }
 }

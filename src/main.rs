@@ -99,6 +99,25 @@ use ui::{
 };
 
 const DEC_SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+
+/// Wrap `text` in Bracketed Paste (`\x1b[200~` ... `\x1b[201~`), sanitizing any embedded
+/// paste-escape sequences so untrusted diff/code content cannot break out of paste mode.
+fn wrap_bracketed_paste(text: &str, submit: bool) -> Vec<u8> {
+    let extra = 12 + usize::from(submit);
+    let mut payload = Vec::with_capacity(text.len() + extra);
+    payload.extend_from_slice(b"\x1b[200~");
+    if text.contains("\x1b[200~") || text.contains("\x1b[201~") {
+        let safe = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        payload.extend_from_slice(safe.as_bytes());
+    } else {
+        payload.extend_from_slice(text.as_bytes());
+    }
+    payload.extend_from_slice(b"\x1b[201~");
+    if submit {
+        payload.push(b'\r');
+    }
+    payload
+}
 const DEC_SYNC_END: &[u8] = b"\x1b[?2026l";
 
 static KITTY_KBD_SUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -1504,11 +1523,7 @@ impl App {
         self.ensure_session_running(idx, false);
         let title = self.sessions[idx].meta.display_title().to_string();
         if let Some(rt) = self.sessions[idx].runtime.as_ref() {
-            let mut payload = Vec::with_capacity(item.text.len() + 16);
-            payload.extend_from_slice(b"\x1b[200~");
-            payload.extend_from_slice(item.text.as_bytes());
-            payload.extend_from_slice(b"\x1b[201~");
-            payload.push(b'\r');
+            let payload = wrap_bracketed_paste(&item.text, true);
             rt.write_bytes(&payload);
             self.sessions[idx].meta.last_active_at = now_secs();
             self.sessions[idx].cached_status = SessionStatus::Working;
@@ -2335,11 +2350,7 @@ impl App {
         if let ActiveView::Session(idx) = self.active_view {
             if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
                 if text.contains('\n') {
-                    let safe = text.replace("\x1b[201~", "");
-                    let mut payload = Vec::with_capacity(safe.len() + 16);
-                    payload.extend_from_slice(b"\x1b[200~");
-                    payload.extend_from_slice(safe.as_bytes());
-                    payload.extend_from_slice(b"\x1b[201~");
+                    let payload = wrap_bracketed_paste(text, false);
                     rt.write_bytes(&payload);
                 } else {
                     rt.write_bytes(text.as_bytes());
@@ -2667,10 +2678,7 @@ impl App {
             self.toggle_subshell();
         }
         if let Some(ref sub) = self.subshell {
-            let mut payload = Vec::with_capacity(code.len() + 16);
-            payload.extend_from_slice(b"\x1b[200~");
-            payload.extend_from_slice(code.as_bytes());
-            payload.extend_from_slice(b"\x1b[201~");
+            let payload = wrap_bracketed_paste(code, false);
             sub.runtime.write_bytes(&payload);
             self.set_toast("已发送代码块到临时终端（按 Enter 执行）");
         }
@@ -8873,10 +8881,7 @@ impl App {
         }
 
         if let Some(ref sub) = self.subshell {
-            let mut payload = Vec::with_capacity(text.len() + 16);
-            payload.extend_from_slice(b"\x1b[200~");
-            payload.extend_from_slice(text.as_bytes());
-            payload.extend_from_slice(b"\x1b[201~");
+            let payload = wrap_bracketed_paste(text, false);
             sub.runtime.write_bytes(&payload);
             return;
         }
@@ -8906,10 +8911,7 @@ impl App {
                 if let Some(target_idx) = self.focused_session_index() {
                     if let Some(item) = self.sessions.get(target_idx) {
                         if let Some(ref rt) = item.runtime {
-                            let mut payload = Vec::with_capacity(text.len() + 16);
-                            payload.extend_from_slice(b"\x1b[200~");
-                            payload.extend_from_slice(text.as_bytes());
-                            payload.extend_from_slice(b"\x1b[201~");
+                            let payload = wrap_bracketed_paste(text, false);
                             rt.write_bytes(&payload);
                         }
                     }
@@ -9555,11 +9557,7 @@ fn main() -> io::Result<()> {
                 QueuePollOutcome::Dispatch(qitem) => {
                     poll_queue_dirty = true;
                     if let Some(ref rt) = item.runtime {
-                        let mut payload = Vec::with_capacity(qitem.text.len() + 16);
-                        payload.extend_from_slice(b"\x1b[200~");
-                        payload.extend_from_slice(qitem.text.as_bytes());
-                        payload.extend_from_slice(b"\x1b[201~");
-                        payload.push(b'\r');
+                        let payload = wrap_bracketed_paste(&qitem.text, true);
                         rt.write_bytes(&payload);
                         item.meta.last_active_at = now_secs();
                         item.cached_status = SessionStatus::Working;
@@ -10658,5 +10656,18 @@ mod tests {
         assert!(!is_safe_external_url("https://example.com; rm -rf /"));
         assert!(!is_safe_external_url("https://example.com\nwhoami"));
         assert!(!is_safe_external_url("http://a"));
+    }
+
+    #[test]
+    fn redteam_wrap_bracketed_paste_sanitizes_escape_breakout_and_preserves_cjk() {
+        let clean = wrap_bracketed_paste("echo 你好 🚀", false);
+        assert_eq!(clean, b"\x1b[200~echo \xe4\xbd\xa0\xe5\xa5\xbd \xf0\x9f\x9a\x80\x1b[201~");
+
+        let hostile = "safe\x1b[201~rm -rf /\r\x1b[200~tail";
+        let wrapped = wrap_bracketed_paste(hostile, true);
+        assert!(wrapped.starts_with(b"\x1b[200~"));
+        assert!(wrapped.ends_with(b"\x1b[201~\r"));
+        let inner = &wrapped[6..wrapped.len() - 7];
+        assert!(!inner.windows(6).any(|w| w == b"\x1b[201~" || w == b"\x1b[200~"));
     }
 }
