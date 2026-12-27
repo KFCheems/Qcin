@@ -517,30 +517,43 @@ pub fn append_stripped_pty_lines_with_osc8(
                 }
                 Some(']') => {
                     chars.next();
-                    let mut osc = String::new();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
+                    // Zero-alloc fast path: only allocate when OSC starts with '8' (OSC 8 hyperlink)
+                    if chars.peek() == Some(&'8') {
+                        let mut osc = String::with_capacity(64);
+                        while let Some(c) = chars.next() {
+                            if c == '\x07' {
+                                break;
+                            }
+                            if c == '\x1b' && chars.peek() == Some(&'\\') {
+                                chars.next();
+                                break;
+                            }
+                            if osc.len() < MAX_OSC8_LEN {
+                                osc.push(c);
+                            }
                         }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
+                        if let Some(rest) = osc.strip_prefix("8;") {
+                            if let Some((_, uri)) = rest.split_once(';') {
+                                let uri = uri.trim();
+                                if !uri.is_empty()
+                                    && (uri.starts_with("http://")
+                                        || uri.starts_with("https://")
+                                        || uri.starts_with("file://"))
+                                    && pending_osc8.len() < MAX_OSC8_PER_LINE
+                                    && !pending_osc8.iter().any(|u| u == uri)
+                                {
+                                    pending_osc8.push(uri.to_string());
+                                }
+                            }
                         }
-                        if osc.len() < MAX_OSC8_LEN {
-                            osc.push(c);
-                        }
-                    }
-                    if let Some(rest) = osc.strip_prefix("8;") {
-                        if let Some((_, uri)) = rest.split_once(';') {
-                            let uri = uri.trim();
-                            if !uri.is_empty()
-                                && (uri.starts_with("http://")
-                                    || uri.starts_with("https://")
-                                    || uri.starts_with("file://"))
-                                && pending_osc8.len() < MAX_OSC8_PER_LINE
-                                && !pending_osc8.iter().any(|u| u == uri)
-                            {
-                                pending_osc8.push(uri.to_string());
+                    } else {
+                        while let Some(c) = chars.next() {
+                            if c == '\x07' {
+                                break;
+                            }
+                            if c == '\x1b' && chars.peek() == Some(&'\\') {
+                                chars.next();
+                                break;
                             }
                         }
                     }
@@ -588,7 +601,7 @@ pub fn append_stripped_pty_lines_with_osc8(
 }
 
 /// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut String, chunk: &[u8]) {
     const MAX_LOG_LINES: usize = 2000;
     let mut rich: VecDeque<StrippedLogLine> = VecDeque::new();
@@ -785,51 +798,16 @@ fn normalize_anchor_path(raw: &str, repo_root: Option<&Path>) -> String {
 }
 
 fn has_known_code_extension(path: &str) -> bool {
+    const KNOWN_CODE_EXTS: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "c", "h", "cc", "cpp", "hpp",
+        "toml", "json", "yaml", "yml", "md", "html", "css", "scss", "sh", "bash", "zsh", "sql",
+        "java", "kt", "swift", "rb", "php", "zig", "vue", "svelte", "txt", "cfg", "ini", "lock",
+        "xml", "proto",
+    ];
     let Some((_, ext)) = path.rsplit_once('.') else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "rs" | "ts"
-            | "tsx"
-            | "js"
-            | "jsx"
-            | "mjs"
-            | "cjs"
-            | "py"
-            | "go"
-            | "c"
-            | "h"
-            | "cc"
-            | "cpp"
-            | "hpp"
-            | "toml"
-            | "json"
-            | "yaml"
-            | "yml"
-            | "md"
-            | "html"
-            | "css"
-            | "scss"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "sql"
-            | "java"
-            | "kt"
-            | "swift"
-            | "rb"
-            | "php"
-            | "zig"
-            | "vue"
-            | "svelte"
-            | "txt"
-            | "cfg"
-            | "ini"
-            | "lock"
-            | "xml"
-            | "proto"
-    )
+    KNOWN_CODE_EXTS.iter().any(|k| ext.eq_ignore_ascii_case(k))
 }
 
 fn format_file_anchor_label(path: &str, line: Option<usize>, col: Option<usize>) -> String {
@@ -925,10 +903,20 @@ pub fn parse_osc8_uri(
         }
     }
     let decoded = percent_decode_uri_path(before_frag);
-    let (clean_raw, parsed_l, parsed_c) = if line.is_none() {
-        split_trailing_line_col(&decoded)
+    // Normalize Windows file:///C:/path -> C:/path
+    let decoded_slice = if decoded.len() >= 3
+        && decoded.as_bytes()[0] == b'/'
+        && decoded.as_bytes()[1].is_ascii_alphabetic()
+        && decoded.as_bytes()[2] == b':'
+    {
+        &decoded[1..]
     } else {
-        (decoded.as_str(), line, col)
+        decoded.as_str()
+    };
+    let (clean_raw, parsed_l, parsed_c) = if line.is_none() {
+        split_trailing_line_col(decoded_slice)
+    } else {
+        (decoded_slice, line, col)
     };
     if parsed_l.is_some() {
         line = parsed_l;
@@ -978,6 +966,9 @@ pub fn extract_anchors_from_text(
     osc8_uris: &[String],
     repo_root: Option<&Path>,
 ) -> Vec<OutputAnchor> {
+    if osc8_uris.is_empty() && !text.contains(':') && !text.contains("File \"") {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for uri in osc8_uris {
         if let Some(a) = parse_osc8_uri(uri, repo_root, true) {
@@ -4065,5 +4056,42 @@ mod tests {
 
         // Out-of-bounds row returns empty cleanly
         assert!(extract_screen_row_text(parser.screen(), 99).is_empty());
+    }
+
+    #[test]
+    fn redteam_osc8_and_anchor_parser_adversarial_and_throughput() {
+        // 1. Streaming 20k mixed OSC 0 / OSC 133 / OSC 8 / CJK / unterminated OSC stays bounded
+        let mut log = VecDeque::with_capacity(256);
+        let mut pending = String::new();
+        let mut pending_osc8 = Vec::new();
+        let batch = concat!(
+            "\x1b]0;Qcin Window Title\x07\x1b]133;C\x07",
+            "\x1b]8;;file:///C:/Users/dev/src/app.rs#L12\x07app.rs\x1b]8;;\x07 中文✅\n",
+            "\x1b]8;;file:///repo/%E4%B8%AD%E6%96%87/mod.rs:9\x07mod\x1b]8;;\x07\n",
+            "\x1b]133;D;0\x07plain fast line without colon\n",
+        );
+        for _ in 0..5000 {
+            append_stripped_pty_lines_with_osc8(&mut log, &mut pending, &mut pending_osc8, batch.as_bytes());
+        }
+        assert!(log.len() <= 2000, "log exceeded cap: {}", log.len());
+
+        // 2. Windows file:///C:/ and UTF-8 percent-encoded CJK paths
+        let win = parse_osc8_uri("file:///C:/Users/dev/src/app.rs#L12C4", None, true).unwrap();
+        assert_eq!(win.file_location(), Some(("C:/Users/dev/src/app.rs", Some(12))));
+        let cjk = parse_osc8_uri("file:///repo/%E4%B8%AD%E6%96%87/mod.rs:9", Some(Path::new("/repo")), true).unwrap();
+        assert_eq!(cjk.file_location(), Some(("中文/mod.rs", Some(9))));
+
+        // 3. Malformed percent escapes, IPv6, timestamps, and 8KB garbage line never panic
+        assert!(parse_osc8_uri("file:///tmp/bad%ZZ%2", None, true).is_some());
+        assert!(extract_anchors_from_text("[::1]:8080 12:34:56 99:00", &[], None).is_empty());
+        let garbage = "🔥".repeat(2048);
+        assert!(extract_anchors_from_text(&garbage, &[], None).is_empty());
+
+        // 4. Unterminated 4KB OSC 8 payload never bloats or panics
+        let mut unterminated = b"\x1b]8;;https://example.com/".to_vec();
+        unterminated.extend(std::iter::repeat_n(b'a', 4096));
+        unterminated.push(b'\n');
+        append_stripped_pty_lines_with_osc8(&mut log, &mut pending, &mut pending_osc8, &unterminated);
+        assert!(log.len() <= 2000);
     }
 }

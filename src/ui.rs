@@ -10934,7 +10934,7 @@ mod tests {
                 "code_blocks_btns",
                 w,
                 h,
-                &[cb.copy_btn, cb.shell_btn, cb.inject_btn, cb.save_btn, cb.close_btn],
+                &[cb.copy_btn, cb.shell_btn, cb.inject_btn, cb.save_btn, cb.anchor_btn, cb.close_btn],
             );
         }
     }
@@ -11052,6 +11052,14 @@ mod tests {
 
             let cl = changelog_modal_rects(f);
             check_row("changelog_btns", cl.modal, &[cl.copy_btn, cl.close_btn]);
+
+            let sb = scrollback_modal_rects(f);
+            check_row("scrollback_top", sb.modal, &[sb.input, sb.anchor_filter_btn]);
+            check_row(
+                "scrollback_btns",
+                sb.modal,
+                &[sb.diff_btn, sb.anchor_inject_btn, sb.inject_btn, sb.copy_btn],
+            );
 
             let fk = fork_modal_rects(f);
             check_row("fork_toggles", fk.modal, &[fk.handoff_toggle_btn, fk.split_toggle_btn]);
