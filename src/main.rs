@@ -66,6 +66,7 @@ use session::{
     load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
     extract_first_anchor_from_block, extract_first_anchor_from_line, filter_scrollback_lines,
     sort_sessions, spawn_harness_pty, spawn_harness_pty_with_extra, OutputAnchor,
+    OutputAnchorKind,
     spawn_shell_pty, DirCandidate, ExtractedCodeBlock, ImportableConversation, PreviewTurn,
     ScrollbackLine, SessionItem, SessionMeta, SessionRuntime, SessionStatus,
 };
@@ -1638,7 +1639,7 @@ impl App {
         self.inject_text_to_active(&token, &label);
     }
 
-    fn open_git_diff_modal_for_file(&mut self, target_path: &str, target_line: Option<usize>) {
+    fn open_git_diff_modal_for_file(&mut self, target_path: &str, target_line: Option<usize>) -> bool {
         let norm_target = target_path.trim().replace('\\', "/");
         let norm_target = norm_target.strip_prefix("./").unwrap_or(&norm_target);
         let _ = self.refresh_git_diff(0);
@@ -1654,7 +1655,7 @@ impl App {
                 None => format!("@{norm_target}"),
             };
             self.set_toast(format!("{norm_target} 当前无未提交 Git 变更（按 Alt+A 可注入 {hint}）"));
-            return;
+            return false;
         };
         self.load_selected_git_diff_lines(idx);
         let diff_scroll = target_line
@@ -1675,6 +1676,44 @@ impl App {
             None => norm_target.to_string(),
         };
         self.set_toast(format!("已跳转 Git Diff: {loc}"));
+        true
+    }
+
+    fn open_anchor_url(&mut self, url: &str) {
+        copy_to_clipboard_osc52(url);
+        if open_external_url(url) {
+            self.set_toast(format!("已在浏览器打开链接: {url}"));
+        } else {
+            self.set_toast(format!("已复制链接到剪贴板: {url}"));
+        }
+    }
+
+    fn handle_pty_anchor_click(&mut self, session_idx: usize, row: u16, inject_mode: bool) {
+        let anchor = self.sessions.get(session_idx).and_then(|sess| {
+            let rt = sess.runtime.as_ref()?;
+            rt.resolve_anchor_on_row(row, Some(sess.path.as_path()))
+        });
+        let Some(anchor) = anchor else {
+            self.set_toast("当前终端行未检测到 file:line 或链接锚点");
+            return;
+        };
+        if inject_mode {
+            self.inject_output_anchor(&anchor);
+            return;
+        }
+        match &anchor.kind {
+            OutputAnchorKind::Url(u) => self.open_anchor_url(u),
+            OutputAnchorKind::FileLocation { path, line, .. } => {
+                if !self.open_git_diff_modal_for_file(path, *line) {
+                    let token = anchor.inject_token();
+                    copy_to_clipboard_osc52(&token);
+                    self.set_toast(format!(
+                        "{} 无未提交 Git 变更 · 已复制 {token}（Alt+右键可直接注入）",
+                        anchor.label
+                    ));
+                }
+            }
+        }
     }
 
     fn jump_scrollback_match(&mut self, line: &ScrollbackLine) {
@@ -3676,6 +3715,7 @@ impl App {
         let mut do_inject_sb: Option<(usize, String)> = None;
         let mut do_inject_anchor: Option<OutputAnchor> = None;
         let mut do_jump_diff_anchor: Option<(String, Option<usize>)> = None;
+        let mut do_open_anchor_url: Option<String> = None;
         let active_root = self.active_session_root();
         let mut do_import_conv: Option<ImportableConversation> = None;
         let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
@@ -4067,15 +4107,34 @@ impl App {
                             toast_msg = Some("当前行未检测到 file:line 或 OSC 8 链接锚点".into());
                         }
                     }
-                    KeyCode::Char('g') | KeyCode::Char('G') if alt => {
-                        if let Some((path, ln)) = matches
+                    KeyCode::Char('o') | KeyCode::Char('O') if alt => {
+                        if let Some(OutputAnchor {
+                            kind: OutputAnchorKind::Url(u),
+                            ..
+                        }) = matches
                             .get(*selected)
                             .and_then(|line| extract_first_anchor_from_line(line, root))
-                            .and_then(|a| a.file_location().map(|(p, l)| (p.to_string(), l)))
                         {
-                            do_jump_diff_anchor = Some((path, ln));
+                            do_open_anchor_url = Some(u);
                         } else {
-                            toast_msg = Some("当前行未检测到可跳转的 file:line 文件锚点".into());
+                            toast_msg = Some("当前行未检测到可打开的 HTTP/HTTPS 链接".into());
+                        }
+                    }
+                    KeyCode::Char('g') | KeyCode::Char('G') if alt => {
+                        if let Some(anchor) = matches
+                            .get(*selected)
+                            .and_then(|line| extract_first_anchor_from_line(line, root))
+                        {
+                            match anchor.kind {
+                                OutputAnchorKind::FileLocation { path, line, .. } => {
+                                    do_jump_diff_anchor = Some((path, line));
+                                }
+                                OutputAnchorKind::Url(u) => {
+                                    do_open_anchor_url = Some(u);
+                                }
+                            }
+                        } else {
+                            toast_msg = Some("当前行未检测到可跳转的文件或链接锚点".into());
                         }
                     }
                     KeyCode::Char('c') | KeyCode::Char('C') if alt => {
@@ -5351,7 +5410,10 @@ impl App {
             self.inject_output_anchor(&anchor);
         }
         if let Some((path, ln)) = do_jump_diff_anchor {
-            self.open_git_diff_modal_for_file(&path, ln);
+            let _ = self.open_git_diff_modal_for_file(&path, ln);
+        }
+        if let Some(url) = do_open_anchor_url {
+            self.open_anchor_url(&url);
         }
         if let Some(conv) = do_import_conv {
             self.import_conversation(conv);
@@ -7410,14 +7472,18 @@ impl App {
                             hover_target,
                         };
                     } else if in_rect(r.diff_btn, mouse.column, mouse.row) {
-                        if let Some((path, ln)) = matches
+                        if let Some(anchor) = matches
                             .get(selected.min(len.saturating_sub(1)))
                             .and_then(|line| extract_first_anchor_from_line(line, root.as_deref()))
-                            .and_then(|a| a.file_location().map(|(p, l)| (p.to_string(), l)))
                         {
-                            self.open_git_diff_modal_for_file(&path, ln);
+                            match anchor.kind {
+                                OutputAnchorKind::FileLocation { path, line, .. } => {
+                                    let _ = self.open_git_diff_modal_for_file(&path, line);
+                                }
+                                OutputAnchorKind::Url(u) => self.open_anchor_url(&u),
+                            }
                         } else {
-                            self.set_toast("当前行未检测到可跳转的 file:line 文件锚点");
+                            self.set_toast("当前行未检测到可跳转的文件或链接锚点");
                         }
                     } else if in_rect(r.anchor_inject_btn, mouse.column, mouse.row) {
                         if let Some(anchor) = matches
@@ -7879,6 +7945,24 @@ impl App {
                     };
                     return;
                 }
+                if mouse.modifiers.contains(KeyModifiers::ALT) {
+                    if let Some(sec_idx) = self.split_session_index() {
+                        if in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row) {
+                            self.split_focus_secondary = true;
+                            let row = mouse.row - self.last_areas.split_pty_area.y;
+                            self.handle_pty_anchor_click(sec_idx, row, true);
+                            return;
+                        }
+                    }
+                    if let Some(act_idx) = self.active_session_index() {
+                        if in_rect(self.last_areas.pty_area, mouse.column, mouse.row) {
+                            self.split_focus_secondary = false;
+                            let row = mouse.row - self.last_areas.pty_area.y;
+                            self.handle_pty_anchor_click(act_idx, row, true);
+                            return;
+                        }
+                    }
+                }
                 if let Some(sel) = self.pty_selection.filter(|s| !s.is_empty()) {
                     if in_rect(self.last_areas.pty_area, mouse.column, mouse.row) {
                         self.copy_pty_selection(sel);
@@ -8106,6 +8190,11 @@ impl App {
                             return;
                         }
                         if in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row) {
+                            if mouse.modifiers.contains(KeyModifiers::ALT) {
+                                let row = mouse.row - self.last_areas.split_pty_area.y;
+                                self.handle_pty_anchor_click(sec_idx, row, false);
+                                return;
+                            }
                             let force_select = mouse.modifiers.contains(KeyModifiers::SHIFT);
                             let child_wants_mouse = self.active_pty_wants_mouse();
                             if !child_wants_mouse || force_select {
@@ -8130,6 +8219,13 @@ impl App {
                     && in_rect(self.last_areas.pty_area, mouse.column, mouse.row)
                 {
                     self.split_focus_secondary = false;
+                    if mouse.modifiers.contains(KeyModifiers::ALT) {
+                        if let Some(act_idx) = self.active_session_index() {
+                            let row = mouse.row - self.last_areas.pty_area.y;
+                            self.handle_pty_anchor_click(act_idx, row, false);
+                            return;
+                        }
+                    }
                     let force_select = mouse.modifiers.contains(KeyModifiers::SHIFT);
                     let child_wants_mouse = self.active_pty_wants_mouse();
                     if !child_wants_mouse || force_select {
@@ -10047,6 +10143,46 @@ fn code_block_snippet_title(lang: &str, body: &str) -> String {
     format!("[{tag}] {short}")
 }
 
+fn is_safe_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.len() <= 10 || trimmed.len() > 2048 {
+        return false;
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return false;
+    }
+    !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn open_external_url(url: &str) -> bool {
+    if !is_safe_external_url(url) {
+        return false;
+    }
+    let trimmed = url.trim();
+    #[cfg(target_os = "macos")]
+    let res = Command::new("open")
+        .arg(trimmed)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let res = Command::new("cmd")
+        .args(["/C", "start", "", trimmed])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let res = Command::new("xdg-open")
+        .arg(trimmed)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    res.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10352,5 +10488,16 @@ mod tests {
         let titled = code_block_snippet_title("sh", long_cjk);
         assert!(titled.starts_with("[sh] "));
         assert!(titled.chars().count() <= 36);
+    }
+
+    #[test]
+    fn safe_external_url_validator_accepts_http_and_rejects_injection() {
+        assert!(is_safe_external_url("https://github.com/KFCheems/Qcin"));
+        assert!(is_safe_external_url("http://127.0.0.1:8080/docs?q=1#top"));
+        assert!(!is_safe_external_url("file:///etc/passwd"));
+        assert!(!is_safe_external_url("javascript:alert(1)"));
+        assert!(!is_safe_external_url("https://example.com; rm -rf /"));
+        assert!(!is_safe_external_url("https://example.com\nwhoami"));
+        assert!(!is_safe_external_url("http://a"));
     }
 }

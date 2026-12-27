@@ -1,5 +1,13 @@
 # Qcin 更新日志
 
+## v0.5.23 (2026-12-27) — OSC 8 超链接与 file:line 堆栈锚点引擎 + 终端区 Alt+Click 实时直跳
+### ✨ 新增
+- **OSC 8 超链接与 `file:line:col` 堆栈锚点引擎**：PTY 回滚日志自动保留每行 OSC 8 超链接（`http(s)://` 与 `file://`），纯 Rust 零正则解析 `path:line[:col]`、Python `File "...", line N` 堆栈与纯文本 URL，自动规整项目相对路径并精准过滤时间戳与 `IP:port` 误报
+- **终端区 `Alt+Click` 实时点击直跳（单栏/分屏通用）**：在实时终端画面中按住 `Alt+左键` 点击任意报错行或链接，自动跳转至 `Alt+D` Git Diff 对应文件与精确行号所在 hunk（无未提交变更时自动复制 `@path:line` 至剪贴板）或用系统浏览器打开 URL；`Alt+右键` 直接将 `@path:line` 或链接注入当前 Coding Agent CLI
+- **回滚搜索（`Alt+F`）与代码块（`Alt+R`）锚点联动**：`Alt+F` 新增 `Alt+L` / `[🔗 仅锚点]` 筛选切换、行内 `⌖`/`🔗` 角标、锚点预览条及 `Alt+G`（跳 Diff/开链接）、`Alt+A`（注入 `@path:line`）、`Alt+O`（安全打开链接）键盘+鼠标全量支持；`Alt+R` 新增 `A`/`[@ 锚点]` 注入与 `G` 跳 Diff；命令面板 `Alt+P` 新增「终端锚点与报错定位」直达入口
+### 🛠 工程与测试
+- 新增跨平台安全外链校验器（拒绝非 `http(s)://` 及控制字符/空白注入），严格 Clippy 零告警，单元测试扩充至 131 项全绿
+
 ## v0.5.22 (2026-12-27) — Kitty 键盘协议失焦保护、Git Diff 块跳转与命令面板 MRU
 ### ✨ 新增
 - **Kitty Keyboard Protocol 渐进式键位增强与失焦保护**：在 Kitty / Ghostty / WezTerm / Foot / Alacritty / Rio / iTerm2 下按需协商 `CSI > 1 u`（disambiguate 模式，自动跳过 tmux/screen 与传统终端），完整区分并透传 `Shift+Enter`（`\x1b[13;2u`）、`Ctrl+Enter`（`\x1b[13;5u`）、`Ctrl+Shift+Enter`（`\x1b[13;6u`）与 `Alt+Enter`；窗口失焦（`FocusLost`）、正常退出或 panic 时原子发送 `CSI < u` 复位保护宿主终端，`FocusGained` 自动恢复，`--check` 同步显示键盘协议状态

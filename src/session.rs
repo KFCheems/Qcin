@@ -458,6 +458,36 @@ impl SessionRuntime {
         }
         self.dirty_gen.fetch_add(1, Ordering::Release);
     }
+
+    /// Resolve the primary `OutputAnchor` (`file:line`, URL, or hidden OSC 8 hyperlink)
+    /// on a visible `row` of the live PTY screen.
+    pub fn resolve_anchor_on_row(&self, row: u16, repo_root: Option<&Path>) -> Option<OutputAnchor> {
+        let row_text = self
+            .parser
+            .lock()
+            .ok()
+            .map(|p| extract_screen_row_text(p.screen(), row))?;
+        let trimmed = row_text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut matched_osc8: Vec<String> = Vec::new();
+        if let Ok(log) = self.output_log.lock() {
+            for entry in log.iter().rev().take(80) {
+                if !entry.osc8_uris.is_empty()
+                    && (entry.text.trim() == trimmed
+                        || entry.text.contains(trimmed)
+                        || trimmed.contains(entry.text.trim()))
+                {
+                    matched_osc8.clone_from(&entry.osc8_uris);
+                    break;
+                }
+            }
+        }
+        extract_anchors_from_text(&row_text, &matched_osc8, repo_root)
+            .into_iter()
+            .next()
+    }
 }
 
 /// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines,
@@ -572,6 +602,35 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
             }
         }
     }
+}
+
+/// Extract a single visible row from a `vt100::Screen`, skipping wide CJK/Emoji continuation cells.
+pub fn extract_screen_row_text(screen: &vt100::Screen, row: u16) -> String {
+    let (rows, cols) = screen.size();
+    if row >= rows || cols == 0 {
+        return String::new();
+    }
+    let mut line = String::with_capacity(cols as usize);
+    for c in 0..cols {
+        if let Some(cell) = screen.cell(row, c) {
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            if !cell.has_contents() {
+                line.push(' ');
+            } else {
+                let s = cell.contents();
+                if s.is_empty() {
+                    line.push(' ');
+                } else {
+                    line.push_str(&s);
+                }
+            }
+        }
+    }
+    let trimmed_len = line.trim_end().len();
+    line.truncate(trimmed_len);
+    line
 }
 
 /// Extract up to `max_non_empty` non-empty lines from the bottom of a `vt100::Screen`
@@ -3986,5 +4045,25 @@ mod tests {
         let by_uri = filter_scrollback_lines(&lines, "kfcheems/qcin", true, None);
         assert_eq!(by_uri.len(), 1);
         assert_eq!(by_uri[0].line_no, 3);
+    }
+
+    #[test]
+    fn extract_screen_row_text_handles_cjk_anchors_and_oob_rows() {
+        let mut parser = vt100::Parser::new(4, 80, 0);
+        parser.process("报错位置: src/main.rs:142:9 渲染异常\r\nhttps://github.com/KFCheems/Qcin\r\n".as_bytes());
+        let r0 = extract_screen_row_text(parser.screen(), 0);
+        assert!(r0.contains("src/main.rs:142:9"));
+        assert!(r0.contains("渲染异常"));
+        let a0 = extract_anchors_from_text(&r0, &[], None);
+        assert_eq!(a0.len(), 1);
+        assert_eq!(a0[0].file_location(), Some(("src/main.rs", Some(142))));
+
+        let r1 = extract_screen_row_text(parser.screen(), 1);
+        let a1 = extract_anchors_from_text(&r1, &[], None);
+        assert_eq!(a1.len(), 1);
+        assert!(a1[0].is_url());
+
+        // Out-of-bounds row returns empty cleanly
+        assert!(extract_screen_row_text(parser.screen(), 99).is_empty());
     }
 }
