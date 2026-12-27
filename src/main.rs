@@ -55,8 +55,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use session::{
-    build_handoff_prompt, collect_project_files, discover_importable_conversations,
-    expand_tilde_path,
+    build_handoff_prompt, collect_project_files, contains_ascii_ci,
+    discover_importable_conversations, expand_tilde_path,
     export_session_markdown, extract_code_blocks_from_lines, extract_screen_selection,
     filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
     load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
@@ -669,7 +669,7 @@ impl App {
     }
 
     fn visible_session_indices(&self) -> Vec<usize> {
-        let q = self.search_query.trim().to_ascii_lowercase();
+        let q = self.search_query.trim();
         let has_q = self.search_active && !q.is_empty();
         self.sessions
             .iter()
@@ -681,9 +681,9 @@ impl App {
                 if !has_q {
                     return true;
                 }
-                s.meta.display_title().to_ascii_lowercase().contains(&q)
-                    || s.meta.name.to_ascii_lowercase().contains(&q)
-                    || s.meta.harness.to_ascii_lowercase().contains(&q)
+                contains_ascii_ci(s.meta.display_title(), q)
+                    || contains_ascii_ci(&s.meta.name, q)
+                    || contains_ascii_ci(&s.meta.harness, q)
             })
             .map(|(i, _)| i)
             .collect()
@@ -3286,7 +3286,10 @@ impl App {
                 }
                 KeyCode::Down => self.switch_relative(1),
                 KeyCode::Up => self.switch_relative(-1),
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.search_query.push(c);
                     self.sidebar_scroll = 0;
                 }
@@ -3786,15 +3789,20 @@ impl App {
                     }
                     _ => {}
                 },
-                KeyCode::Char(c) => match sm.field {
-                    0 => sm.workspace_dir.push(c),
-                    3 => sm.custom_base_url.push(c),
-                    4 => sm.custom_model.push(c),
-                    5 => sm.custom_api_key_env.push(c),
-                    7 => sm.banner_image.push(c),
-                    8 => sm.wallpaper_image.push(c),
-                    _ => {}
-                },
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    match sm.field {
+                        0 => sm.workspace_dir.push(c),
+                        3 => sm.custom_base_url.push(c),
+                        4 => sm.custom_model.push(c),
+                        5 => sm.custom_api_key_env.push(c),
+                        7 => sm.banner_image.push(c),
+                        8 => sm.wallpaper_image.push(c),
+                        _ => {}
+                    }
+                }
                 KeyCode::Enter => {
                     save_sm = Some(sm.clone());
                     next_modal = Some(ModalState::None);
@@ -3821,7 +3829,12 @@ impl App {
                     KeyCode::Backspace => {
                         input.pop();
                     }
-                    KeyCode::Char(c) => input.push(c),
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        input.push(c)
+                    }
                     KeyCode::Enter => {
                         let new_title = input.trim().to_string();
                         if !new_title.is_empty() && target_idx < self.sessions.len() {

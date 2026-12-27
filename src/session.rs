@@ -1831,7 +1831,7 @@ pub fn filter_importable_conversations<'a>(
     query: &str,
     harness_filter: Option<&str>,
 ) -> Vec<&'a ImportableConversation> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     items
         .iter()
         .filter(|c| {
@@ -1843,11 +1843,11 @@ pub fn filter_importable_conversations<'a>(
             if q.is_empty() {
                 return true;
             }
-            c.title.to_ascii_lowercase().contains(&q)
-                || c.harness.to_ascii_lowercase().contains(&q)
-                || c.session_ref.to_ascii_lowercase().contains(&q)
-                || c.short_id.to_ascii_lowercase().contains(&q)
-                || c.cwd.to_string_lossy().to_ascii_lowercase().contains(&q)
+            contains_ascii_ci(&c.title, q)
+                || contains_ascii_ci(&c.harness, q)
+                || contains_ascii_ci(&c.session_ref, q)
+                || contains_ascii_ci(&c.short_id, q)
+                || contains_ascii_ci(&c.cwd.to_string_lossy(), q)
         })
         .collect()
 }
@@ -3386,5 +3386,37 @@ mod tests {
         let fast = extract_screen_tail_lines(screen, 3);
         let fast_refs: Vec<&str> = fast.iter().map(String::as_str).collect();
         assert_eq!(fast_refs, expected);
+    }
+
+    #[test]
+    fn redteam_import_filter_and_ascii_ci_cjk_stress() {
+        let mut items = Vec::with_capacity(500);
+        for i in 0..500usize {
+            let harness = match i % 3 {
+                0 => "pi",
+                1 => "codex",
+                _ => "claude",
+            };
+            items.push(ImportableConversation {
+                harness: harness.to_string(),
+                session_ref: format!("/tmp/sessions/conv_{i:04}.jsonl"),
+                short_id: format!("id{i:04}"),
+                title: if i % 5 == 0 {
+                    format!("🔥 修复中文 Bug #{i}")
+                } else {
+                    format!("Refactor module {i}")
+                },
+                cwd: PathBuf::from(format!("/home/user/Repo_{i}")),
+                updated_at: i as u64,
+            });
+        }
+        let cjk_hits = filter_importable_conversations(&items, "修复中文 bug", None);
+        assert_eq!(cjk_hits.len(), 100);
+        let codex_hits = filter_importable_conversations(&items, "BUG", Some("codex"));
+        assert!(codex_hits.iter().all(|c| c.harness == "codex"));
+        assert_eq!(codex_hits.len(), 33);
+        let path_hits = filter_importable_conversations(&items, "repo_499", None);
+        assert_eq!(path_hits.len(), 1);
+        assert_eq!(path_hits[0].short_id, "id0499");
     }
 }

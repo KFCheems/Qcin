@@ -148,21 +148,21 @@ pub fn filter_releases<'a>(
     list: &'a [ChangelogRelease],
     query: &str,
 ) -> Vec<&'a ChangelogRelease> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     if q.is_empty() {
         return list.iter().collect();
     }
     list.iter()
         .filter(|rel| {
-            rel.version.to_ascii_lowercase().contains(&q)
-                || rel.date.to_ascii_lowercase().contains(&q)
-                || rel.summary.to_ascii_lowercase().contains(&q)
+            crate::session::contains_ascii_ci(&rel.version, q)
+                || crate::session::contains_ascii_ci(&rel.date, q)
+                || crate::session::contains_ascii_ci(&rel.summary, q)
                 || rel.sections.iter().any(|sec| {
-                    sec.heading.to_ascii_lowercase().contains(&q)
+                    crate::session::contains_ascii_ci(&sec.heading, q)
                         || sec
                             .items
                             .iter()
-                            .any(|it| it.to_ascii_lowercase().contains(&q))
+                            .any(|it| crate::session::contains_ascii_ci(it, q))
                 })
         })
         .collect()
@@ -312,5 +312,16 @@ mod tests {
         assert!(with_v.contains("- one"));
         assert!(!with_v.contains("- two"));
         assert!(extract_release_markdown(sample, "9.9.9").is_none());
+    }
+
+    #[test]
+    fn redteam_changelog_filter_zero_alloc_cjk_and_case_insensitive() {
+        let embedded = releases();
+        assert!(!embedded.is_empty());
+        let kitty_hits = filter_releases(embedded, "KITTY");
+        assert!(!kitty_hits.is_empty());
+        let cjk_hits = filter_releases(embedded, "零堆分配");
+        assert!(!cjk_hits.is_empty());
+        assert!(filter_releases(embedded, "___nonexistent_marker___").is_empty());
     }
 }
