@@ -930,6 +930,125 @@ pub fn extract_active_hunk_review_prompt(
     Some((prompt, new_start))
 }
 
+/// Extract a standalone single-hunk unified diff patch for the hunk active at `diff_scroll`,
+/// suitable for piping into `git apply --cached --recount -`.
+pub fn extract_active_hunk_patch(diff_lines: &[String], diff_scroll: usize) -> Option<String> {
+    let hunks = git_diff_hunk_offsets(diff_lines);
+    if hunks.is_empty() {
+        return None;
+    }
+    let hunk_start = hunks
+        .iter()
+        .copied()
+        .rfind(|&offset| offset <= diff_scroll)
+        .unwrap_or(hunks[0]);
+
+    let header_start = diff_lines[..hunk_start]
+        .iter()
+        .rposition(|l| l.starts_with("diff --git "))
+        .or_else(|| {
+            diff_lines[..hunk_start]
+                .iter()
+                .rposition(|l| l.starts_with("--- "))
+        })?;
+
+    let mut patch = String::with_capacity(512);
+    let mut has_old_hdr = false;
+    let mut has_new_hdr = false;
+    for line in &diff_lines[header_start..hunk_start] {
+        if line.starts_with("@@") {
+            break;
+        }
+        if line.starts_with("--- ") {
+            has_old_hdr = true;
+        } else if line.starts_with("+++ ") {
+            has_new_hdr = true;
+        }
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    if !has_old_hdr || !has_new_hdr {
+        return None;
+    }
+
+    let mut hunk_lines = 0usize;
+    for (idx, line) in diff_lines.iter().enumerate().skip(hunk_start) {
+        if idx > hunk_start
+            && (line.starts_with("@@")
+                || line.starts_with("diff --git ")
+                || line.starts_with("… (已截断"))
+        {
+            break;
+        }
+        patch.push_str(line);
+        patch.push('\n');
+        hunk_lines += 1;
+    }
+    if hunk_lines < 2 {
+        return None;
+    }
+    Some(patch)
+}
+
+fn run_git_apply_cached(repo_root: &Path, patch: &str, reverse: bool) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_root)
+        .args(["apply", "--cached", "--recount", "--whitespace=nowarn"]);
+    if reverse {
+        cmd.arg("--reverse");
+    }
+    cmd.arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("启动 git apply 失败: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("写入补丁失败: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 git apply 失败: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "git apply --cached 失败".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Non-destructively stage (or reverse-unstage if already staged) the active diff hunk at `diff_scroll`.
+/// Never modifies working-tree contents.
+pub fn toggle_stage_active_hunk(
+    repo_root: &Path,
+    file: &GitChangedFile,
+    diff_lines: &[String],
+    diff_scroll: usize,
+) -> Result<&'static str, String> {
+    if file.untracked {
+        return toggle_stage_file(repo_root, file);
+    }
+    let patch = extract_active_hunk_patch(diff_lines, diff_scroll)
+        .ok_or_else(|| "当前文件暂无可暂存的差异块".to_string())?;
+    match run_git_apply_cached(repo_root, &patch, false) {
+        Ok(()) => Ok("已暂存当前块"),
+        Err(stage_err) => match run_git_apply_cached(repo_root, &patch, true) {
+            Ok(()) => Ok("已取消暂存当前块"),
+            Err(_) => Err(stage_err),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1391,5 +1510,91 @@ badline
         assert_eq!(h_line, Some(1));
         assert!(h_prompt.contains("已截断"));
         assert!(h_prompt.len() <= 4500);
+    }
+
+    #[test]
+    fn extract_active_hunk_patch_builds_valid_single_hunk_patch() {
+        let lines: Vec<String> = vec![
+            "diff --git a/demo.txt b/demo.txt".into(),
+            "index 1111111..2222222 100644".into(),
+            "--- a/demo.txt".into(),
+            "+++ b/demo.txt".into(),
+            "@@ -1,3 +1,3 @@".into(),
+            "-line1".into(),
+            "+LINE1".into(),
+            " line2".into(),
+            "@@ -17,3 +17,3 @@".into(),
+            " line17".into(),
+            "-line18".into(),
+            "+LINE18".into(),
+        ];
+        let p2 = extract_active_hunk_patch(&lines, 9).unwrap();
+        assert!(p2.contains("--- a/demo.txt\n+++ b/demo.txt\n"));
+        assert!(p2.contains("+LINE18\n"));
+        assert!(!p2.contains("+LINE1\n"));
+    }
+
+    #[test]
+    fn toggle_stage_active_hunk_stages_and_unstages_single_hunk_on_real_temp_repo() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("qcin_hunk_stage_{nonce}"));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-C", &tmp.to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@qcin.dev"]);
+        run(&["config", "user.name", "Qcin Test"]);
+
+        let mut base = String::new();
+        for i in 1..=20 {
+            base.push_str(&format!("line{i}\n"));
+        }
+        fs::write(tmp.join("demo.txt"), &base).unwrap();
+        run(&["add", "demo.txt"]);
+        run(&["commit", "-m", "init"]);
+
+        // Edit line 2 and line 18 to create 2 separate unified diff hunks
+        let edited = base
+            .replace("line2\n", "LINE2_MOD\n")
+            .replace("line18\n", "LINE18_MOD\n");
+        fs::write(tmp.join("demo.txt"), &edited).unwrap();
+
+        let snap = inspect_git_changes(&tmp);
+        let file = snap.files.iter().find(|f| f.path == "demo.txt").unwrap();
+        let diff_lines = load_file_diff(&tmp, file);
+        let hunks = git_diff_hunk_offsets(&diff_lines);
+        assert_eq!(hunks.len(), 2, "expected 2 hunks, got: {diff_lines:?}");
+
+        // Stage ONLY hunk #2
+        let res1 = toggle_stage_active_hunk(&tmp, file, &diff_lines, hunks[1]).unwrap();
+        assert_eq!(res1, "已暂存当前块");
+        let cached1 = run(&["diff", "--cached"]);
+        assert!(cached1.contains("+LINE18_MOD"));
+        assert!(!cached1.contains("+LINE2_MOD"));
+
+        // Toggle hunk #2 again -> unstages hunk #2 cleanly
+        let res2 = toggle_stage_active_hunk(&tmp, file, &diff_lines, hunks[1]).unwrap();
+        assert_eq!(res2, "已取消暂存当前块");
+        let cached2 = run(&["diff", "--cached"]);
+        assert!(cached2.trim().is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

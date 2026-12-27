@@ -2158,6 +2158,41 @@ impl App {
         }
     }
 
+    fn toggle_stage_active_git_hunk(&mut self, selected: usize, diff_scroll: usize) {
+        let Some(file) = self.git_diff.files.get(selected).cloned() else {
+            self.set_toast("当前无选中变更文件");
+            return;
+        };
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        match gitdiff::toggle_stage_active_hunk(&root, &file, &self.git_diff_lines, diff_scroll) {
+            Ok(verb) => {
+                let target_path = file.path.clone();
+                let _ = self.refresh_git_diff(selected);
+                let next_sel = self
+                    .git_diff
+                    .files
+                    .iter()
+                    .position(|f| f.path == target_path)
+                    .unwrap_or_else(|| selected.min(self.git_diff.files.len().saturating_sub(1)));
+                self.load_selected_git_diff_lines(next_sel);
+                let max_scroll = self.git_diff_lines.len().saturating_sub(1);
+                if let ModalState::GitDiff {
+                    selected: s,
+                    file_scroll,
+                    diff_scroll: ds,
+                    ..
+                } = &mut self.modal
+                {
+                    *s = next_sel;
+                    *file_scroll = (*file_scroll).min(next_sel);
+                    *ds = diff_scroll.min(max_scroll);
+                }
+                self.set_toast(format!("{verb}: {target_path}"));
+            }
+            Err(e) => self.set_toast(format!("块级暂存失败: {e}")),
+        }
+    }
+
     fn stage_all_git_diff_files(&mut self, selected: usize) {
         if self.git_diff.repo_root.is_empty() {
             return;
@@ -3772,6 +3807,7 @@ impl App {
         let mut do_copy_git_diff_idx: Option<usize> = None;
         let mut do_inject_git_diff_idx: Option<usize> = None;
         let mut do_review_git_hunk: Option<(usize, usize, bool)> = None;
+        let mut do_stage_git_hunk: Option<(usize, usize)> = None;
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
         let mut do_commit_git_diff: Option<String> = None;
@@ -4578,6 +4614,9 @@ impl App {
                         KeyCode::Char('h') | KeyCode::Char('H') if !alt && len > 0 => {
                             do_review_git_hunk = Some((*selected, *diff_scroll, is_log));
                             next_modal = Some(ModalState::None);
+                        }
+                        KeyCode::Char('a') if !alt && !is_log && len > 0 => {
+                            do_stage_git_hunk = Some((*selected, *diff_scroll));
                         }
                         KeyCode::Char('A') if !is_log && !self.git_diff.files.is_empty() => {
                             let all_rels: Vec<String> = self
@@ -5557,6 +5596,9 @@ impl App {
         }
         if let Some((idx, scroll, is_log)) = do_review_git_hunk {
             self.inject_active_git_hunk_review(idx, scroll, is_log);
+        }
+        if let Some((idx, scroll)) = do_stage_git_hunk {
+            self.toggle_stage_active_git_hunk(idx, scroll);
         }
         if let Some(idx) = do_stage_git_diff_idx {
             self.toggle_stage_git_diff_file(idx);
@@ -7006,6 +7048,8 @@ impl App {
                         } else {
                             None
                         }
+                    } else if !log_mode && in_rect(gd.stage_hunk_btn, mouse.column, mouse.row) {
+                        Some(22)
                     } else if in_rect(gd.review_hunk_btn, mouse.column, mouse.row) {
                         Some(21)
                     } else if in_rect(gd.prev_hunk_btn, mouse.column, mouse.row) {
@@ -7146,6 +7190,8 @@ impl App {
                                 self.git_diff.files.len()
                             ));
                         }
+                    } else if !log_mode && in_rect(gd.stage_hunk_btn, mouse.column, mouse.row) {
+                        self.toggle_stage_active_git_hunk(selected, diff_scroll);
                     } else if in_rect(gd.review_hunk_btn, mouse.column, mouse.row) {
                         self.modal = ModalState::None;
                         self.inject_active_git_hunk_review(selected, diff_scroll, log_mode);
