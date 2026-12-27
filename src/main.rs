@@ -286,7 +286,7 @@ struct SubshellOverlay {
     title: String,
     dir_display: String,
     runtime: SessionRuntime,
-    close_hovered: bool,
+    hover_btn: Option<u8>,
 }
 
 struct PendingTitleUpdate {
@@ -1573,9 +1573,38 @@ impl App {
             }
         }
         if let Some(ref mut sub) = self.subshell {
-            let (_, _, inner) = subshell_modal_rects(self.last_areas.main_pane);
+            let inner = subshell_modal_rects(self.last_areas.main_pane).inner;
             sub.runtime.resize(inner.width, inner.height);
         }
+    }
+
+    fn copy_subshell_output(&mut self) {
+        let Some(ref sub) = self.subshell else {
+            return;
+        };
+        let raw_lines = sub.runtime.capture_recent_output_tail(80);
+        if let Some((tail, count)) = session::format_subshell_output_tail(&raw_lines, 60, 4096) {
+            copy_to_clipboard_osc52(&tail);
+            self.set_toast(format!("已复制临时终端最新输出 ({count} 行)"));
+        } else {
+            self.set_toast("临时终端暂无可复制的输出");
+        }
+    }
+
+    fn inject_subshell_output_to_agent(&mut self) {
+        let Some((dir_display, raw_lines)) = self
+            .subshell
+            .as_ref()
+            .map(|s| (s.dir_display.clone(), s.runtime.capture_recent_output_tail(80)))
+        else {
+            return;
+        };
+        let Some((prompt, count)) = session::format_subshell_inject_prompt(&dir_display, &raw_lines) else {
+            self.set_toast("临时终端暂无可注入的输出");
+            return;
+        };
+        self.toggle_subshell();
+        self.inject_text_to_active(&prompt, &format!("临时终端输出 {count} 行（未自动回车）"));
     }
 
     fn toggle_subshell(&mut self) {
@@ -1594,7 +1623,7 @@ impl App {
             (self.config.resolved_workspace_dir(), "QcinSpace".to_string())
         };
         let _ = fs::create_dir_all(&dir);
-        let (_, _, inner) = subshell_modal_rects(self.last_areas.main_pane);
+        let inner = subshell_modal_rects(self.last_areas.main_pane).inner;
         let cols = inner.width.max(40);
         let rows = inner.height.max(10);
         match spawn_shell_pty(&dir, cols, rows) {
@@ -1604,7 +1633,7 @@ impl App {
                     title,
                     dir_display: dir_display.clone(),
                     runtime: rt,
-                    close_hovered: false,
+                    hover_btn: None,
                 });
                 self.set_toast(format!(">_ 临时终端: {dir_display} (Alt+T 关闭)"));
             }
@@ -3264,6 +3293,14 @@ impl App {
                 match key.code {
                     KeyCode::Char('t') | KeyCode::Char('T') => {
                         self.toggle_subshell();
+                        return;
+                    }
+                    KeyCode::Char('i') | KeyCode::Char('I') => {
+                        self.inject_subshell_output_to_agent();
+                        return;
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('C') => {
+                        self.copy_subshell_output();
                         return;
                     }
                     KeyCode::Char('q') | KeyCode::Char('Q') => {
@@ -8024,22 +8061,34 @@ impl App {
 
         // Subshell overlay mouse handling (close button hover/click, click-outside close, scrollback)
         if self.subshell.is_some() {
-            let (modal, close_btn, inner) = subshell_modal_rects(self.last_areas.main_pane);
+            let sr = subshell_modal_rects(self.last_areas.main_pane);
             match mouse.kind {
                 MouseEventKind::Moved => {
                     if let Some(ref mut sub) = self.subshell {
-                        sub.close_hovered = in_rect(close_btn, mouse.column, mouse.row);
+                        sub.hover_btn = if in_rect(sr.close_btn, mouse.column, mouse.row) {
+                            Some(1)
+                        } else if in_rect(sr.inject_btn, mouse.column, mouse.row) {
+                            Some(2)
+                        } else if in_rect(sr.copy_btn, mouse.column, mouse.row) {
+                            Some(3)
+                        } else {
+                            None
+                        };
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(close_btn, mouse.column, mouse.row)
-                        || !in_rect(modal, mouse.column, mouse.row)
+                    if in_rect(sr.inject_btn, mouse.column, mouse.row) {
+                        self.inject_subshell_output_to_agent();
+                    } else if in_rect(sr.copy_btn, mouse.column, mouse.row) {
+                        self.copy_subshell_output();
+                    } else if in_rect(sr.close_btn, mouse.column, mouse.row)
+                        || !in_rect(sr.modal, mouse.column, mouse.row)
                     {
                         self.toggle_subshell();
                     }
                 }
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-                    if in_rect(inner, mouse.column, mouse.row) =>
+                    if in_rect(sr.inner, mouse.column, mouse.row) =>
                 {
                     if let Some(ref sub) = self.subshell {
                         if let Ok(mut parser) = sub.runtime.parser.lock() {
@@ -9791,7 +9840,7 @@ fn main() -> io::Result<()> {
                         title: &s.title,
                         dir_display: &s.dir_display,
                         runtime: &s.runtime,
-                        close_hovered: s.close_hovered,
+                        hover_btn: s.hover_btn,
                     }),
                     pty_selection: app.pty_selection,
                     scrollback_lines: &app.scrollback_cache,

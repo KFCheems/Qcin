@@ -395,6 +395,24 @@ impl SessionRuntime {
     }
 
     /// Snapshot searchable scrollback lines (ANSI-stripped 2000-line stream log + live VT100 screen).
+    /// Capture up to `max_lines` of the newest plain-text output lines from `output_log`,
+    /// falling back to the live VT100 screen when `output_log` has no lines yet.
+    pub fn capture_recent_output_tail(&self, max_lines: usize) -> Vec<String> {
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        if let Ok(log) = self.output_log.lock() {
+            if !log.is_empty() {
+                let skip = log.len().saturating_sub(max_lines);
+                return log.iter().skip(skip).map(|e| e.text.clone()).collect();
+            }
+        }
+        if let Ok(p) = self.parser.lock() {
+            return extract_screen_tail_lines(p.screen(), max_lines);
+        }
+        Vec::new()
+    }
+
     pub fn capture_scrollback_lines(&self) -> Vec<ScrollbackLine> {
         let mut lines: Vec<ScrollbackLine> = Vec::new();
         let (rows, max_safe_sb) = if let Ok(mut p) = self.parser.lock() {
@@ -648,6 +666,88 @@ pub fn extract_screen_row_text(screen: &vt100::Screen, row: u16) -> String {
 
 /// Extract up to `max_non_empty` non-empty lines from the bottom of a `vt100::Screen`
 /// without serializing the entire screen or allocating strings for blank cells.
+/// Extract the newest meaningful lines from subshell output within `(max_lines, max_bytes)` bounds.
+/// Preserves the tail (latest errors/test output) and truncates strictly on UTF-8 char boundaries.
+pub fn format_subshell_output_tail(
+    lines: &[String],
+    max_lines: usize,
+    max_bytes: usize,
+) -> Option<(String, usize)> {
+    if lines.is_empty() || max_lines == 0 || max_bytes == 0 {
+        return None;
+    }
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map(|i| i + 1)?;
+    let start = end.saturating_sub(max_lines);
+    let mut slice = &lines[start..end];
+    while let Some(first) = slice.first() {
+        if first.trim().is_empty() {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    if slice.is_empty() {
+        return None;
+    }
+
+    let mut chosen: Vec<&str> = Vec::with_capacity(slice.len());
+    let mut used_bytes = 0usize;
+    let mut truncated = start > 0;
+
+    for line in slice.iter().rev() {
+        let trimmed_end = line.trim_end();
+        let add_len = trimmed_end.len() + usize::from(!chosen.is_empty());
+        if used_bytes.saturating_add(add_len) > max_bytes {
+            if chosen.is_empty() {
+                let mut cut = trimmed_end.len().saturating_sub(max_bytes);
+                while cut < trimmed_end.len() && !trimmed_end.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                chosen.push(&trimmed_end[cut..]);
+            }
+            truncated = true;
+            break;
+        }
+        used_bytes += add_len;
+        chosen.push(trimmed_end);
+    }
+    chosen.reverse();
+
+    let count = chosen.len();
+    let mut out = String::with_capacity(used_bytes + 32);
+    if truncated {
+        out.push_str("... (前文已截断)\n");
+    }
+    for (idx, line) in chosen.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    Some((out, count))
+}
+
+/// Format subshell recent output into a ready-to-edit Markdown prompt for Coding Agent CLI injection.
+pub fn format_subshell_inject_prompt(
+    dir_display: &str,
+    lines: &[String],
+) -> Option<(String, usize)> {
+    const MAX_SUBSHELL_LINES: usize = 60;
+    const MAX_SUBSHELL_BYTES: usize = 4096;
+    let (tail, count) = format_subshell_output_tail(lines, MAX_SUBSHELL_LINES, MAX_SUBSHELL_BYTES)?;
+    let dir = dir_display.trim();
+    let header = if dir.is_empty() {
+        "以下是临时终端（Alt+T）最新输出，请分析并协助处理：".to_string()
+    } else {
+        format!("以下是临时终端（Alt+T · {dir}）最新输出，请分析并协助处理：")
+    };
+    let prompt = format!("{header}\n```text\n{tail}\n```\n");
+    Some((prompt, count))
+}
+
 pub fn extract_screen_tail_lines(screen: &vt100::Screen, max_non_empty: usize) -> Vec<String> {
     let (rows, cols) = screen.size();
     if rows == 0 || cols == 0 || max_non_empty == 0 {
@@ -4093,5 +4193,41 @@ mod tests {
         unterminated.push(b'\n');
         append_stripped_pty_lines_with_osc8(&mut log, &mut pending, &mut pending_osc8, &unterminated);
         assert!(log.len() <= 2000);
+    }
+
+    #[test]
+    fn format_subshell_output_tail_keeps_newest_lines_and_truncates_utf8_safely() {
+        assert!(format_subshell_output_tail(&[], 60, 4096).is_none());
+        assert!(format_subshell_output_tail(&["   ".into(), "".into()], 60, 4096).is_none());
+
+        let sample: Vec<String> = vec![
+            "".into(),
+            "old line 1".into(),
+            "error[E0308]: mismatched types".into(),
+            "  --> src/main.rs:42:9".into(),
+            "   ".into(),
+        ];
+        let (tail, count) = format_subshell_output_tail(&sample, 2, 4096).unwrap();
+        assert_eq!(count, 2);
+        assert!(tail.starts_with("... (前文已截断)\n"));
+        assert!(tail.contains("error[E0308]"));
+        assert!(!tail.contains("old line 1"));
+
+        // Oversized single 4-byte emoji line must truncate strictly on UTF-8 boundary
+        let huge = vec![format!("🔥{}", "中文🚀".repeat(400))];
+        let (cut, c2) = format_subshell_output_tail(&huge, 60, 256).unwrap();
+        assert_eq!(c2, 1);
+        assert!(cut.starts_with("... (前文已截断)\n"));
+        assert!(cut.len() <= 300);
+    }
+
+    #[test]
+    fn format_subshell_inject_prompt_formats_markdown_and_rejects_blank() {
+        assert!(format_subshell_inject_prompt("~/qcin", &["".into()]).is_none());
+        let lines: Vec<String> = vec!["cargo test".into(), "FAILED: test_foo".into()];
+        let (prompt, count) = format_subshell_inject_prompt("~/qcin", &lines).unwrap();
+        assert_eq!(count, 2);
+        assert!(prompt.contains("Alt+T · ~/qcin"));
+        assert!(prompt.contains("```text\ncargo test\nFAILED: test_foo\n```"));
     }
 }

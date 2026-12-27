@@ -1820,10 +1820,20 @@ pub struct SubshellRender<'a> {
     pub title: &'a str,
     pub dir_display: &'a str,
     pub runtime: &'a SessionRuntime,
-    pub close_hovered: bool,
+    /// Some(1)=close, Some(2)=inject to agent, Some(3)=copy output
+    pub hover_btn: Option<u8>,
 }
 
-pub fn subshell_modal_rects(main_pane: Rect) -> (Rect, Rect, Rect) {
+#[derive(Debug, Clone, Copy)]
+pub struct SubshellModalRects {
+    pub modal: Rect,
+    pub copy_btn: Rect,
+    pub inject_btn: Rect,
+    pub close_btn: Rect,
+    pub inner: Rect,
+}
+
+pub fn subshell_modal_rects(main_pane: Rect) -> SubshellModalRects {
     let w = ((main_pane.width as u32 * 88) / 100) as u16;
     let w = w.max(40.min(main_pane.width)).min(main_pane.width.saturating_sub(2).max(1));
     let h = ((main_pane.height as u32 * 74) / 100) as u16;
@@ -1831,20 +1841,38 @@ pub fn subshell_modal_rects(main_pane: Rect) -> (Rect, Rect, Rect) {
     let x = main_pane.x + main_pane.width.saturating_sub(w) / 2;
     let y = main_pane.y + main_pane.height.saturating_sub(h) / 2;
     let modal = Rect::new(x, y, w, h);
-    let close_w = 10u16.min(modal.width.saturating_sub(4));
-    let close_btn = Rect::new(
-        modal.x + modal.width.saturating_sub(close_w + 1),
-        modal.y,
-        close_w,
-        1,
-    );
+    let btn_h = if modal.height > 0 { 1 } else { 0 };
+    let modal_right = modal.x.saturating_add(modal.width);
+    let left_floor = modal.x.saturating_add(1).min(modal_right);
+
+    let close_w = 10u16.min(modal.width.saturating_sub(2));
+    let close_x = modal_right.saturating_sub(close_w + 1).max(left_floor);
+    let close_w = close_w.min(modal_right.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, modal.y, close_w, if close_w >= 6 { btn_h } else { 0 });
+
+    let inject_limit = close_x.saturating_sub(1).max(left_floor);
+    let inject_w = 14u16.min(inject_limit.saturating_sub(left_floor));
+    let inject_x = inject_limit.saturating_sub(inject_w).max(left_floor);
+    let inject_btn = Rect::new(inject_x, modal.y, inject_w, if inject_w >= 10 { btn_h } else { 0 });
+
+    let copy_limit = inject_x.saturating_sub(1).max(left_floor);
+    let copy_w = 12u16.min(copy_limit.saturating_sub(left_floor));
+    let copy_x = copy_limit.saturating_sub(copy_w).max(left_floor);
+    let copy_btn = Rect::new(copy_x, modal.y, copy_w, if copy_w >= 10 { btn_h } else { 0 });
+
     let inner = Rect::new(
-        modal.x + 1,
-        modal.y + 1,
+        modal.x.saturating_add(1).min(modal_right),
+        modal.y.saturating_add(1).min(modal.y.saturating_add(modal.height)),
         modal.width.saturating_sub(2),
         modal.height.saturating_sub(2),
     );
-    (modal, close_btn, inner)
+    SubshellModalRects {
+        modal,
+        copy_btn,
+        inject_btn,
+        close_btn,
+        inner,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5875,10 +5903,14 @@ fn draw_subshell_overlay(
     sub: &SubshellRender,
     has_focus: bool,
 ) -> Option<(u16, u16)> {
-    let (modal, close_btn, inner) = subshell_modal_rects(main_pane);
+    let sr = subshell_modal_rects(main_pane);
+    let modal = sr.modal;
     frame.render_widget(Clear, modal);
 
-    let title = format!(" >_ 临时终端 · {} ({}) · Alt+T 关闭 ", sub.title, sub.dir_display);
+    let title = format!(
+        " >_ 临时终端 · {} ({}) · Alt+I 注入 · Alt+C 复制 · Alt+T 关闭 ",
+        sub.title, sub.dir_display
+    );
     let block = modal_block(
         Span::styled(
             title,
@@ -5890,31 +5922,48 @@ fn draw_subshell_overlay(
     );
     frame.render_widget(block, modal);
 
-    if close_btn.width >= 6 {
-        let close_bg = if sub.close_hovered {
-            pal().accent_pink
-        } else {
-            pal().bg_button()
-        };
-        let close_fg = if sub.close_hovered {
-            pal().fg_on_accent()
-        } else {
-            pal().text_main
-        };
+    if sr.copy_btn.height > 0 && sr.copy_btn.width >= 10 {
+        let hovered = sub.hover_btn == Some(3);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⎘ 复制输出] ",
+                Style::default()
+                    .fg(if hovered { pal().fg_on_accent() } else { pal().text_main })
+                    .bg(if hovered { pal().accent_cyan } else { pal().bg_button() })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            sr.copy_btn,
+        );
+    }
+    if sr.inject_btn.height > 0 && sr.inject_btn.width >= 10 {
+        let hovered = sub.hover_btn == Some(2);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⚡ 注入Agent] ",
+                Style::default()
+                    .fg(if hovered { pal().fg_on_accent() } else { pal().accent_violet })
+                    .bg(if hovered { pal().accent_violet } else { pal().bg_button() })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            sr.inject_btn,
+        );
+    }
+    if sr.close_btn.height > 0 && sr.close_btn.width >= 6 {
+        let hovered = sub.hover_btn == Some(1);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 " [✕ 关闭] ",
                 Style::default()
-                    .fg(close_fg)
-                    .bg(close_bg)
+                    .fg(if hovered { pal().fg_on_accent() } else { pal().text_main })
+                    .bg(if hovered { pal().accent_pink } else { pal().bg_button() })
                     .add_modifier(Modifier::BOLD),
             ))),
-            close_btn,
+            sr.close_btn,
         );
     }
 
     if let Ok(parser) = sub.runtime.parser.lock() {
-        return blit_vt_screen(frame, inner, parser.screen(), None, has_focus);
+        return blit_vt_screen(frame, sr.inner, parser.screen(), None, has_focus);
     }
     None
 }
@@ -10272,11 +10321,13 @@ mod tests {
     #[test]
     fn subshell_modal_rects_fits_inside_main_pane() {
         let pane = Rect::new(28, 0, 100, 40);
-        let (modal, close_btn, inner) = subshell_modal_rects(pane);
-        assert!(modal.x >= pane.x && modal.x + modal.width <= pane.x + pane.width);
-        assert!(modal.y >= pane.y && modal.y + modal.height <= pane.y + pane.height);
-        assert!(inner.width >= 20 && inner.height >= 5);
-        assert!(close_btn.x >= modal.x && close_btn.x + close_btn.width <= modal.x + modal.width);
+        let sr = subshell_modal_rects(pane);
+        assert!(sr.modal.x >= pane.x && sr.modal.x + sr.modal.width <= pane.x + pane.width);
+        assert!(sr.modal.y >= pane.y && sr.modal.y + sr.modal.height <= pane.y + pane.height);
+        assert!(sr.inner.width >= 20 && sr.inner.height >= 5);
+        assert!(sr.copy_btn.x >= sr.modal.x && sr.copy_btn.x + sr.copy_btn.width < sr.inject_btn.x);
+        assert!(sr.inject_btn.x + sr.inject_btn.width < sr.close_btn.x);
+        assert!(sr.close_btn.x + sr.close_btn.width <= sr.modal.x + sr.modal.width);
     }
 
     #[test]
@@ -10473,7 +10524,7 @@ mod tests {
             assert!(pm.x + pm.width <= w && pm.y + pm.height <= h);
             let sb = scrollback_modal_rects(frame).modal;
             assert!(sb.x + sb.width <= w && sb.y + sb.height <= h);
-            let (sub, _, _) = subshell_modal_rects(areas.main_pane);
+            let sub = subshell_modal_rects(areas.main_pane).modal;
             assert!(sub.x + sub.width <= w && sub.y + sub.height <= h);
             let (cd, _, _) = confirm_delete_rects(frame);
             assert!(cd.x + cd.width <= w && cd.y + cd.height <= h);
@@ -11121,6 +11172,12 @@ mod tests {
             };
 
             let gd = git_diff_modal_rects(f);
+            let sub = subshell_modal_rects(f);
+            check_row(
+                "subshell_btns",
+                sub.modal,
+                &[sub.copy_btn, sub.inject_btn, sub.close_btn],
+            );
             check_row(
                 "git_diff_hunk_bar",
                 gd.modal,
