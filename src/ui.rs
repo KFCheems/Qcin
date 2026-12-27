@@ -14,7 +14,8 @@ use crate::notify::format_duration_short;
 use crate::queue::QueuedPrompt;
 use crate::session::{
     expand_tilde_path, filter_importable_conversations, format_relative_time,
-    search_scrollback_lines, DirCandidate, ExtractedCodeBlock, ImportableConversation,
+    extract_first_anchor_from_block, extract_first_anchor_from_line, filter_scrollback_lines,
+    DirCandidate, ExtractedCodeBlock, ImportableConversation,
     PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
 };
 use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
@@ -456,6 +457,7 @@ pub enum PaletteAction {
     OpenBroadcast,
     ForkActive,
     OpenCodeBlocks,
+    OpenScrollbackAnchors,
     ToggleSubshell,
     ToggleSplitView,
     SwapSplitPanes,
@@ -519,9 +521,10 @@ pub enum ModalState {
     },
     ScrollbackSearch {
         query: String,
+        only_anchors: bool,
         selected: usize,
         scroll: usize,
-        /// Some(10) = copy btn, Some(11) = inject btn
+        /// Some(10)=copy, 11=inject line, 12=inject @anchor, 13=jump Diff, 14=toggle anchors-only
         hover_target: Option<u8>,
     },
     ImportConversation {
@@ -730,14 +733,17 @@ pub fn import_modal_rects(frame: Rect) -> (Rect, Rect, [Rect; 4], Rect, Rect, Re
 pub struct ScrollbackModalRects {
     pub modal: Rect,
     pub input: Rect,
+    pub anchor_filter_btn: Rect,
     pub list: Rect,
+    pub diff_btn: Rect,
+    pub anchor_inject_btn: Rect,
     pub inject_btn: Rect,
     pub copy_btn: Rect,
 }
 
 pub fn scrollback_modal_rects(frame: Rect) -> ScrollbackModalRects {
-    let w: u16 = 80.min(frame.width.saturating_sub(4)).max(42.min(frame.width));
-    let h: u16 = 20.min(frame.height.saturating_sub(2)).max(9.min(frame.height));
+    let w: u16 = 86.min(frame.width.saturating_sub(4)).max(42.min(frame.width));
+    let h: u16 = 21.min(frame.height.saturating_sub(2)).max(9.min(frame.height));
     let x = frame.x.saturating_add(frame.width.saturating_sub(w) / 2);
     let y = frame.y.saturating_add(frame.height.saturating_sub(h) / 3);
     let modal = Rect::new(x, y, w, h);
@@ -748,31 +754,47 @@ pub fn scrollback_modal_rects(frame: Rect) -> ScrollbackModalRects {
     let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
     let input_y = modal.y.saturating_add(1).min(modal_bottom);
     let input_h = if input_y < modal_bottom && inner_w > 0 { 1 } else { 0 };
-    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+    let filter_w = if inner_w >= 26 { 12u16 } else { 0 };
+    let filter_x = right_edge.saturating_sub(filter_w);
+    let anchor_filter_btn = Rect::new(
+        filter_x,
+        input_y,
+        filter_w,
+        if filter_w > 0 { input_h } else { 0 },
+    );
+    let input_w = if filter_w > 0 {
+        filter_x.saturating_sub(inner_x).saturating_sub(1)
+    } else {
+        inner_w
+    };
+    let input = Rect::new(inner_x, input_y, input_w, if input_w > 0 { input_h } else { 0 });
+
     let list_y = modal.y.saturating_add(3).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(2));
     let list = Rect::new(inner_x, list_y, inner_w, list_h);
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom && modal.height >= 4 { 1 } else { 0 };
 
-    let copy_w = 10u16.min(inner_w);
-    let copy_x = right_edge
-        .saturating_sub(copy_w.saturating_add(1))
-        .max(inner_x)
-        .min(right_edge);
-    let copy_w = copy_w.min(right_edge.saturating_sub(copy_x));
-    let copy_btn = Rect::new(copy_x, btn_y, copy_w, if copy_w > 0 { btn_h } else { 0 });
-
-    let inj_limit = copy_x.saturating_sub(1);
-    let inj_avail = inj_limit.saturating_sub(inner_x);
-    let inj_w = 10u16.min(inj_avail);
-    let inj_x = inj_limit.saturating_sub(inj_w);
-    let inject_btn = Rect::new(inj_x, btn_y, inj_w, if inj_w > 0 { btn_h } else { 0 });
+    let mut cur_right = right_edge.saturating_sub(1).max(inner_x);
+    let mut alloc_right = |want: u16| -> Rect {
+        let avail = cur_right.saturating_sub(inner_x);
+        let bw = want.min(avail);
+        let bx = cur_right.saturating_sub(bw);
+        cur_right = bx.saturating_sub(1).max(inner_x);
+        Rect::new(bx, btn_y, bw, if bw > 0 { btn_h } else { 0 })
+    };
+    let copy_btn = alloc_right(10);
+    let inject_btn = alloc_right(10);
+    let anchor_inject_btn = alloc_right(10);
+    let diff_btn = alloc_right(10);
 
     ScrollbackModalRects {
         modal,
         input,
+        anchor_filter_btn,
         list,
+        diff_btn,
+        anchor_inject_btn,
         inject_btn,
         copy_btn,
     }
@@ -963,6 +985,12 @@ pub fn filter_palette_entries_with_mru(
             hint: "Alt+R".to_string(),
             category: "操作",
             action: PaletteAction::OpenCodeBlocks,
+        },
+        PaletteEntry {
+            label: "终端锚点与报错定位 (OSC 8 / file:line)".to_string(),
+            hint: "Alt+F·L".to_string(),
+            category: "操作",
+            action: PaletteAction::OpenScrollbackAnchors,
         },
         PaletteEntry {
             label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
@@ -3101,6 +3129,7 @@ pub struct CodeBlocksModalRects {
     pub shell_btn: Rect,
     pub inject_btn: Rect,
     pub save_btn: Rect,
+    pub anchor_btn: Rect,
     pub close_btn: Rect,
 }
 
@@ -3149,6 +3178,7 @@ pub fn code_blocks_modal_rects(frame: Rect) -> CodeBlocksModalRects {
     let shell_btn = next_btn(10);
     let inject_btn = next_btn(10);
     let save_btn = next_btn(12);
+    let anchor_btn = next_btn(10);
     CodeBlocksModalRects {
         modal,
         list,
@@ -3157,6 +3187,7 @@ pub fn code_blocks_modal_rects(frame: Rect) -> CodeBlocksModalRects {
         shell_btn,
         inject_btn,
         save_btn,
+        anchor_btn,
         close_btn,
     }
 }
@@ -3520,6 +3551,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
         }
         ModalState::ScrollbackSearch {
             query,
+            only_anchors,
             selected,
             scroll,
             hover_target,
@@ -3528,6 +3560,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 state.scrollback_lines,
                 query,
+                *only_anchors,
                 *selected,
                 *scroll,
                 *hover_target,
@@ -6856,6 +6889,7 @@ fn draw_scrollback_search(
     frame: &mut Frame,
     all_lines: &[ScrollbackLine],
     query: &str,
+    only_anchors: bool,
     selected: usize,
     scroll: usize,
     hover_target: Option<u8>,
@@ -6863,17 +6897,21 @@ fn draw_scrollback_search(
     let r = scrollback_modal_rects(frame.area());
     frame.render_widget(Clear, r.modal);
 
-    let matches = search_scrollback_lines(all_lines, query);
+    let matches = filter_scrollback_lines(all_lines, query, only_anchors, None);
     let selected = selected.min(matches.len().saturating_sub(1));
+    let selected_anchor = matches
+        .get(selected)
+        .and_then(|line| extract_first_anchor_from_line(line, None));
+    let mode_tag = if only_anchors { "仅锚点" } else { "全部" };
     let count_badge = if query.trim().is_empty() {
-        format!("共 {} 行", matches.len())
+        format!("{mode_tag} · 共 {} 行", matches.len())
     } else {
-        format!("{} / {} 命中", matches.len(), all_lines.len())
+        format!("{mode_tag} · {} / {} 命中", matches.len(), all_lines.len())
     };
 
     let block = modal_block(
         Span::styled(
-            format!(" 回滚搜索 ({count_badge}) "),
+            format!(" 回滚搜索 & 锚点跳转 ({count_badge}) "),
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -6886,15 +6924,55 @@ fn draw_scrollback_search(
     let input_line = Line::from(vec![
         Span::styled(" ⌕ ", Style::default().fg(pal().accent_violet).add_modifier(Modifier::BOLD)),
         if query.is_empty() {
-            Span::styled("输入关键词搜索 2000 行终端输出（Ctrl+U 清空）...", Style::default().fg(pal().text_muted))
+            Span::styled(
+                if only_anchors {
+                    "筛选 file:line / OSC 8 锚点（Alt+L 切回全部）..."
+                } else {
+                    "搜索 2000 行输出或 OSC 8 链接（Alt+L 仅看锚点）..."
+                },
+                Style::default().fg(pal().text_muted),
+            )
         } else {
             Span::styled(query, Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD))
         },
     ]);
-    frame.render_widget(
-        Paragraph::new(input_line).style(Style::default().bg(pal().bg_input())),
-        r.input,
-    );
+    if r.input.width > 0 && r.input.height > 0 {
+        frame.render_widget(
+            Paragraph::new(input_line).style(Style::default().bg(pal().bg_input())),
+            r.input,
+        );
+    }
+
+    // Anchors-only toggle pill on search bar right
+    if r.anchor_filter_btn.width > 0 && r.anchor_filter_btn.height > 0 {
+        let hover_f = hover_target == Some(14);
+        let (fg, bg) = if only_anchors {
+            (
+                pal().bg_panel,
+                if hover_f {
+                    pal().status_working
+                } else {
+                    pal().accent_cyan
+                },
+            )
+        } else if hover_f {
+            (pal().fg_on_accent(), pal().accent_violet)
+        } else {
+            (pal().accent_cyan, pal().bg_button())
+        };
+        let label = if only_anchors {
+            " [🔗 仅锚点] "
+        } else {
+            " [🔗 锚点]  "
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+            ))),
+            r.anchor_filter_btn,
+        );
+    }
 
     // Cursor in search box
     if r.input.width > 4 {
@@ -6903,16 +6981,32 @@ fn draw_scrollback_search(
         frame.set_cursor_position((cx, r.input.y));
     }
 
-    // Divider
+    // Divider (shows selected anchor preview if present)
     if r.modal.height > 4 {
         let div = Rect::new(r.modal.x + 1, r.modal.y + 2, r.modal.width.saturating_sub(2), 1);
-        frame.render_widget(
-            Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(pal().border_dim)),
-            div,
-        );
+        if let Some(ref anchor) = selected_anchor {
+            let icon = if anchor.is_url() { "🔗" } else { "⌖" };
+            let src = if anchor.from_osc8 { " OSC8" } else { "" };
+            let preview_str = format!(" {icon}{src} {} ", anchor.label);
+            let (trimmed, _) = truncate_display_width(&preview_str, div.width as usize);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    trimmed,
+                    Style::default()
+                        .fg(pal().status_blocked)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                div,
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new("─".repeat(div.width as usize)).style(Style::default().fg(pal().border_dim)),
+                div,
+            );
+        }
     }
 
-    // Matched lines with inline query highlighting
+    // Matched lines with inline query highlighting & anchor markers
     let list_h = r.list.height as usize;
     let inner_w = r.list.width as usize;
     let mut lines: Vec<Line> = Vec::new();
@@ -6924,9 +7018,15 @@ fn draw_scrollback_search(
         } else {
             pal().bg_modal()
         };
+        let row_anchor = extract_first_anchor_from_line(item, None);
         let prefix = if is_sel { " ▶ " } else { "   " };
         let ln_tag = format!("L{:>4} ", item.line_no);
-        let text_max = inner_w.saturating_sub(10);
+        let badge = match row_anchor.as_ref() {
+            Some(a) if a.is_url() => "🔗 ",
+            Some(_) => "⌖ ",
+            None => "  ",
+        };
+        let text_max = inner_w.saturating_sub(12);
         let (preview, _) = truncate_display_width(&item.text, text_max);
         let base_style = Style::default()
             .fg(if is_sel {
@@ -6947,6 +7047,16 @@ fn draw_scrollback_search(
         let mut row_spans = vec![
             Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(row_bg)),
             Span::styled(ln_tag, Style::default().fg(pal().accent_violet).bg(row_bg)),
+            Span::styled(
+                badge,
+                Style::default()
+                    .fg(if row_anchor.is_some() {
+                        pal().status_blocked
+                    } else {
+                        pal().text_muted
+                    })
+                    .bg(row_bg),
+            ),
         ];
         for (seg, is_hit) in split_ascii_ci_highlights(&preview, query) {
             row_spans.push(Span::styled(
@@ -6958,15 +7068,23 @@ fn draw_scrollback_search(
     }
     if matches.is_empty() {
         lines.push(Line::from(Span::styled(
-            "   (未找到匹配的终端输出行)",
+            if only_anchors {
+                "   (当前回滚输出中未检测到 file:line 或 OSC 8 链接锚点)"
+            } else {
+                "   (未找到匹配的终端输出行)"
+            },
             Style::default().fg(pal().text_muted),
         )));
     }
     frame.render_widget(Paragraph::new(lines), r.list);
 
-    // Bottom hint + clickable Inject & Copy buttons
+    // Bottom hint + clickable Diff / @Anchor / Inject / Copy buttons
     if r.modal.height > 5 {
-        let right_btns_start = if r.inject_btn.width > 0 {
+        let right_btns_start = if r.diff_btn.width > 0 {
+            r.diff_btn.x
+        } else if r.anchor_inject_btn.width > 0 {
+            r.anchor_inject_btn.x
+        } else if r.inject_btn.width > 0 {
             r.inject_btn.x
         } else {
             r.copy_btn.x
@@ -6979,12 +7097,51 @@ fn draw_scrollback_search(
                 foot_w,
                 1,
             );
+            let hint_text = "  Enter 定位 · Alt+G Diff · Alt+A @锚点 · Alt+L 筛选";
+            let (hint_trim, _) = truncate_display_width(hint_text, foot_w as usize);
             frame.render_widget(
                 Paragraph::new(Span::styled(
-                    "  ↑/↓ 选行 · Enter 定位 · Alt+I 注入 · Alt+C 复制",
+                    hint_trim,
                     Style::default().fg(pal().text_muted),
                 )),
                 foot,
+            );
+        }
+        let has_file_anchor = selected_anchor
+            .as_ref()
+            .is_some_and(|a| a.file_location().is_some());
+        if r.diff_btn.width > 0 && r.diff_btn.height > 0 {
+            let diff_hover = hover_target == Some(13);
+            let (fg, bg) = if !has_file_anchor {
+                (pal().text_muted, pal().bg_input())
+            } else if diff_hover {
+                (pal().bg_panel, pal().accent_cyan)
+            } else {
+                (pal().bg_panel, pal().accent_violet)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [⎇ Diff] ",
+                    Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+                ))),
+                r.diff_btn,
+            );
+        }
+        if r.anchor_inject_btn.width > 0 && r.anchor_inject_btn.height > 0 {
+            let anc_hover = hover_target == Some(12);
+            let (fg, bg) = if selected_anchor.is_none() {
+                (pal().text_muted, pal().bg_input())
+            } else if anc_hover {
+                (pal().bg_panel, pal().accent_cyan)
+            } else {
+                (pal().bg_panel, pal().status_blocked)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    " [@ 锚点] ",
+                    Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+                ))),
+                r.anchor_inject_btn,
             );
         }
         if r.inject_btn.width > 0 && r.inject_btn.height > 0 {
@@ -9683,8 +9840,17 @@ fn draw_code_blocks_modal(
     frame.render_widget(Paragraph::new(lines), r.list);
 
     let preview_lines: Vec<Line> = if let Some(b) = blocks.get(selected) {
+        let block_anchor = extract_first_anchor_from_block(&b.body, None);
+        let header_txt = if let Some(ref a) = block_anchor {
+            format!(
+                " [{}] · {} 行 · ⌖ {} (A 注入 / G Diff) ",
+                b.lang, b.line_count, a.label
+            )
+        } else {
+            format!(" [{}] · {} 行 · PgUp/PgDn 滚动预览 ", b.lang, b.line_count)
+        };
         let mut out = vec![Line::from(Span::styled(
-            format!(" [{}] · {} 行 · PgUp/PgDn 滚动预览 ", b.lang, b.line_count),
+            header_txt,
             Style::default()
                 .fg(pal().accent_cyan)
                 .add_modifier(Modifier::BOLD),
@@ -9787,6 +9953,30 @@ fn draw_code_blocks_modal(
                     .add_modifier(Modifier::BOLD),
             ))),
             r.save_btn,
+        );
+    }
+
+    let has_block_anchor = blocks
+        .get(selected)
+        .and_then(|b| extract_first_anchor_from_block(&b.body, None))
+        .is_some();
+    if r.anchor_btn.width > 0 && r.anchor_btn.height > 0 {
+        let anc_hover = hover_target == Some(15);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [@ 锚点] ",
+                Style::default()
+                    .fg(if has_block_anchor { pal().bg_panel } else { pal().text_muted })
+                    .bg(if !has_block_anchor {
+                        pal().bg_panel
+                    } else if anc_hover {
+                        pal().accent_cyan
+                    } else {
+                        pal().status_blocked
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.anchor_btn,
         );
     }
 
@@ -10906,6 +11096,7 @@ mod tests {
                 line_no: i + 1,
                 scrollback_offset: 2000 - i,
                 text,
+                osc8_uris: Vec::new(),
             });
         }
 

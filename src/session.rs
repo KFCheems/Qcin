@@ -11,10 +11,65 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrippedLogLine {
+    pub text: String,
+    pub osc8_uris: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrollbackLine {
     pub line_no: usize,
     pub scrollback_offset: usize,
     pub text: String,
+    pub osc8_uris: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputAnchorKind {
+    FileLocation {
+        path: String,
+        line: Option<usize>,
+        col: Option<usize>,
+    },
+    Url(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputAnchor {
+    pub kind: OutputAnchorKind,
+    pub label: String,
+    pub from_osc8: bool,
+}
+
+impl OutputAnchor {
+    pub fn inject_token(&self) -> String {
+        match &self.kind {
+            OutputAnchorKind::FileLocation { path, line, .. } => {
+                let quoted = if path.contains(' ') {
+                    format!("\"{path}\"")
+                } else {
+                    path.clone()
+                };
+                if let Some(l) = line {
+                    format!("@{quoted}:{l}")
+                } else {
+                    format!("@{quoted}")
+                }
+            }
+            OutputAnchorKind::Url(u) => u.clone(),
+        }
+    }
+
+    pub fn file_location(&self) -> Option<(&str, Option<usize>)> {
+        match &self.kind {
+            OutputAnchorKind::FileLocation { path, line, .. } => Some((path.as_str(), *line)),
+            OutputAnchorKind::Url(_) => None,
+        }
+    }
+
+    pub fn is_url(&self) -> bool {
+        matches!(self.kind, OutputAnchorKind::Url(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +269,7 @@ pub struct SessionRuntime {
     pub alive: Arc<AtomicBool>,
     pub last_output_ms: Arc<AtomicU64>,
     pub dirty_gen: Arc<AtomicU64>,
-    pub output_log: Arc<Mutex<VecDeque<String>>>,
+    pub output_log: Arc<Mutex<VecDeque<StrippedLogLine>>>,
     pub osc133_state: Arc<AtomicU8>,
     pub osc133_last_exit: Arc<AtomicI32>,
     pub cols: u16,
@@ -355,7 +410,7 @@ impl SessionRuntime {
 
         if let Ok(log) = self.output_log.lock() {
             let total = log.len();
-            for (idx, text) in log.iter().enumerate() {
+            for (idx, entry) in log.iter().enumerate() {
                 let dist_from_bottom = total.saturating_sub(idx + 1);
                 let target_sb = if dist_from_bottom >= rows {
                     dist_from_bottom.saturating_sub(rows / 2).min(max_safe_sb)
@@ -365,7 +420,8 @@ impl SessionRuntime {
                 lines.push(ScrollbackLine {
                     line_no: idx + 1,
                     scrollback_offset: target_sb,
-                    text: text.clone(),
+                    text: entry.text.clone(),
+                    osc8_uris: entry.osc8_uris.clone(),
                 });
             }
         }
@@ -386,6 +442,7 @@ impl SessionRuntime {
                     line_no: next_no,
                     scrollback_offset: 0,
                     text: trimmed.to_string(),
+                    osc8_uris: Vec::new(),
                 });
                 next_no += 1;
             }
@@ -403,9 +460,18 @@ impl SessionRuntime {
     }
 }
 
-/// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines.
-pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut String, chunk: &[u8]) {
+/// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines,
+/// while preserving OSC 8 hyperlink URIs (`\x1b]8;params;URI\x07` / ST) per line.
+pub fn append_stripped_pty_lines_with_osc8(
+    log: &mut VecDeque<StrippedLogLine>,
+    pending: &mut String,
+    pending_osc8: &mut Vec<String>,
+    chunk: &[u8],
+) {
     const MAX_LOG_LINES: usize = 2000;
+    const MAX_OSC8_LEN: usize = 512;
+    const MAX_OSC8_PER_LINE: usize = 8;
+
     let text = String::from_utf8_lossy(chunk);
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -421,6 +487,7 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
                 }
                 Some(']') => {
                     chars.next();
+                    let mut osc = String::new();
                     while let Some(c) = chars.next() {
                         if c == '\x07' {
                             break;
@@ -428,6 +495,23 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
                         if c == '\x1b' && chars.peek() == Some(&'\\') {
                             chars.next();
                             break;
+                        }
+                        if osc.len() < MAX_OSC8_LEN {
+                            osc.push(c);
+                        }
+                    }
+                    if let Some(rest) = osc.strip_prefix("8;") {
+                        if let Some((_, uri)) = rest.split_once(';') {
+                            let uri = uri.trim();
+                            if !uri.is_empty()
+                                && (uri.starts_with("http://")
+                                    || uri.starts_with("https://")
+                                    || uri.starts_with("file://"))
+                                && pending_osc8.len() < MAX_OSC8_PER_LINE
+                                && !pending_osc8.iter().any(|u| u == uri)
+                            {
+                                pending_osc8.push(uri.to_string());
+                            }
                         }
                     }
                 }
@@ -438,11 +522,23 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
             },
             '\n' => {
                 let trimmed = pending.trim_end();
-                if !trimmed.is_empty() && log.back().map(std::string::String::as_str) != Some(trimmed) {
-                    log.push_back(trimmed.to_string());
-                    if log.len() > MAX_LOG_LINES {
-                        log.pop_front();
+                if !trimmed.is_empty() {
+                    let is_dup = log.back().is_some_and(|prev| {
+                        prev.text == trimmed && prev.osc8_uris == *pending_osc8
+                    });
+                    if !is_dup {
+                        log.push_back(StrippedLogLine {
+                            text: trimmed.to_string(),
+                            osc8_uris: std::mem::take(pending_osc8),
+                        });
+                        if log.len() > MAX_LOG_LINES {
+                            log.pop_front();
+                        }
+                    } else {
+                        pending_osc8.clear();
                     }
+                } else {
+                    pending_osc8.clear();
                 }
                 pending.clear();
             }
@@ -450,12 +546,30 @@ pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut Strin
                 // Overwrite current line on carriage return if followed by non-newline content
                 if chars.peek() != Some(&'\n') {
                     pending.clear();
+                    pending_osc8.clear();
                 }
             }
             c if (!c.is_control() || c == '\t') && pending.len() < 4096 => {
                 pending.push(c);
             }
             _ => {}
+        }
+    }
+}
+
+/// Strip ANSI CSI / OSC / ESC control sequences from raw PTY output into clean searchable lines.
+#[allow(dead_code)]
+pub fn append_stripped_pty_lines(log: &mut VecDeque<String>, pending: &mut String, chunk: &[u8]) {
+    const MAX_LOG_LINES: usize = 2000;
+    let mut rich: VecDeque<StrippedLogLine> = VecDeque::new();
+    let mut osc8: Vec<String> = Vec::new();
+    append_stripped_pty_lines_with_osc8(&mut rich, pending, &mut osc8, chunk);
+    for entry in rich {
+        if log.back().map(String::as_str) != Some(entry.text.as_str()) {
+            log.push_back(entry.text);
+            if log.len() > MAX_LOG_LINES {
+                log.pop_front();
+            }
         }
     }
 }
@@ -570,7 +684,352 @@ pub fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
     find_ascii_ci(haystack, needle).is_some()
 }
 
+fn percent_decode_uri_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn normalize_anchor_path(raw: &str, repo_root: Option<&Path>) -> String {
+    let mut p = raw.trim().replace('\\', "/");
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest.to_string();
+    }
+    if let Some(root) = repo_root {
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let root_trimmed = root_str.trim_end_matches('/');
+        if !root_trimmed.is_empty() {
+            if let Some(rel) = p.strip_prefix(root_trimmed) {
+                if let Some(clean) = rel.strip_prefix('/') {
+                    if !clean.is_empty() {
+                        p = clean.to_string();
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+fn has_known_code_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "py"
+            | "go"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "hpp"
+            | "toml"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "md"
+            | "html"
+            | "css"
+            | "scss"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "sql"
+            | "java"
+            | "kt"
+            | "swift"
+            | "rb"
+            | "php"
+            | "zig"
+            | "vue"
+            | "svelte"
+            | "txt"
+            | "cfg"
+            | "ini"
+            | "lock"
+            | "xml"
+            | "proto"
+    )
+}
+
+fn format_file_anchor_label(path: &str, line: Option<usize>, col: Option<usize>) -> String {
+    match (line, col) {
+        (Some(l), Some(c)) => format!("{path}:{l}:{c}"),
+        (Some(l), None) => format!("{path}:{l}"),
+        _ => path.to_string(),
+    }
+}
+
+fn split_trailing_line_col(token: &str) -> (&str, Option<usize>, Option<usize>) {
+    let trimmed = token.trim_end_matches(':');
+    let Some((prefix, last)) = trimmed.rsplit_once(':') else {
+        return (trimmed, None, None);
+    };
+    let Ok(n1) = last.parse::<usize>() else {
+        return (trimmed, None, None);
+    };
+    if n1 == 0 || n1 > 10_000_000 {
+        return (trimmed, None, None);
+    }
+    if let Some((prefix2, prev)) = prefix.rsplit_once(':') {
+        if let Ok(n0) = prev.parse::<usize>() {
+            if n0 > 0 && n0 <= 10_000_000 && !prefix2.is_empty() {
+                return (prefix2, Some(n0), Some(n1));
+            }
+        }
+    }
+    (prefix, Some(n1), None)
+}
+
+fn is_plausible_file_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 260 {
+        return false;
+    }
+    if path.starts_with("http://")
+        || path.starts_with("https://")
+        || path.contains("://")
+        || path
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == '-' || c == '.')
+    {
+        return false;
+    }
+    if path.ends_with('/') || path.ends_with('\\') {
+        return false;
+    }
+    let has_sep = path.contains('/') || path.contains('\\');
+    let has_ext = has_known_code_extension(path);
+    if !has_sep && !has_ext {
+        return false;
+    }
+    !path.chars().any(char::is_control)
+}
+
+/// Parse an OSC 8 or inline URI (`http://`, `https://`, `file://`) into an `OutputAnchor`.
+pub fn parse_osc8_uri(
+    uri: &str,
+    repo_root: Option<&Path>,
+    from_osc8: bool,
+) -> Option<OutputAnchor> {
+    let uri = uri.trim();
+    if uri.starts_with("http://") || uri.starts_with("https://") {
+        if uri.len() <= 10 {
+            return None;
+        }
+        return Some(OutputAnchor {
+            kind: OutputAnchorKind::Url(uri.to_string()),
+            label: uri.to_string(),
+            from_osc8,
+        });
+    }
+    let after_scheme = uri.strip_prefix("file://")?;
+    let raw_path = if after_scheme.starts_with('/') {
+        after_scheme
+    } else {
+        let slash = after_scheme.find('/')?;
+        &after_scheme[slash..]
+    };
+    let (before_frag, frag) = match raw_path.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (raw_path, None),
+    };
+    let mut line: Option<usize> = None;
+    let mut col: Option<usize> = None;
+    if let Some(f) = frag {
+        let f_trim = f.trim_start_matches(['L', 'l']);
+        if let Some((l_s, c_s)) = f_trim.split_once(['C', 'c', ':']) {
+            line = l_s.parse::<usize>().ok().filter(|&n| n > 0);
+            col = c_s.parse::<usize>().ok().filter(|&n| n > 0);
+        } else {
+            line = f_trim.parse::<usize>().ok().filter(|&n| n > 0);
+        }
+    }
+    let decoded = percent_decode_uri_path(before_frag);
+    let (clean_raw, parsed_l, parsed_c) = if line.is_none() {
+        split_trailing_line_col(&decoded)
+    } else {
+        (decoded.as_str(), line, col)
+    };
+    if parsed_l.is_some() {
+        line = parsed_l;
+        col = parsed_c;
+    }
+    let norm = normalize_anchor_path(clean_raw, repo_root);
+    if norm.is_empty() {
+        return None;
+    }
+    let label = format_file_anchor_label(&norm, line, col);
+    Some(OutputAnchor {
+        kind: OutputAnchorKind::FileLocation {
+            path: norm,
+            line,
+            col,
+        },
+        label,
+        from_osc8,
+    })
+}
+
+fn push_unique_anchor(out: &mut Vec<OutputAnchor>, anchor: OutputAnchor) {
+    let dup = out.iter().any(|existing| match (&existing.kind, &anchor.kind) {
+        (
+            OutputAnchorKind::FileLocation {
+                path: p1,
+                line: l1,
+                ..
+            },
+            OutputAnchorKind::FileLocation {
+                path: p2,
+                line: l2,
+                ..
+            },
+        ) => p1 == p2 && l1 == l2,
+        (OutputAnchorKind::Url(u1), OutputAnchorKind::Url(u2)) => u1 == u2,
+        _ => false,
+    });
+    if !dup {
+        out.push(anchor);
+    }
+}
+
+/// Extract OSC 8 hyperlinks, `file:line[:col]` stack anchors, Python tracebacks, and URLs from a line.
+pub fn extract_anchors_from_text(
+    text: &str,
+    osc8_uris: &[String],
+    repo_root: Option<&Path>,
+) -> Vec<OutputAnchor> {
+    let mut out = Vec::new();
+    for uri in osc8_uris {
+        if let Some(a) = parse_osc8_uri(uri, repo_root, true) {
+            push_unique_anchor(&mut out, a);
+        }
+    }
+
+    // Python traceback: File "src/app.py", line 42
+    if let Some(pos) = text.find("File \"") {
+        let rest = &text[pos + 6..];
+        if let Some(end_q) = rest.find('"') {
+            let raw_p = &rest[..end_q];
+            let after_q = &rest[end_q + 1..];
+            let py_line = after_q.find("line ").and_then(|lp| {
+                let digits: String = after_q[lp + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                digits.parse::<usize>().ok().filter(|&n| n > 0)
+            });
+            if is_plausible_file_path(raw_p) {
+                let norm = normalize_anchor_path(raw_p, repo_root);
+                let label = format_file_anchor_label(&norm, py_line, None);
+                push_unique_anchor(
+                    &mut out,
+                    OutputAnchor {
+                        kind: OutputAnchorKind::FileLocation {
+                            path: norm,
+                            line: py_line,
+                            col: None,
+                        },
+                        label,
+                        from_osc8: false,
+                    },
+                );
+            }
+        }
+    }
+
+    for raw_tok in text.split_whitespace() {
+        let tok = raw_tok
+            .trim_start_matches(['(', '[', '<', '{', '\'', '"', '`', '*'])
+            .trim_end_matches([')', ']', '>', '}', ',', ';', '\'', '"', '`', '*']);
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some(idx) = tok.find("https://").or_else(|| tok.find("http://")) {
+            let url = tok[idx..].trim_end_matches(['.', ',', ')', ']', '>', ';', '\'', '"', '`']);
+            if let Some(a) = parse_osc8_uri(url, repo_root, false) {
+                push_unique_anchor(&mut out, a);
+            }
+            continue;
+        }
+        if let Some(idx) = tok.find("file://") {
+            let url = tok[idx..].trim_end_matches(['.', ',', ')', ']', '>', ';', '\'', '"', '`']);
+            if let Some(a) = parse_osc8_uri(url, repo_root, false) {
+                push_unique_anchor(&mut out, a);
+            }
+            continue;
+        }
+        if tok.contains(':') {
+            let (raw_path, line, col) = split_trailing_line_col(tok);
+            if line.is_some() && is_plausible_file_path(raw_path) {
+                let norm = normalize_anchor_path(raw_path, repo_root);
+                let label = format_file_anchor_label(&norm, line, col);
+                push_unique_anchor(
+                    &mut out,
+                    OutputAnchor {
+                        kind: OutputAnchorKind::FileLocation {
+                            path: norm,
+                            line,
+                            col,
+                        },
+                        label,
+                        from_osc8: false,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Fast helper returning the primary (first) anchor on a scrollback line.
+pub fn extract_first_anchor_from_line(
+    line: &ScrollbackLine,
+    repo_root: Option<&Path>,
+) -> Option<OutputAnchor> {
+    extract_anchors_from_text(&line.text, &line.osc8_uris, repo_root)
+        .into_iter()
+        .next()
+}
+
+/// Fast helper returning the primary (first) anchor inside an extracted code block.
+pub fn extract_first_anchor_from_block(
+    body: &str,
+    repo_root: Option<&Path>,
+) -> Option<OutputAnchor> {
+    for l in body.lines().take(200) {
+        if let Some(a) = extract_anchors_from_text(l, &[], repo_root)
+            .into_iter()
+            .next()
+        {
+            return Some(a);
+        }
+    }
+    None
+}
+
 /// Filter scrollback lines newest-first using zero-allocation ASCII case-insensitive substring matching.
+/// Matches both visible text and captured OSC 8 hyperlink URIs.
 pub fn search_scrollback_lines<'a>(
     lines: &'a [ScrollbackLine],
     query: &str,
@@ -582,7 +1041,25 @@ pub fn search_scrollback_lines<'a>(
     lines
         .iter()
         .rev()
-        .filter(|l| contains_ascii_ci(&l.text, q))
+        .filter(|l| {
+            contains_ascii_ci(&l.text, q) || l.osc8_uris.iter().any(|u| contains_ascii_ci(u, q))
+        })
+        .collect()
+}
+
+/// Filter scrollback lines with optional anchor-only mode (`file:line` / OSC 8 / URLs).
+pub fn filter_scrollback_lines<'a>(
+    lines: &'a [ScrollbackLine],
+    query: &str,
+    only_anchors: bool,
+    repo_root: Option<&Path>,
+) -> Vec<&'a ScrollbackLine> {
+    let base = search_scrollback_lines(lines, query);
+    if !only_anchors {
+        return base;
+    }
+    base.into_iter()
+        .filter(|l| extract_first_anchor_from_line(l, repo_root).is_some())
         .collect()
 }
 
@@ -1008,6 +1485,7 @@ fn spawn_pty_command(
         let mut query_tail: Vec<u8> = Vec::new();
         let mut osc133_scanner = Osc133Scanner::default();
         let mut log_pending = String::new();
+        let mut log_pending_osc8: Vec<String> = Vec::new();
         let mut in_sync = false;
 
         loop {
@@ -1047,7 +1525,12 @@ fn spawn_pty_command(
                         }
                     }
                     if let Ok(mut log) = output_log_bg.lock() {
-                        append_stripped_pty_lines(&mut log, &mut log_pending, chunk);
+                        append_stripped_pty_lines_with_osc8(
+                            &mut log,
+                            &mut log_pending,
+                            &mut log_pending_osc8,
+                            chunk,
+                        );
                     }
 
                     let has_esc = chunk.contains(&0x1b);
@@ -2595,16 +3078,19 @@ mod tests {
                 line_no: 1,
                 scrollback_offset: 20,
                 text: "Error: Connection Timeout".to_string(),
+                osc8_uris: Vec::new(),
             },
             ScrollbackLine {
                 line_no: 2,
                 scrollback_offset: 10,
                 text: "正在重构终端渲染引擎".to_string(),
+                osc8_uris: Vec::new(),
             },
             ScrollbackLine {
                 line_no: 3,
                 scrollback_offset: 0,
                 text: "all tests passed".to_string(),
+                osc8_uris: Vec::new(),
             },
         ];
 
@@ -3024,6 +3510,7 @@ mod tests {
             line_no: 1,
             text: "Finished release profile".into(),
             scrollback_offset: 0,
+            osc8_uris: Vec::new(),
         }];
         let md = format_session_markdown(&item, &sb, &turns, Some("main"), 1700000000);
         assert!(md.contains("# 演示外部项目"));
@@ -3074,6 +3561,7 @@ mod tests {
                 line_no: i + 1,
                 text: format!("line {i:04}: 🚀 中文测试 0123456789"),
                 scrollback_offset: 0,
+                osc8_uris: Vec::new(),
             })
             .collect();
         let t0 = std::time::Instant::now();
@@ -3155,6 +3643,7 @@ mod tests {
                     line_no: i + 1,
                     scrollback_offset: 0,
                     text: (*s).to_string(),
+                    osc8_uris: Vec::new(),
                 })
                 .collect()
         };
@@ -3193,6 +3682,7 @@ mod tests {
                     line_no: i + 1,
                     scrollback_offset: 0,
                     text: (*s).to_string(),
+                    osc8_uris: Vec::new(),
                 })
                 .collect()
         };
@@ -3227,6 +3717,7 @@ mod tests {
                     2 => "```".to_string(),
                     _ => format!("plain log line {i}"),
                 },
+                            osc8_uris: Vec::new(),
             });
         }
         let extracted = extract_code_blocks_from_lines(&huge);
@@ -3418,5 +3909,82 @@ mod tests {
         let path_hits = filter_importable_conversations(&items, "repo_499", None);
         assert_eq!(path_hits.len(), 1);
         assert_eq!(path_hits[0].short_id, "id0499");
+    }
+
+    #[test]
+    fn osc8_and_stack_anchor_extraction_handles_files_urls_and_rejects_timestamps() {
+        let mut log = VecDeque::new();
+        let mut pending = String::new();
+        let mut pending_osc8 = Vec::new();
+        let raw = concat!(
+            "\x1b]8;;file:///repo/src/main.rs#L142C9\x07main.rs\x1b]8;;\x07 failed\n",
+            "\x1b]8;id=1;https://docs.rs/ratatui/latest\x1b\\ratatui docs\x1b]8;;\x1b\\\n",
+            "  --> ./src/input.rs:88:12\n",
+            "  File \"/repo/scripts/build.py\", line 42, in run\n",
+            "2026-12-27 12:34:56 INFO server listening on 127.0.0.1:8080\n",
+        );
+        append_stripped_pty_lines_with_osc8(&mut log, &mut pending, &mut pending_osc8, raw.as_bytes());
+        assert_eq!(log.len(), 5);
+        assert_eq!(log[0].text, "main.rs failed");
+        assert_eq!(log[0].osc8_uris, vec!["file:///repo/src/main.rs#L142C9"]);
+        assert_eq!(log[1].osc8_uris, vec!["https://docs.rs/ratatui/latest"]);
+
+        let root = Path::new("/repo");
+        let a0 = extract_anchors_from_text(&log[0].text, &log[0].osc8_uris, Some(root));
+        assert_eq!(a0.len(), 1);
+        assert!(a0[0].from_osc8);
+        assert_eq!(a0[0].file_location(), Some(("src/main.rs", Some(142))));
+        assert_eq!(a0[0].inject_token(), "@src/main.rs:142");
+
+        let a1 = extract_anchors_from_text(&log[1].text, &log[1].osc8_uris, Some(root));
+        assert_eq!(a1.len(), 1);
+        assert!(a1[0].is_url());
+        assert_eq!(a1[0].inject_token(), "https://docs.rs/ratatui/latest");
+
+        let a2 = extract_anchors_from_text(&log[2].text, &log[2].osc8_uris, Some(root));
+        assert_eq!(a2.len(), 1);
+        assert_eq!(a2[0].file_location(), Some(("src/input.rs", Some(88))));
+        assert_eq!(a2[0].inject_token(), "@src/input.rs:88");
+
+        let a3 = extract_anchors_from_text(&log[3].text, &log[3].osc8_uris, Some(root));
+        assert_eq!(a3.len(), 1);
+        assert_eq!(a3[0].file_location(), Some(("scripts/build.py", Some(42))));
+
+        // Timestamps & plain IP:port must NOT be misclassified as file anchors
+        let a4 = extract_anchors_from_text(&log[4].text, &log[4].osc8_uris, Some(root));
+        assert!(a4.is_empty(), "Expected no anchors on timestamp/IP line, got {a4:?}");
+    }
+
+    #[test]
+    fn filter_scrollback_lines_supports_only_anchors_and_osc8_query_matching() {
+        let lines = vec![
+            ScrollbackLine {
+                line_no: 1,
+                scrollback_offset: 10,
+                text: "Compiling qcin v0.5.22".to_string(),
+                osc8_uris: Vec::new(),
+            },
+            ScrollbackLine {
+                line_no: 2,
+                scrollback_offset: 5,
+                text: "error[E0308]: mismatched types at src/ui.rs:6866:19".to_string(),
+                osc8_uris: Vec::new(),
+            },
+            ScrollbackLine {
+                line_no: 3,
+                scrollback_offset: 0,
+                text: "Click documentation".to_string(),
+                osc8_uris: vec!["https://github.com/KFCheems/Qcin".to_string()],
+            },
+        ];
+        let anchors_only = filter_scrollback_lines(&lines, "", true, None);
+        assert_eq!(anchors_only.len(), 2);
+        assert_eq!(anchors_only[0].line_no, 3);
+        assert_eq!(anchors_only[1].line_no, 2);
+
+        // Searching by hidden OSC 8 URL domain matches line 3
+        let by_uri = filter_scrollback_lines(&lines, "kfcheems/qcin", true, None);
+        assert_eq!(by_uri.len(), 1);
+        assert_eq!(by_uri[0].line_no, 3);
     }
 }

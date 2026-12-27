@@ -782,6 +782,48 @@ pub fn prev_hunk_scroll(
     Some(target.min(max_scroll))
 }
 
+/// Find the best scroll offset in `diff_lines` matching `target_line` (1-based new-file line number).
+/// Walks unified diff `@@ -old +new,len @@` hunks and returns the exact line offset when inside a hunk,
+/// or the closest hunk header offset otherwise.
+pub fn find_diff_scroll_for_line(diff_lines: &[String], target_line: usize) -> usize {
+    if diff_lines.is_empty() || target_line == 0 {
+        return 0;
+    }
+    let mut best_hunk_idx: Option<(usize, usize)> = None;
+    let mut cur_new_line: Option<usize> = None;
+    for (idx, line) in diff_lines.iter().enumerate() {
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            if let Some(plus_pos) = rest.find('+') {
+                let after_plus = &rest[plus_pos + 1..];
+                let num_str: String = after_plus
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(start_line) = num_str.parse::<usize>() {
+                    cur_new_line = Some(start_line);
+                    let dist = target_line.abs_diff(start_line);
+                    if best_hunk_idx.is_none_or(|(_, best_d)| dist < best_d) {
+                        best_hunk_idx = Some((idx, dist));
+                    }
+                    continue;
+                }
+            }
+            cur_new_line = None;
+        } else if let Some(ln) = cur_new_line {
+            if line.starts_with('-') && !line.starts_with("---") {
+                continue;
+            }
+            if line.starts_with('+') || line.starts_with(' ') {
+                if ln == target_line {
+                    return idx.saturating_sub(2);
+                }
+                cur_new_line = Some(ln + 1);
+            }
+        }
+    }
+    best_hunk_idx.map_or(0, |(idx, _)| idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1177,5 +1219,9 @@ badline
         assert_eq!(active_hunk_index(&[], 0), None);
         assert_eq!(next_hunk_scroll(&[], 0, 10), None);
         assert_eq!(prev_hunk_scroll(&[], 0, 10), None);
+        assert_eq!(find_diff_scroll_for_line(&lines, 11), 4);
+        assert_eq!(find_diff_scroll_for_line(&lines, 51), 6);
+        assert_eq!(find_diff_scroll_for_line(&lines, 92), 9);
+        assert_eq!(find_diff_scroll_for_line(&[], 10), 0);
     }
 }

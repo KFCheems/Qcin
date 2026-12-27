@@ -22,7 +22,7 @@ use config::{
 use gitdiff::{
     commit_staged_changes, git_diff_hunk_offsets, inspect_git_changes, load_commit_diff,
     load_file_diff, load_git_commit_log, next_hunk_scroll, prev_hunk_scroll, stage_all_changes,
-    toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
+    find_diff_scroll_for_line, toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -64,7 +64,8 @@ use session::{
     export_session_markdown, extract_code_blocks_from_lines, extract_screen_selection,
     filter_importable_conversations, inspect_conversation_file, list_dir_candidates,
     load_session_preview_messages, load_sessions, now_secs, read_git_branch, save_sessions,
-    search_scrollback_lines, sort_sessions, spawn_harness_pty, spawn_harness_pty_with_extra,
+    extract_first_anchor_from_block, extract_first_anchor_from_line, filter_scrollback_lines,
+    sort_sessions, spawn_harness_pty, spawn_harness_pty_with_extra, OutputAnchor,
     spawn_shell_pty, DirCandidate, ExtractedCodeBlock, ImportableConversation, PreviewTurn,
     ScrollbackLine, SessionItem, SessionMeta, SessionRuntime, SessionStatus,
 };
@@ -1597,7 +1598,17 @@ impl App {
         }
     }
 
+    fn active_session_root(&self) -> Option<PathBuf> {
+        self.active_session_index()
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.path.clone())
+    }
+
     fn open_scrollback_search(&mut self) {
+        self.open_scrollback_search_mode(false);
+    }
+
+    fn open_scrollback_search_mode(&mut self, only_anchors: bool) {
         let Some(idx) = self.active_session_index() else {
             self.set_toast("请先切换到一个运行中的会话");
             return;
@@ -1609,10 +1620,61 @@ impl App {
         self.scrollback_cache = rt.capture_scrollback_lines();
         self.modal = ModalState::ScrollbackSearch {
             query: String::new(),
+            only_anchors,
             selected: 0,
             scroll: 0,
             hover_target: None,
         };
+    }
+
+    fn inject_output_anchor(&mut self, anchor: &OutputAnchor) {
+        let token = anchor.inject_token();
+        self.modal = ModalState::None;
+        let label = if anchor.is_url() {
+            "终端链接".to_string()
+        } else {
+            format!("定位锚点 {}", anchor.label)
+        };
+        self.inject_text_to_active(&token, &label);
+    }
+
+    fn open_git_diff_modal_for_file(&mut self, target_path: &str, target_line: Option<usize>) {
+        let norm_target = target_path.trim().replace('\\', "/");
+        let norm_target = norm_target.strip_prefix("./").unwrap_or(&norm_target);
+        let _ = self.refresh_git_diff(0);
+        let matched_idx = self.git_diff.files.iter().position(|f| {
+            let fp = f.path.replace('\\', "/");
+            fp == norm_target
+                || fp.ends_with(&format!("/{norm_target}"))
+                || norm_target.ends_with(&format!("/{fp}"))
+        });
+        let Some(idx) = matched_idx else {
+            let hint = match target_line {
+                Some(l) => format!("@{norm_target}:{l}"),
+                None => format!("@{norm_target}"),
+            };
+            self.set_toast(format!("{norm_target} 当前无未提交 Git 变更（按 Alt+A 可注入 {hint}）"));
+            return;
+        };
+        self.load_selected_git_diff_lines(idx);
+        let diff_scroll = target_line
+            .map(|ln| find_diff_scroll_for_line(&self.git_diff_lines, ln))
+            .unwrap_or(0);
+        self.git_commits.clear();
+        self.modal = ModalState::GitDiff {
+            selected: idx,
+            file_scroll: idx.saturating_sub(2),
+            diff_scroll,
+            log_mode: false,
+            commit_input: None,
+            discard_confirm: None,
+            hover_target: None,
+        };
+        let loc = match target_line {
+            Some(l) => format!("{norm_target}:{l}"),
+            None => norm_target.to_string(),
+        };
+        self.set_toast(format!("已跳转 Git Diff: {loc}"));
     }
 
     fn jump_scrollback_match(&mut self, line: &ScrollbackLine) {
@@ -2721,6 +2783,9 @@ impl App {
             PaletteAction::OpenCodeBlocks => {
                 self.open_code_blocks_modal();
             }
+            PaletteAction::OpenScrollbackAnchors => {
+                self.open_scrollback_search_mode(true);
+            }
             PaletteAction::ToggleSubshell => {
                 self.toggle_subshell();
             }
@@ -3609,6 +3674,9 @@ impl App {
         let mut exec_palette: Option<PaletteAction> = None;
         let mut jump_sb: Option<ScrollbackLine> = None;
         let mut do_inject_sb: Option<(usize, String)> = None;
+        let mut do_inject_anchor: Option<OutputAnchor> = None;
+        let mut do_jump_diff_anchor: Option<(String, Option<usize>)> = None;
+        let active_root = self.active_session_root();
         let mut do_import_conv: Option<ImportableConversation> = None;
         let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
         let mut do_delete: Option<usize> = None;
@@ -3969,11 +4037,14 @@ impl App {
             }
             ModalState::ScrollbackSearch {
                 query,
+                only_anchors,
                 selected,
                 scroll,
                 ..
             } => {
-                let matches = search_scrollback_lines(&self.scrollback_cache, query);
+                let root = active_root.as_deref();
+                let matches =
+                    filter_scrollback_lines(&self.scrollback_cache, query, *only_anchors, root);
                 let len = matches.len();
                 if *selected >= len {
                     *selected = len.saturating_sub(1);
@@ -3981,6 +4052,32 @@ impl App {
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 match key.code {
                     KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('l') | KeyCode::Char('L') if alt => {
+                        *only_anchors = !*only_anchors;
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char('a') | KeyCode::Char('A') if alt => {
+                        if let Some(anchor) = matches
+                            .get(*selected)
+                            .and_then(|line| extract_first_anchor_from_line(line, root))
+                        {
+                            do_inject_anchor = Some(anchor);
+                        } else {
+                            toast_msg = Some("当前行未检测到 file:line 或 OSC 8 链接锚点".into());
+                        }
+                    }
+                    KeyCode::Char('g') | KeyCode::Char('G') if alt => {
+                        if let Some((path, ln)) = matches
+                            .get(*selected)
+                            .and_then(|line| extract_first_anchor_from_line(line, root))
+                            .and_then(|a| a.file_location().map(|(p, l)| (p.to_string(), l)))
+                        {
+                            do_jump_diff_anchor = Some((path, ln));
+                        } else {
+                            toast_msg = Some("当前行未检测到可跳转的 file:line 文件锚点".into());
+                        }
+                    }
                     KeyCode::Char('c') | KeyCode::Char('C') if alt => {
                         if let Some(line) = matches.get(*selected) {
                             copy_to_clipboard_osc52(&line.text);
@@ -5133,6 +5230,31 @@ impl App {
                             do_save_code_block = Some((b.lang.clone(), b.body.clone()));
                         }
                     }
+                    KeyCode::Char('a') | KeyCode::Char('A') => {
+                        let root = active_root.as_deref();
+                        if let Some(anchor) = self
+                            .code_blocks
+                            .get(*selected)
+                            .and_then(|b| extract_first_anchor_from_block(&b.body, root))
+                        {
+                            do_inject_anchor = Some(anchor);
+                        } else {
+                            toast_msg = Some("当前代码块未检测到 file:line 或 URL 锚点".into());
+                        }
+                    }
+                    KeyCode::Char('g') | KeyCode::Char('G') => {
+                        let root = active_root.as_deref();
+                        if let Some((path, ln)) = self
+                            .code_blocks
+                            .get(*selected)
+                            .and_then(|b| extract_first_anchor_from_block(&b.body, root))
+                            .and_then(|a| a.file_location().map(|(p, l)| (p.to_string(), l)))
+                        {
+                            do_jump_diff_anchor = Some((path, ln));
+                        } else {
+                            toast_msg = Some("当前代码块未检测到可跳转的 file:line 文件锚点".into());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -5224,6 +5346,12 @@ impl App {
         }
         if let Some((line_no, text)) = do_inject_sb {
             self.inject_text_to_active(&text, &format!("第 {line_no} 行回滚输出"));
+        }
+        if let Some(anchor) = do_inject_anchor {
+            self.inject_output_anchor(&anchor);
+        }
+        if let Some((path, ln)) = do_jump_diff_anchor {
+            self.open_git_diff_modal_for_file(&path, ln);
         }
         if let Some(conv) = do_import_conv {
             self.import_conversation(conv);
@@ -5691,6 +5819,8 @@ impl App {
                         Some(13)
                     } else if in_rect(r.save_btn, mouse.column, mouse.row) {
                         Some(14)
+                    } else if in_rect(r.anchor_btn, mouse.column, mouse.row) {
+                        Some(15)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
                         Some(12)
                     } else {
@@ -5736,6 +5866,17 @@ impl App {
                             let title = code_block_snippet_title(&b.lang, &b.body);
                             let body = b.body.clone();
                             self.save_custom_snippet(&title, &body);
+                        }
+                    } else if in_rect(r.anchor_btn, mouse.column, mouse.row) {
+                        let root = self.active_session_root();
+                        if let Some(anchor) = self
+                            .code_blocks
+                            .get(selected)
+                            .and_then(|b| extract_first_anchor_from_block(&b.body, root.as_deref()))
+                        {
+                            self.inject_output_anchor(&anchor);
+                        } else {
+                            self.set_toast("当前代码块未检测到 file:line 或 URL 锚点");
                         }
                     } else if in_rect(r.list, mouse.column, mouse.row) {
                         let idx = scroll + (mouse.row - r.list.y) as usize;
@@ -7204,21 +7345,27 @@ impl App {
             return;
         }
 
-        // -2. ScrollbackSearch mouse hover, click, inject/copy button, scroll
+        // -2. ScrollbackSearch mouse hover, click, anchor filter/diff/@inject/copy button, scroll
         if let ModalState::ScrollbackSearch {
             ref query,
+            only_anchors,
             selected,
             scroll,
             hover_target,
         } = self.modal
         {
             let query_owned = query.clone();
+            let root = self.active_session_root();
             let r = scrollback_modal_rects(self.last_frame);
-            let matches: Vec<ScrollbackLine> =
-                search_scrollback_lines(&self.scrollback_cache, &query_owned)
-                    .into_iter()
-                    .cloned()
-                    .collect();
+            let matches: Vec<ScrollbackLine> = filter_scrollback_lines(
+                &self.scrollback_cache,
+                &query_owned,
+                only_anchors,
+                root.as_deref(),
+            )
+            .into_iter()
+            .cloned()
+            .collect();
             let len = matches.len();
             let list_h = (r.list.height as usize).max(1);
             match mouse.kind {
@@ -7227,6 +7374,12 @@ impl App {
                         Some(10)
                     } else if in_rect(r.inject_btn, mouse.column, mouse.row) {
                         Some(11)
+                    } else if in_rect(r.anchor_inject_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else if in_rect(r.diff_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(r.anchor_filter_btn, mouse.column, mouse.row) {
+                        Some(14)
                     } else {
                         None
                     };
@@ -7240,6 +7393,7 @@ impl App {
                     if next_sel != selected || next_hover != hover_target {
                         self.modal = ModalState::ScrollbackSearch {
                             query: query_owned,
+                            only_anchors,
                             selected: next_sel,
                             scroll,
                             hover_target: next_hover,
@@ -7247,7 +7401,34 @@ impl App {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(r.copy_btn, mouse.column, mouse.row) {
+                    if in_rect(r.anchor_filter_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::ScrollbackSearch {
+                            query: query_owned,
+                            only_anchors: !only_anchors,
+                            selected: 0,
+                            scroll: 0,
+                            hover_target,
+                        };
+                    } else if in_rect(r.diff_btn, mouse.column, mouse.row) {
+                        if let Some((path, ln)) = matches
+                            .get(selected.min(len.saturating_sub(1)))
+                            .and_then(|line| extract_first_anchor_from_line(line, root.as_deref()))
+                            .and_then(|a| a.file_location().map(|(p, l)| (p.to_string(), l)))
+                        {
+                            self.open_git_diff_modal_for_file(&path, ln);
+                        } else {
+                            self.set_toast("当前行未检测到可跳转的 file:line 文件锚点");
+                        }
+                    } else if in_rect(r.anchor_inject_btn, mouse.column, mouse.row) {
+                        if let Some(anchor) = matches
+                            .get(selected.min(len.saturating_sub(1)))
+                            .and_then(|line| extract_first_anchor_from_line(line, root.as_deref()))
+                        {
+                            self.inject_output_anchor(&anchor);
+                        } else {
+                            self.set_toast("当前行未检测到 file:line 或 OSC 8 链接锚点");
+                        }
+                    } else if in_rect(r.copy_btn, mouse.column, mouse.row) {
                         if let Some(line) = matches.get(selected.min(len.saturating_sub(1))) {
                             copy_to_clipboard_osc52(&line.text);
                             self.set_toast(format!("已复制第 {} 行输出", line.line_no));
@@ -7273,6 +7454,7 @@ impl App {
                         let ns = scroll - 1;
                         self.modal = ModalState::ScrollbackSearch {
                             query: query_owned,
+                            only_anchors,
                             selected: selected.min(ns + list_h - 1),
                             scroll: ns,
                             hover_target,
@@ -7283,6 +7465,7 @@ impl App {
                     let ns = scroll + 1;
                     self.modal = ModalState::ScrollbackSearch {
                         query: query_owned,
+                        only_anchors,
                         selected: selected.max(ns),
                         scroll: ns,
                         hover_target,
