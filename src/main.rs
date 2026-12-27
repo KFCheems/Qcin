@@ -1995,6 +1995,59 @@ impl App {
         }
     }
 
+    fn split_compare_swarm_target(&mut self, target: &SwarmTarget) {
+        match *target {
+            SwarmTarget::Managed(idx) => {
+                self.modal = ModalState::None;
+                self.open_session_in_split(idx);
+                if self.split_session_index() == Some(idx) {
+                    self.ensure_session_running(idx, false);
+                    self.resize_active_pty();
+                }
+            }
+            SwarmTarget::External { .. } => {
+                self.set_toast("外部进程不受 Qcin 托管，请先按 Enter 接管后再分屏对比");
+            }
+        }
+    }
+
+    fn handoff_swarm_target_output(&mut self, target: &SwarmTarget) {
+        match *target {
+            SwarmTarget::Managed(idx) => {
+                let Some((title, harness, lines)) = self.sessions.get(idx).map(|item| {
+                    let lines = item
+                        .runtime
+                        .as_ref()
+                        .map(|rt| rt.capture_recent_output_tail(80))
+                        .unwrap_or_default();
+                    (
+                        item.meta.display_title().to_string(),
+                        item.meta.harness.clone(),
+                        lines,
+                    )
+                }) else {
+                    self.set_toast("目标 Agent 会话不存在");
+                    return;
+                };
+                let Some((prompt, count)) =
+                    session::format_agent_handoff_prompt(&title, &harness, &lines)
+                else {
+                    self.set_toast(format!("Agent「{title}」当前暂无可注入的输出"));
+                    return;
+                };
+                self.modal = ModalState::None;
+                self.focus = FocusPane::Main;
+                self.inject_text_to_active(
+                    &prompt,
+                    &format!("Agent「{title}」输出 {count} 行（未自动回车）"),
+                );
+            }
+            SwarmTarget::External { .. } => {
+                self.set_toast("外部进程输出不可读取，请先按 Enter 接管目录");
+            }
+        }
+    }
+
     fn refresh_media_candidates(&mut self) {
         let (session_dir, screen_text) = if let Some(idx) = self.active_session_index() {
             if let Some(item) = self.sessions.get(idx) {
@@ -3862,6 +3915,8 @@ impl App {
         let mut do_delete: Option<usize> = None;
         let mut save_sm: Option<SettingsModal> = None;
         let mut do_takeover: Option<SwarmTarget> = None;
+        let mut do_split_swarm: Option<SwarmTarget> = None;
+        let mut do_handoff_swarm: Option<SwarmTarget> = None;
         let mut do_sleep_idx: Option<usize> = None;
         let mut do_refresh_swarm = false;
         let mut do_refresh_media = false;
@@ -3909,7 +3964,7 @@ impl App {
         let palette_list_h = palette_modal_rects(self.last_frame).2.height.max(1) as usize;
         let sb_list_h = scrollback_modal_rects(self.last_frame).list.height.max(1) as usize;
         let imp_list_h = import_modal_rects(self.last_frame).3.height.max(1) as usize;
-        let swarm_list_h = swarm_modal_rects(self.last_frame).2.height.max(1) as usize;
+        let swarm_list_h = swarm_modal_rects(self.last_frame).list.height.max(1) as usize;
         let media_list_h = media_modal_rects(self.last_frame).list.height.max(1) as usize;
         let gd_rects = git_diff_modal_rects(self.last_frame);
         let gd_list_h = gd_rects.list.height.max(1) as usize;
@@ -4490,6 +4545,20 @@ impl App {
                             do_takeover = Some(entry.target.clone());
                         } else {
                             toast_msg = Some("当前筛选下暂无可接管的 Agent".to_string());
+                        }
+                    }
+                    KeyCode::Char('v') | KeyCode::Char('V') => {
+                        if let Some(entry) = matches.get(*selected) {
+                            do_split_swarm = Some(entry.target.clone());
+                        } else {
+                            toast_msg = Some("当前筛选下暂无可分屏对比的 Agent".to_string());
+                        }
+                    }
+                    KeyCode::Char('i') | KeyCode::Char('I') => {
+                        if let Some(entry) = matches.get(*selected) {
+                            do_handoff_swarm = Some(entry.target.clone());
+                        } else {
+                            toast_msg = Some("当前筛选下暂无可注入输出的 Agent".to_string());
                         }
                     }
                     KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -5590,6 +5659,12 @@ impl App {
         if let Some(target) = do_takeover {
             self.takeover_swarm_target(target);
         }
+        if let Some(target) = do_split_swarm {
+            self.split_compare_swarm_target(&target);
+        }
+        if let Some(target) = do_handoff_swarm {
+            self.handoff_swarm_target_output(&target);
+        }
         if let Some(idx) = do_sleep_idx {
             if self.sleep_session(idx) {
                 self.refresh_swarm_entries();
@@ -5827,8 +5902,16 @@ impl App {
             hover_target,
         } = self.modal
         {
-            let (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn) =
-                swarm_modal_rects(self.last_frame);
+            let ui::SwarmModalRects {
+                modal,
+                pills,
+                list: list_rect,
+                takeover_btn,
+                split_btn,
+                handoff_btn,
+                refresh_btn,
+                close_btn,
+            } = swarm_modal_rects(self.last_frame);
             let matches: Vec<SwarmEntry> = filter_swarm_entries(&self.swarm_entries, filter)
                 .into_iter()
                 .cloned()
@@ -5847,6 +5930,10 @@ impl App {
                     if next_hover.is_none() {
                         if in_rect(takeover_btn, mouse.column, mouse.row) {
                             next_hover = Some(10);
+                        } else if in_rect(split_btn, mouse.column, mouse.row) {
+                            next_hover = Some(13);
+                        } else if in_rect(handoff_btn, mouse.column, mouse.row) {
+                            next_hover = Some(14);
                         } else if in_rect(refresh_btn, mouse.column, mouse.row) {
                             next_hover = Some(11);
                         } else if in_rect(close_btn, mouse.column, mouse.row) {
@@ -5894,6 +5981,14 @@ impl App {
                     } else if in_rect(takeover_btn, mouse.column, mouse.row) {
                         if let Some(entry) = matches.get(selected.min(len.saturating_sub(1))) {
                             self.takeover_swarm_target(entry.target.clone());
+                        }
+                    } else if in_rect(split_btn, mouse.column, mouse.row) {
+                        if let Some(entry) = matches.get(selected.min(len.saturating_sub(1))) {
+                            self.split_compare_swarm_target(&entry.target);
+                        }
+                    } else if in_rect(handoff_btn, mouse.column, mouse.row) {
+                        if let Some(entry) = matches.get(selected.min(len.saturating_sub(1))) {
+                            self.handoff_swarm_target_output(&entry.target);
                         }
                     } else if in_rect(list_rect, mouse.column, mouse.row) {
                         let idx = scroll + (mouse.row - list_rect.y) as usize;

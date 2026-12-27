@@ -547,7 +547,7 @@ pub enum ModalState {
         filter: usize,
         selected: usize,
         scroll: usize,
-        /// Some(0..=3) = filter pill, Some(10) = takeover btn, Some(11) = refresh btn, Some(12) = close btn
+        /// Some(0..=3) = filter pill, Some(10) = takeover btn, Some(11) = refresh btn, Some(12) = close btn, Some(13) = split btn, Some(14) = handoff btn
         hover_target: Option<u8>,
     },
     MediaPreview {
@@ -2478,7 +2478,18 @@ pub fn dormant_wake_btn_rect(pty_area: Rect) -> Rect {
     Rect::new(btn_x, btn_y, btn_w, 1)
 }
 
-pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rect) {
+pub struct SwarmModalRects {
+    pub modal: Rect,
+    pub pills: [Rect; 4],
+    pub list: Rect,
+    pub takeover_btn: Rect,
+    pub split_btn: Rect,
+    pub handoff_btn: Rect,
+    pub refresh_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn swarm_modal_rects(frame: Rect) -> SwarmModalRects {
     let modal = centered_rect(84, 78, frame);
     let modal_right = modal.x.saturating_add(modal.width);
     let modal_bottom = modal.y.saturating_add(modal.height);
@@ -2498,7 +2509,7 @@ pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rec
     }
     let list_y = modal.y.saturating_add(3).min(modal_bottom);
     let list_h = modal_bottom.saturating_sub(list_y.saturating_add(3));
-    let list_rect = Rect::new(inner_x, list_y, inner_w, list_h);
+    let list = Rect::new(inner_x, list_y, inner_w, list_h);
     let btn_y = modal
         .y
         .saturating_add(modal.height.saturating_sub(2))
@@ -2518,15 +2529,35 @@ pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rec
 
     let left_limit = close_x.saturating_sub(1);
     let takeover_x = inner_x.saturating_add(1).min(left_limit);
-    let takeover_w = 16.min(left_limit.saturating_sub(takeover_x));
+    let takeover_w = 12.min(left_limit.saturating_sub(takeover_x));
     let takeover_btn = Rect::new(
         takeover_x,
         btn_y,
         takeover_w,
         if takeover_w > 0 { btn_h } else { 0 },
     );
-    let refresh_x = takeover_x
-        .saturating_add(takeover_w.saturating_add(2))
+    let split_x = takeover_x
+        .saturating_add(takeover_w.saturating_add(1))
+        .min(left_limit);
+    let split_w = 12.min(left_limit.saturating_sub(split_x));
+    let split_btn = Rect::new(
+        split_x,
+        btn_y,
+        split_w,
+        if split_w > 0 { btn_h } else { 0 },
+    );
+    let handoff_x = split_x
+        .saturating_add(split_w.saturating_add(1))
+        .min(left_limit);
+    let handoff_w = 12.min(left_limit.saturating_sub(handoff_x));
+    let handoff_btn = Rect::new(
+        handoff_x,
+        btn_y,
+        handoff_w,
+        if handoff_w > 0 { btn_h } else { 0 },
+    );
+    let refresh_x = handoff_x
+        .saturating_add(handoff_w.saturating_add(1))
         .min(left_limit);
     let refresh_w = 12.min(left_limit.saturating_sub(refresh_x));
     let refresh_btn = Rect::new(
@@ -2535,7 +2566,16 @@ pub fn swarm_modal_rects(frame: Rect) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rec
         refresh_w,
         if refresh_w > 0 { btn_h } else { 0 },
     );
-    (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn)
+    SwarmModalRects {
+        modal,
+        pills,
+        list,
+        takeover_btn,
+        split_btn,
+        handoff_btn,
+        refresh_btn,
+        close_btn,
+    }
 }
 
 pub struct MediaModalRects {
@@ -7499,8 +7539,16 @@ fn draw_swarm_modal(
     scroll: usize,
     hover_target: Option<u8>,
 ) {
-    let (modal, pills, list_rect, takeover_btn, refresh_btn, close_btn) =
-        swarm_modal_rects(frame.area());
+    let SwarmModalRects {
+        modal,
+        pills,
+        list: list_rect,
+        takeover_btn,
+        split_btn,
+        handoff_btn,
+        refresh_btn,
+        close_btn,
+    } = swarm_modal_rects(frame.area());
     frame.render_widget(Clear, modal);
 
     let working_n = entries
@@ -7601,37 +7649,69 @@ fn draw_swarm_modal(
     frame.render_widget(Paragraph::new(lines), list_rect);
 
     let tk_hover = hover_target == Some(10);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↵ 一键接管 ] ",
-            Style::default()
-                .fg(pal().bg_panel)
-                .bg(if tk_hover { pal().accent_cyan } else { pal().status_working })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        takeover_btn,
-    );
+    if takeover_btn.width > 0 && takeover_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↵ 接管 ] ",
+                Style::default()
+                    .fg(pal().bg_panel)
+                    .bg(if tk_hover { pal().accent_cyan } else { pal().status_working })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            takeover_btn,
+        );
+    }
+    let sp_hover = hover_target == Some(13);
+    if split_btn.width > 0 && split_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ v 分屏 ] ",
+                Style::default()
+                    .fg(if sp_hover { pal().bg_panel } else { pal().accent_cyan })
+                    .bg(if sp_hover { pal().accent_cyan } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            split_btn,
+        );
+    }
+    let ho_hover = hover_target == Some(14);
+    if handoff_btn.width > 0 && handoff_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ i 注入 ] ",
+                Style::default()
+                    .fg(if ho_hover { pal().bg_panel } else { pal().accent_violet })
+                    .bg(if ho_hover { pal().accent_violet } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            handoff_btn,
+        );
+    }
     let rf_hover = hover_target == Some(11);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ↻ 刷新 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
-                .add_modifier(Modifier::BOLD),
-        ))),
-        refresh_btn,
-    );
+    if refresh_btn.width > 0 && refresh_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ↻ 刷新 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if rf_hover { pal().accent_violet } else { pal().bg_selected })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            refresh_btn,
+        );
+    }
     let cl_hover = hover_target == Some(12);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " [ ✕ 关闭 ] ",
-            Style::default()
-                .fg(pal().text_main)
-                .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
-        ))),
-        close_btn,
-    );
+    if close_btn.width > 0 && close_btn.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [ ✕ 关闭 ] ",
+                Style::default()
+                    .fg(pal().text_main)
+                    .bg(if cl_hover { pal().accent_pink } else { pal().bg_selected }),
+            ))),
+            close_btn,
+        );
+    }
 }
 
 fn draw_media_modal(
@@ -10532,8 +10612,8 @@ mod tests {
             assert!(rn.x + rn.width <= w && rn.y + rn.height <= h);
             let (hp, _, _) = help_modal_rects(frame);
             assert!(hp.x + hp.width <= w && hp.y + hp.height <= h);
-            let (sw, _, _, _, _, _) = swarm_modal_rects(frame);
-            assert!(sw.x + sw.width <= w && sw.y + sw.height <= h);
+            let sw = swarm_modal_rects(frame);
+            assert!(sw.modal.x + sw.modal.width <= w && sw.modal.y + sw.modal.height <= h);
             let md = media_modal_rects(frame);
             assert!(md.modal.x + md.modal.width <= w && md.modal.y + md.modal.height <= h);
             let br = broadcast_modal_rects(frame);
@@ -11071,11 +11151,22 @@ mod tests {
             assert_row_no_overlap("import_list", w, h, &[il]);
             assert_row_no_overlap("import_btns", w, h, &[ib, ic]);
 
-            let (sm, sp, sl, st, sr, sc) = swarm_modal_rects(f);
-            assert_row_no_overlap("swarm_modal", w, h, &[sm]);
-            assert_row_no_overlap("swarm_pills", w, h, &sp);
-            assert_row_no_overlap("swarm_list", w, h, &[sl]);
-            assert_row_no_overlap("swarm_btns", w, h, &[st, sr, sc]);
+            let sm = swarm_modal_rects(f);
+            assert_row_no_overlap("swarm_modal", w, h, &[sm.modal]);
+            assert_row_no_overlap("swarm_pills", w, h, &sm.pills);
+            assert_row_no_overlap("swarm_list", w, h, &[sm.list]);
+            assert_row_no_overlap(
+                "swarm_btns",
+                w,
+                h,
+                &[
+                    sm.takeover_btn,
+                    sm.split_btn,
+                    sm.handoff_btn,
+                    sm.refresh_btn,
+                    sm.close_btn,
+                ],
+            );
 
             let (am, ai, al, aa, ac) = attach_folder_modal_rects(f);
             assert_row_no_overlap("attach_modal", w, h, &[am]);

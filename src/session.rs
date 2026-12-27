@@ -748,6 +748,27 @@ pub fn format_subshell_inject_prompt(
     Some((prompt, count))
 }
 
+/// Format another managed Agent's recent output tail into a bounded Markdown handoff prompt
+/// for cross-Agent injection (`Alt+M` -> `i` / `[ i 注入 ]`).
+pub fn format_agent_handoff_prompt(
+    title: &str,
+    harness: &str,
+    lines: &[String],
+) -> Option<(String, usize)> {
+    const MAX_HANDOFF_LINES: usize = 60;
+    const MAX_HANDOFF_BYTES: usize = 4096;
+    let (tail, count) = format_subshell_output_tail(lines, MAX_HANDOFF_LINES, MAX_HANDOFF_BYTES)?;
+    let title = title.trim();
+    let harness = harness.trim();
+    let header = match (title.is_empty(), harness.is_empty()) {
+        (false, false) => format!("以下是 Agent「{title}」（{harness}）的最新输出，请结合上下文继续处理："),
+        (false, true) => format!("以下是 Agent「{title}」的最新输出，请结合上下文继续处理："),
+        (true, _) => "以下是另一位 Agent 的最新输出，请结合上下文继续处理：".to_string(),
+    };
+    let prompt = format!("{header}\n```text\n{tail}\n```\n");
+    Some((prompt, count))
+}
+
 pub fn extract_screen_tail_lines(screen: &vt100::Screen, max_non_empty: usize) -> Vec<String> {
     let (rows, cols) = screen.size();
     if rows == 0 || cols == 0 || max_non_empty == 0 {
@@ -4229,5 +4250,31 @@ mod tests {
         assert_eq!(count, 2);
         assert!(prompt.contains("Alt+T · ~/qcin"));
         assert!(prompt.contains("```text\ncargo test\nFAILED: test_foo\n```"));
+    }
+
+    #[test]
+    fn format_agent_handoff_prompt_formats_markdown_and_rejects_blank() {
+        assert!(format_agent_handoff_prompt("backend-fix", "codex", &["   ".into()]).is_none());
+        let lines: Vec<String> = vec![
+            "Found root cause in auth.rs:42".into(),
+            "Patch applied, 12 tests passed".into(),
+        ];
+        let (prompt, count) =
+            format_agent_handoff_prompt("backend-fix", "codex", &lines).unwrap();
+        assert_eq!(count, 2);
+        assert!(prompt.contains("Agent「backend-fix」（codex）"));
+        assert!(prompt.contains("```text\nFound root cause in auth.rs:42\nPatch applied, 12 tests passed\n```"));
+    }
+
+    #[test]
+    fn format_agent_handoff_prompt_handles_empty_harness_and_utf8_truncation() {
+        let lines: Vec<String> = (0..120)
+            .map(|i| format!("第{i}行：这是跨 Agent 交接的长输出内容用于测试 UTF-8 截断安全性"))
+            .collect();
+        let (prompt, count) = format_agent_handoff_prompt("前端审查", "", &lines).unwrap();
+        assert!(count > 0 && count <= 60);
+        assert!(prompt.contains("Agent「前端审查」的最新输出"));
+        assert!(prompt.contains("... (前文已截断)"));
+        assert!(prompt.len() < 4600);
     }
 }
