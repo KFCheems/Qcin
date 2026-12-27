@@ -824,6 +824,112 @@ pub fn find_diff_scroll_for_line(diff_lines: &[String], target_line: usize) -> u
     best_hunk_idx.map_or(0, |(idx, _)| idx)
 }
 
+/// Parse the 1-based new-file starting line from a unified diff hunk header (`@@ -a,b +c,d @@`).
+fn parse_hunk_new_start(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("@@ ")?;
+    let plus_pos = rest.find('+')?;
+    let after_plus = &rest[plus_pos + 1..];
+    let digit_len = after_plus
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digit_len == 0 {
+        return None;
+    }
+    after_plus[..digit_len].parse::<usize>().ok()
+}
+
+/// Extract the active diff hunk at `diff_scroll` and format a ready-to-edit code review prompt
+/// referencing `@file:line` with a bounded fenced `diff` block (<= 60 lines, <= 4096 bytes).
+/// Returns `(prompt, new_file_start_line)` or `None` when there is no reviewable diff content.
+pub fn extract_active_hunk_review_prompt(
+    target_label: &str,
+    diff_lines: &[String],
+    diff_scroll: usize,
+) -> Option<(String, Option<usize>)> {
+    const MAX_HUNK_REVIEW_LINES: usize = 60;
+    const MAX_HUNK_REVIEW_BYTES: usize = 4096;
+
+    let label = target_label.trim();
+    if label.is_empty() || diff_lines.is_empty() {
+        return None;
+    }
+
+    let hunks = git_diff_hunk_offsets(diff_lines);
+    let (start_idx, new_start, resolved_file, is_hunk_mode) = if !hunks.is_empty() {
+        let hunk_start = hunks
+            .iter()
+            .copied()
+            .rfind(|&offset| offset <= diff_scroll)
+            .unwrap_or(hunks[0]);
+        let new_line = parse_hunk_new_start(&diff_lines[hunk_start]);
+        let file_from_header = diff_lines[..hunk_start]
+            .iter()
+            .rev()
+            .find_map(|l| l.strip_prefix("+++ b/").or_else(|| l.strip_prefix("+++ ")))
+            .filter(|p| !p.is_empty() && *p != "/dev/null");
+        (hunk_start, new_line, file_from_header, true)
+    } else {
+        if diff_lines.len() == 1 && diff_lines[0].trim_start().starts_with('(') {
+            return None;
+        }
+        let start = diff_scroll.min(diff_lines.len().saturating_sub(1));
+        (start, None, None, false)
+    };
+
+    let mut body = String::with_capacity(512);
+    let mut truncated = false;
+
+    for (lines_taken, (idx, line)) in diff_lines.iter().enumerate().skip(start_idx).enumerate() {
+        if is_hunk_mode && idx > start_idx && (line.starts_with("@@") || line.starts_with("diff --git ")) {
+            break;
+        }
+        if lines_taken >= MAX_HUNK_REVIEW_LINES {
+            truncated = true;
+            break;
+        }
+        let add_len = line.len() + usize::from(!body.is_empty());
+        if body.len().saturating_add(add_len) > MAX_HUNK_REVIEW_BYTES {
+            if body.is_empty() {
+                let mut end = MAX_HUNK_REVIEW_BYTES.min(line.len());
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                body.push_str(&line[..end]);
+            }
+            truncated = true;
+            break;
+        }
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(line);
+    }
+
+    if body.trim().is_empty() {
+        return None;
+    }
+    if truncated {
+        body.push_str("\n... (已截断)");
+    }
+
+    let anchor_target = resolved_file.unwrap_or(label);
+    let anchor = match new_start {
+        Some(ln) if ln > 0 => format!("@{anchor_target}:{ln}"),
+        _ => format!("@{anchor_target}"),
+    };
+    let context_suffix = if resolved_file.is_some_and(|f| f != label) {
+        format!(" ({label})")
+    } else {
+        String::new()
+    };
+
+    let prompt = format!(
+        "请审查以下变更（{anchor}{context_suffix}）：\n```diff\n{body}\n```\n请指出潜在问题与改进建议："
+    );
+    Some((prompt, new_start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1223,5 +1329,67 @@ badline
         assert_eq!(find_diff_scroll_for_line(&lines, 51), 6);
         assert_eq!(find_diff_scroll_for_line(&lines, 92), 9);
         assert_eq!(find_diff_scroll_for_line(&[], 10), 0);
+    }
+
+    #[test]
+    fn extract_active_hunk_review_prompt_selects_active_hunk_and_resolves_commit_file() {
+        let lines: Vec<String> = vec![
+            "commit a1b2c3d".into(),
+            "diff --git a/src/ui.rs b/src/ui.rs".into(),
+            "--- a/src/ui.rs".into(),
+            "+++ b/src/ui.rs".into(),
+            "@@ -10,2 +10,3 @@ fn a()".into(),
+            " line1".into(),
+            "+added_a".into(),
+            "@@ -50,2 +51,3 @@ fn b()".into(),
+            " line2".into(),
+            "-old_b".into(),
+            "+new_b".into(),
+            "diff --git a/src/main.rs b/src/main.rs".into(),
+            "--- a/src/main.rs".into(),
+            "+++ b/src/main.rs".into(),
+            "@@ -100,1 +105,2 @@ fn c()".into(),
+            "+added_c".into(),
+        ];
+
+        // Scroll inside second hunk of src/ui.rs -> picks hunk 2 with line 51
+        let (prompt, line) = extract_active_hunk_review_prompt("src/ui.rs", &lines, 9).unwrap();
+        assert_eq!(line, Some(51));
+        assert!(prompt.contains("@src/ui.rs:51"));
+        assert!(prompt.contains("+new_b"));
+        assert!(!prompt.contains("+added_a"));
+        assert!(!prompt.contains("+added_c"));
+
+        // Commit log mode: label is "commit a1b2c3d", scroll at second file hunk -> resolves @src/main.rs:105 (commit a1b2c3d)
+        let (commit_prompt, commit_line) =
+            extract_active_hunk_review_prompt("commit a1b2c3d", &lines, 15).unwrap();
+        assert_eq!(commit_line, Some(105));
+        assert!(commit_prompt.contains("@src/main.rs:105 (commit a1b2c3d)"));
+        assert!(commit_prompt.contains("+added_c"));
+    }
+
+    #[test]
+    fn extract_active_hunk_review_prompt_handles_truncation_cjk_and_untracked_fallback() {
+        // Placeholder single-line message returns None
+        assert!(extract_active_hunk_review_prompt("a.rs", &["(无差异)".into()], 0).is_none());
+        assert!(extract_active_hunk_review_prompt("", &["+hi".into()], 0).is_none());
+
+        // Untracked preview without @@ hunk header falls back cleanly
+        let untracked: Vec<String> = vec!["+fn 中文测试() {}".into(), "+println!(\"🚀\");".into()];
+        let (u_prompt, u_line) =
+            extract_active_hunk_review_prompt("src/new.rs", &untracked, 0).unwrap();
+        assert_eq!(u_line, None);
+        assert!(u_prompt.contains("@src/new.rs"));
+        assert!(u_prompt.contains("中文测试"));
+
+        // Oversized hunk with CJK + Emoji truncates safely within budget without UTF-8 panic
+        let mut huge: Vec<String> = vec!["@@ -1,1 +1,100 @@".into()];
+        for i in 0..90 {
+            huge.push(format!("+第{i}行：超长中文变更块压测内容 🚀 0123456789abcdef0123456789abcdef"));
+        }
+        let (h_prompt, h_line) = extract_active_hunk_review_prompt("big.rs", &huge, 0).unwrap();
+        assert_eq!(h_line, Some(1));
+        assert!(h_prompt.contains("已截断"));
+        assert!(h_prompt.len() <= 4500);
     }
 }

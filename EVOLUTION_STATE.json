@@ -1,8 +1,8 @@
 {
-  "round_count": 48,
+  "round_count": 49,
   "version": "0.5.23",
-  "binary_bytes": 5217680,
-  "test_count": 132,
-  "last_mode": "redteam",
-  "last_updated": "2026-12-27T13:42:32+08:00"
+  "binary_bytes": 5223120,
+  "test_count": 134,
+  "last_mode": "evolution",
+  "last_updated": "2026-12-27T14:16:24+08:00"
 }

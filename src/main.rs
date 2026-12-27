@@ -2277,7 +2277,16 @@ impl App {
     fn inject_text_to_active(&mut self, text: &str, label: &str) {
         if let ActiveView::Session(idx) = self.active_view {
             if let Some(rt) = self.sessions.get(idx).and_then(|s| s.runtime.as_ref()) {
-                rt.write_bytes(text.as_bytes());
+                if text.contains('\n') {
+                    let safe = text.replace("\x1b[201~", "");
+                    let mut payload = Vec::with_capacity(safe.len() + 16);
+                    payload.extend_from_slice(b"\x1b[200~");
+                    payload.extend_from_slice(safe.as_bytes());
+                    payload.extend_from_slice(b"\x1b[201~");
+                    rt.write_bytes(&payload);
+                } else {
+                    rt.write_bytes(text.as_bytes());
+                }
                 self.focus = FocusPane::Main;
                 self.set_toast(format!("已注入到对话: {label}"));
                 return;
@@ -2718,6 +2727,35 @@ impl App {
             return;
         };
         self.inject_rel_file_ref(&rel);
+    }
+
+    fn inject_active_git_hunk_review(&mut self, selected: usize, diff_scroll: usize, log_mode: bool) {
+        let target_label = if log_mode {
+            let Some(c) = self.git_commits.get(selected) else {
+                self.set_toast("当前无选中提交");
+                return;
+            };
+            format!("commit {}", c.short_sha)
+        } else {
+            let Some(f) = self.git_diff.files.get(selected) else {
+                self.set_toast("当前无选中变更文件");
+                return;
+            };
+            f.path.clone()
+        };
+        let Some((prompt, line)) = gitdiff::extract_active_hunk_review_prompt(
+            &target_label,
+            &self.git_diff_lines,
+            diff_scroll,
+        ) else {
+            self.set_toast("当前文件暂无可审查的差异块");
+            return;
+        };
+        let label = match line {
+            Some(ln) if ln > 0 => format!("评审 {target_label}:{ln}（未自动回车）"),
+            _ => format!("评审 {target_label}（未自动回车）"),
+        };
+        self.inject_text_to_active(&prompt, &label);
     }
 
     fn open_file_picker_modal(&mut self) {
@@ -3733,6 +3771,7 @@ impl App {
         let mut do_load_git_diff_idx: Option<usize> = None;
         let mut do_copy_git_diff_idx: Option<usize> = None;
         let mut do_inject_git_diff_idx: Option<usize> = None;
+        let mut do_review_git_hunk: Option<(usize, usize, bool)> = None;
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
         let mut do_commit_git_diff: Option<String> = None;
@@ -4535,6 +4574,10 @@ impl App {
                             if let Some(prev) = prev_hunk_scroll(&hunks, *diff_scroll, max_diff_scroll) {
                                 *diff_scroll = prev;
                             }
+                        }
+                        KeyCode::Char('h') | KeyCode::Char('H') if !alt && len > 0 => {
+                            do_review_git_hunk = Some((*selected, *diff_scroll, is_log));
+                            next_modal = Some(ModalState::None);
                         }
                         KeyCode::Char('A') if !is_log && !self.git_diff.files.is_empty() => {
                             let all_rels: Vec<String> = self
@@ -5511,6 +5554,9 @@ impl App {
         }
         if let Some(idx) = do_inject_git_diff_idx {
             self.inject_git_diff_file_ref(idx);
+        }
+        if let Some((idx, scroll, is_log)) = do_review_git_hunk {
+            self.inject_active_git_hunk_review(idx, scroll, is_log);
         }
         if let Some(idx) = do_stage_git_diff_idx {
             self.toggle_stage_git_diff_file(idx);
@@ -6960,6 +7006,8 @@ impl App {
                         } else {
                             None
                         }
+                    } else if in_rect(gd.review_hunk_btn, mouse.column, mouse.row) {
+                        Some(21)
                     } else if in_rect(gd.prev_hunk_btn, mouse.column, mouse.row) {
                         Some(19)
                     } else if in_rect(gd.next_hunk_btn, mouse.column, mouse.row) {
@@ -7098,6 +7146,9 @@ impl App {
                                 self.git_diff.files.len()
                             ));
                         }
+                    } else if in_rect(gd.review_hunk_btn, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                        self.inject_active_git_hunk_review(selected, diff_scroll, log_mode);
                     } else if in_rect(gd.prev_hunk_btn, mouse.column, mouse.row) {
                         let hunks = git_diff_hunk_offsets(&self.git_diff_lines);
                         if let Some(prev) = prev_hunk_scroll(&hunks, diff_scroll, max_diff_scroll) {

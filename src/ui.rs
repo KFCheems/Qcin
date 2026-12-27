@@ -2567,6 +2567,7 @@ pub struct GitDiffModalRects {
     pub modal: Rect,
     pub list: Rect,
     pub diff_header: Rect,
+    pub review_hunk_btn: Rect,
     pub prev_hunk_btn: Rect,
     pub next_hunk_btn: Rect,
     pub diff: Rect,
@@ -2608,7 +2609,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         let diff_r = Rect::new(inner_x, bot_y, inner_w, bot_h);
         (list_r, diff_r)
     };
-    let (diff_header, prev_hunk_btn, next_hunk_btn, diff) = if raw_diff.height >= 3 && raw_diff.width > 0 {
+    let (diff_header, review_hunk_btn, prev_hunk_btn, next_hunk_btn, diff) = if raw_diff.height >= 3 && raw_diff.width > 0 {
         let hdr_y = raw_diff.y;
         let hdr_right = raw_diff.x.saturating_add(raw_diff.width);
         let next_w = 10.min(raw_diff.width);
@@ -2618,7 +2619,11 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         let prev_w = 10.min(prev_limit.saturating_sub(raw_diff.x));
         let prev_x = prev_limit.saturating_sub(prev_w).max(raw_diff.x);
         let prev_btn = Rect::new(prev_x, hdr_y, prev_w, if prev_w >= 6 { 1 } else { 0 });
-        let hdr_w = prev_x.saturating_sub(raw_diff.x).saturating_sub(1);
+        let review_limit = prev_x.saturating_sub(1).max(raw_diff.x);
+        let review_w = 12.min(review_limit.saturating_sub(raw_diff.x));
+        let review_x = review_limit.saturating_sub(review_w).max(raw_diff.x);
+        let review_btn = Rect::new(review_x, hdr_y, review_w, if review_w >= 8 { 1 } else { 0 });
+        let hdr_w = review_x.saturating_sub(raw_diff.x).saturating_sub(1);
         let hdr = Rect::new(raw_diff.x, hdr_y, hdr_w, if hdr_w > 0 { 1 } else { 0 });
         let body = Rect::new(
             raw_diff.x,
@@ -2626,9 +2631,9 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
             raw_diff.width,
             raw_diff.height.saturating_sub(1),
         );
-        (hdr, prev_btn, next_btn, body)
+        (hdr, review_btn, prev_btn, next_btn, body)
     } else {
-        (Rect::default(), Rect::default(), Rect::default(), raw_diff)
+        (Rect::default(), Rect::default(), Rect::default(), Rect::default(), raw_diff)
     };
     let btn_y = modal.y.saturating_add(modal.height.saturating_sub(2)).min(modal_bottom);
     let btn_h = if btn_y < modal_bottom { 1 } else { 0 };
@@ -2680,6 +2685,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         modal,
         list,
         diff_header,
+        review_hunk_btn,
         prev_hunk_btn,
         next_hunk_btn,
         diff,
@@ -7901,12 +7907,12 @@ fn draw_git_diff_modal(
     }
     frame.render_widget(Paragraph::new(list_lines), list_rect);
 
-    // Right/Bottom header: Hunk counter + clickable [▲ 上块] / [▼ 下块] navigation
+    // Right/Bottom header: Hunk counter + clickable [💬 评此块] / [▲ 上块] / [▼ 下块] navigation
     let hunks = crate::gitdiff::git_diff_hunk_offsets(diff_lines);
     if r.diff_header.height > 0 && r.diff_header.width > 0 {
         let hunk_info = match crate::gitdiff::active_hunk_index(&hunks, diff_scroll) {
-            Some((cur, total)) => format!(" Hunk {cur}/{total} · n/p 跳块 · A 全引变更"),
-            None => " n/p 跳块 · A 全引变更".to_string(),
+            Some((cur, total)) => format!(" Hunk {cur}/{total} · n/p 跳块 · h 评此块 · A 全引"),
+            None => " n/p 跳块 · h 评此块 · A 全引".to_string(),
         };
         let (hdr_trunc, _) = truncate_display_width(&hunk_info, r.diff_header.width as usize);
         frame.render_widget(
@@ -7919,6 +7925,29 @@ fn draw_git_diff_modal(
             )))
             .style(Style::default().bg(pal().bg_surface)),
             r.diff_header,
+        );
+    }
+    if r.review_hunk_btn.height > 0 && r.review_hunk_btn.width > 0 {
+        let rev_hover = hover_target == Some(21);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [💬 评此块] ",
+                Style::default()
+                    .fg(if rev_hover {
+                        pal().bg_panel
+                    } else if diff_lines.is_empty() {
+                        pal().text_muted
+                    } else {
+                        pal().accent_violet
+                    })
+                    .bg(if rev_hover {
+                        pal().accent_violet
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.review_hunk_btn,
         );
     }
     if r.prev_hunk_btn.height > 0 && r.prev_hunk_btn.width > 0 {
@@ -11013,7 +11042,13 @@ mod tests {
             check_row(
                 "git_diff_hunk_bar",
                 gd.modal,
-                &[gd.diff_header, gd.prev_hunk_btn, gd.next_hunk_btn, gd.diff],
+                &[
+                    gd.diff_header,
+                    gd.review_hunk_btn,
+                    gd.prev_hunk_btn,
+                    gd.next_hunk_btn,
+                    gd.diff,
+                ],
             );
             check_row(
                 "git_diff_btns",
