@@ -861,10 +861,35 @@ fn fuzzy_score(haystack: &str, needle: &str) -> Option<u8> {
     }
 }
 
+/// Record an executed command palette action in MRU order (most recent first, capped at 8).
+/// Skips volatile session-index jumps and `Quit`.
+pub fn record_palette_mru(mru: &mut Vec<PaletteAction>, action: PaletteAction) {
+    if matches!(action, PaletteAction::JumpSession(_) | PaletteAction::Quit) {
+        return;
+    }
+    if let Some(pos) = mru.iter().position(|a| *a == action) {
+        mru.remove(pos);
+    }
+    mru.insert(0, action);
+    if mru.len() > 8 {
+        mru.truncate(8);
+    }
+}
+
+#[cfg(test)]
 pub fn filter_palette_entries(
     sessions: &[SessionItem],
     active_session: Option<usize>,
     query: &str,
+) -> Vec<PaletteEntry> {
+    filter_palette_entries_with_mru(sessions, active_session, query, &[])
+}
+
+pub fn filter_palette_entries_with_mru(
+    sessions: &[SessionItem],
+    active_session: Option<usize>,
+    query: &str,
+    mru: &[PaletteAction],
 ) -> Vec<PaletteEntry> {
     let mut all: Vec<PaletteEntry> = vec![
         PaletteEntry {
@@ -1164,21 +1189,54 @@ pub fn filter_palette_entries(
 
     let q = query.trim();
     if q.is_empty() {
-        return all;
+        if mru.is_empty() {
+            return all;
+        }
+        let mut promoted: Vec<PaletteEntry> = Vec::with_capacity(all.len());
+        let mut used = vec![false; all.len()];
+        for &act in mru {
+            if let Some((idx, entry)) = all
+                .iter()
+                .enumerate()
+                .find(|(i, e)| !used[*i] && e.action == act)
+            {
+                used[idx] = true;
+                let mut e = entry.clone();
+                e.category = "最近";
+                promoted.push(e);
+            }
+        }
+        for (i, entry) in all.into_iter().enumerate() {
+            if !used[i] {
+                promoted.push(entry);
+            }
+        }
+        return promoted;
     }
 
-    let mut scored: Vec<(u8, usize, PaletteEntry)> = all
+    let mut scored: Vec<(u8, usize, usize, PaletteEntry)> = all
         .into_iter()
         .enumerate()
-        .filter_map(|(ord, entry)| {
+        .filter_map(|(ord, mut entry)| {
             let combined = format!("{} {} {}", entry.label, entry.hint, entry.category);
             let score = fuzzy_score(&entry.label, q)
                 .or_else(|| fuzzy_score(&combined, q))?;
-            Some((score, ord, entry))
+            let mru_rank = mru
+                .iter()
+                .position(|a| *a == entry.action)
+                .inspect(|_| {
+                    entry.category = "最近";
+                })
+                .unwrap_or(usize::MAX);
+            Some((score, mru_rank, ord, entry))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().map(|(_, _, e)| e).collect()
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    scored.into_iter().map(|(_, _, _, e)| e).collect()
 }
 
 /// Fuzzy-filter and rank project file paths, prioritizing exact basename matches over path matches.
@@ -1853,6 +1911,7 @@ pub struct RenderState<'a> {
     pub git_diff_lines: &'a [String],
     pub dir_candidates: &'a [DirCandidate],
     pub project_files: &'a [String],
+    pub recent_palette_actions: &'a [PaletteAction],
     pub snippets: &'a [PromptSnippet],
     pub custom_snippets: &'a [PromptSnippet],
     pub code_blocks: &'a [ExtractedCodeBlock],
@@ -3453,6 +3512,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 state.sessions,
                 active_session,
+                state.recent_palette_actions,
                 query,
                 *selected,
                 *scroll,
@@ -6644,10 +6704,12 @@ fn draw_changelog_modal(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_command_palette(
     frame: &mut Frame,
     sessions: &[SessionItem],
     active_session: Option<usize>,
+    recent_actions: &[PaletteAction],
     query: &str,
     selected: usize,
     scroll: usize,
@@ -6655,7 +6717,7 @@ fn draw_command_palette(
     let (modal, input_rect, list_rect) = palette_modal_rects(frame.area());
     frame.render_widget(Clear, modal);
 
-    let entries = filter_palette_entries(sessions, active_session, query);
+    let entries = filter_palette_entries_with_mru(sessions, active_session, query, recent_actions);
     let total = entries.len();
     let block = modal_block(
         Span::styled(
@@ -6677,7 +6739,7 @@ fn draw_command_palette(
                 .add_modifier(Modifier::BOLD),
         ),
         if query.is_empty() {
-            Span::styled("输入命令或会话关键词...", Style::default().fg(pal().text_muted))
+            Span::styled("输入命令或会话关键词（Ctrl+U 清空 · Alt+P 关闭）...", Style::default().fg(pal().text_muted))
         } else {
             Span::styled(query, Style::default().fg(pal().text_main))
         },
@@ -6711,7 +6773,8 @@ fn draw_command_palette(
             pal().bg_modal()
         };
         let cat_fg = match entry.category {
-            "当前" => pal().status_working,
+            "最近" => pal().status_working,
+            "当前" => pal().accent_cyan,
             "会话" => pal().accent_violet,
             _ => pal().accent_cyan,
         };
@@ -6721,31 +6784,46 @@ fn draw_command_palette(
         let (label_txt, label_w) = truncate_display_width(&entry.label, label_max);
         let pad = inner_w.saturating_sub(9 + label_w + hint_w);
         let prefix = if is_sel { " ▶ " } else { "   " };
+        let label_base = Style::default()
+            .fg(if is_sel {
+                pal().text_main
+            } else {
+                pal().text_secondary()
+            })
+            .bg(row_bg)
+            .add_modifier(if is_sel {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        let hl_style = Style::default()
+            .fg(pal().bg_panel)
+            .bg(pal().status_working)
+            .add_modifier(Modifier::BOLD);
 
-        lines.push(Line::from(vec![
+        let mut row_spans = vec![
             Span::styled(prefix, Style::default().fg(pal().accent_cyan).bg(row_bg)),
             Span::styled(
                 format!("[{}] ", entry.category),
-                Style::default().fg(cat_fg).bg(row_bg),
-            ),
-            Span::styled(
-                label_txt,
                 Style::default()
-                    .fg(if is_sel {
-                        pal().text_main
-                    } else {
-                        pal().text_secondary()
-                    })
+                    .fg(cat_fg)
                     .bg(row_bg)
-                    .add_modifier(if is_sel {
+                    .add_modifier(if entry.category == "最近" {
                         Modifier::BOLD
                     } else {
                         Modifier::empty()
                     }),
             ),
-            Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)),
-            Span::styled(hint_txt, Style::default().fg(pal().text_muted).bg(row_bg)),
-        ]));
+        ];
+        for (seg, is_match) in split_ascii_ci_highlights(&label_txt, query) {
+            row_spans.push(Span::styled(
+                seg.to_string(),
+                if is_match { hl_style } else { label_base },
+            ));
+        }
+        row_spans.push(Span::styled(" ".repeat(pad.max(1)), Style::default().bg(row_bg)));
+        row_spans.push(Span::styled(hint_txt, Style::default().fg(pal().text_muted).bg(row_bg)));
+        lines.push(Line::from(row_spans));
     }
 
     if entries.is_empty() {
@@ -10882,5 +10960,52 @@ mod tests {
             format_file_refs_for_inject(&["Cargo.toml".to_string()]),
             "@Cargo.toml "
         );
+    }
+
+    #[test]
+    fn palette_mru_boosts_recent_commands_deduplicates_and_skips_session_indices() {
+        let mut mru = Vec::new();
+        record_palette_mru(&mut mru, PaletteAction::OpenGitDiff);
+        record_palette_mru(&mut mru, PaletteAction::CycleTheme);
+        record_palette_mru(&mut mru, PaletteAction::JumpSession(0));
+        record_palette_mru(&mut mru, PaletteAction::Quit);
+        record_palette_mru(&mut mru, PaletteAction::OpenGitDiff); // re-promote to front
+        assert_eq!(mru, vec![PaletteAction::OpenGitDiff, PaletteAction::CycleTheme]);
+
+        // Cap at 8
+        for act in [
+            PaletteAction::NewDraft,
+            PaletteAction::AttachFolder,
+            PaletteAction::ImportConversation,
+            PaletteAction::OpenSwarm,
+            PaletteAction::OpenFilePicker,
+            PaletteAction::OpenSnippets,
+            PaletteAction::OpenBroadcast,
+            PaletteAction::OpenCodeBlocks,
+        ] {
+            record_palette_mru(&mut mru, act);
+        }
+        assert_eq!(mru.len(), 8);
+        assert_eq!(mru[0], PaletteAction::OpenCodeBlocks);
+
+        // Empty query promotes MRU to top with "最近" badge without duplicating entries
+        let short_mru = vec![PaletteAction::OpenGitDiff, PaletteAction::CycleTheme];
+        let entries = filter_palette_entries_with_mru(&[], None, "", &short_mru);
+        assert_eq!(entries[0].action, PaletteAction::OpenGitDiff);
+        assert_eq!(entries[0].category, "最近");
+        assert_eq!(entries[1].action, PaletteAction::CycleTheme);
+        assert_eq!(entries[1].category, "最近");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.action == PaletteAction::OpenGitDiff)
+                .count(),
+            1
+        );
+
+        // Non-empty query keeps MRU badge and still matches cleanly
+        let filtered = filter_palette_entries_with_mru(&[], None, "git", &short_mru);
+        assert_eq!(filtered[0].action, PaletteAction::OpenGitDiff);
+        assert_eq!(filtered[0].category, "最近");
     }
 }

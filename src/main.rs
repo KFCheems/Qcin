@@ -80,10 +80,10 @@ use ui::{
     attach_folder_modal_rects, broadcast_modal_rects, changelog_modal_rects,
     code_blocks_modal_rects, compute_layout,
     confirm_delete_rects, context_menu_rect, count_urgent_sessions, draw,
-    file_picker_modal_rects, filter_palette_entries, filter_project_files, filter_snippets,
+    file_picker_modal_rects, filter_palette_entries_with_mru, filter_project_files, filter_snippets,
     fork_modal_rects, format_file_refs_for_inject, git_diff_modal_rects, help_modal_rects,
     import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
-    prompt_queue_modal_rects, rename_modal_rects, scrollback_modal_rects,
+    prompt_queue_modal_rects, record_palette_mru, rename_modal_rects, scrollback_modal_rects,
     settings_modal_rects_for_modal, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
     toggle_picked_file, color_to_rgb, resolve_theme_display_name,
     resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
@@ -311,6 +311,7 @@ struct App {
     dir_candidates: Vec<DirCandidate>,
     project_files: Vec<String>,
     project_files_root: PathBuf,
+    recent_palette_actions: Vec<PaletteAction>,
     snippets: Vec<PromptSnippet>,
     code_blocks: Vec<ExtractedCodeBlock>,
     dormant_preview: Vec<PreviewTurn>,
@@ -418,6 +419,7 @@ impl App {
             dir_candidates: Vec::new(),
             project_files: Vec::new(),
             project_files_root: PathBuf::new(),
+            recent_palette_actions: Vec::new(),
             snippets: Vec::new(),
             code_blocks: Vec::new(),
             dormant_preview: Vec::new(),
@@ -2645,6 +2647,7 @@ impl App {
 
     fn execute_palette_action(&mut self, action: PaletteAction) {
         self.modal = ModalState::None;
+        record_palette_mru(&mut self.recent_palette_actions, action);
         match action {
             PaletteAction::NewDraft => {
                 self.search_active = false;
@@ -3845,10 +3848,25 @@ impl App {
                 selected,
                 scroll,
             } => {
-                let entries = filter_palette_entries(&self.sessions, active_session, query);
+                let entries = filter_palette_entries_with_mru(
+                    &self.sessions,
+                    active_session,
+                    query,
+                    &self.recent_palette_actions,
+                );
                 let len = entries.len();
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Esc => next_modal = Some(ModalState::None),
+                    KeyCode::Char('p') | KeyCode::Char('P') if alt => {
+                        next_modal = Some(ModalState::None);
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        query.clear();
+                        *selected = 0;
+                        *scroll = 0;
+                    }
                     KeyCode::Up => {
                         if len > 0 {
                             *selected = (*selected + len - 1) % len;
@@ -3869,6 +3887,24 @@ impl App {
                             }
                         }
                     }
+                    KeyCode::PageUp => {
+                        if len > 0 {
+                            let step = palette_list_h.max(1);
+                            *selected = selected.saturating_sub(step);
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            }
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if len > 0 {
+                            let step = palette_list_h.max(1);
+                            *selected = (*selected + step).min(len - 1);
+                            if *selected >= *scroll + palette_list_h {
+                                *scroll = *selected + 1 - palette_list_h;
+                            }
+                        }
+                    }
                     KeyCode::Enter => {
                         if let Some(entry) = entries.get(*selected) {
                             exec_palette = Some(entry.action);
@@ -3881,7 +3917,7 @@ impl App {
                         *selected = 0;
                         *scroll = 0;
                     }
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(c) if !ctrl && !alt => {
                         query.push(c);
                         *selected = 0;
                         *scroll = 0;
@@ -7224,8 +7260,12 @@ impl App {
         {
             let query_owned = query.clone();
             let (modal, _, list_rect) = palette_modal_rects(self.last_frame);
-            let entries =
-                filter_palette_entries(&self.sessions, self.active_session_index(), &query_owned);
+            let entries = filter_palette_entries_with_mru(
+                &self.sessions,
+                self.active_session_index(),
+                &query_owned,
+                &self.recent_palette_actions,
+            );
             let len = entries.len();
             let list_h = (list_rect.height as usize).max(1);
             match mouse.kind {
@@ -9278,6 +9318,7 @@ fn main() -> io::Result<()> {
                     git_diff_lines: &app.git_diff_lines,
                     dir_candidates: &app.dir_candidates,
                     project_files: &app.project_files,
+                    recent_palette_actions: &app.recent_palette_actions,
                     snippets: &app.snippets,
                     custom_snippets: &app.config.snippets,
                     code_blocks: &app.code_blocks,
