@@ -25,8 +25,9 @@ use gitdiff::{
     toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
 };
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -36,7 +37,10 @@ use harness::{
     active_slash_query, detect_harness_kind, filter_slash_commands, inspect_harness_profile,
     HarnessProfile,
 };
-use input::{key_event_to_vt_bytes, DraftHistory, DraftInput};
+use input::{
+    key_event_to_vt_bytes, supports_kitty_keyboard, DraftHistory, DraftInput, KITTY_KBD_POP,
+    KITTY_KBD_PUSH_DISAMBIGUATE,
+};
 use media::{
     attachments_staging_dir, build_kitty_delete_sequence, capture_desktop_screenshot,
     compose_harness_launch_args_and_prompt, decode_image_to_halfblock, discover_media_candidates,
@@ -69,6 +73,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -93,6 +98,25 @@ use ui::{
 
 const DEC_SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const DEC_SYNC_END: &[u8] = b"\x1b[?2026l";
+
+static KITTY_KBD_SUPPORTED: AtomicBool = AtomicBool::new(false);
+static KITTY_KBD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn push_kitty_keyboard_if_supported(stdout: &mut impl Write) {
+    if KITTY_KBD_SUPPORTED.load(Ordering::Relaxed)
+        && !KITTY_KBD_ACTIVE.swap(true, Ordering::SeqCst)
+    {
+        let _ = stdout.write_all(KITTY_KBD_PUSH_DISAMBIGUATE);
+        let _ = stdout.flush();
+    }
+}
+
+fn pop_kitty_keyboard_if_active(stdout: &mut impl Write) {
+    if KITTY_KBD_ACTIVE.swap(false, Ordering::SeqCst) {
+        let _ = stdout.write_all(KITTY_KBD_POP);
+        let _ = stdout.flush();
+    }
+}
 
 /// RAII guard wrapping each TUI frame in DEC Mode 2026 Synchronized Output
 /// (`\x1b[?2026h` .. `\x1b[?2026l`) to eliminate tearing and cursor flicker
@@ -119,9 +143,11 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
     let _ = stdout.write_all(DEC_SYNC_END);
+    pop_kitty_keyboard_if_active(&mut stdout);
     let _ = execute!(
         stdout,
         crossterm::cursor::Show,
+        DisableFocusChange,
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen
@@ -146,8 +172,11 @@ impl TerminalGuard {
             stdout,
             EnterAlternateScreen,
             EnableMouseCapture,
-            EnableBracketedPaste
+            EnableBracketedPaste,
+            EnableFocusChange
         )?;
+        KITTY_KBD_SUPPORTED.store(supports_kitty_keyboard(), Ordering::Relaxed);
+        push_kitty_keyboard_if_supported(&mut stdout);
         Ok(Self)
     }
 }
@@ -8814,6 +8843,14 @@ fn main() -> io::Result<()> {
             "notify:    {}",
             if cfg.desktop_notifications { "on" } else { "off" }
         );
+        println!(
+            "keyboard:  {}",
+            if supports_kitty_keyboard() {
+                "kitty (CSI > 1 u)"
+            } else {
+                "standard"
+            }
+        );
         match cfg.resolve_naming_endpoint(&cfg.default_harness) {
             Some(ep) => println!(
                 "naming:    {} -> {} (model: {})",
@@ -9407,8 +9444,15 @@ fn main() -> io::Result<()> {
                     Event::Key(k) => app.handle_key(k),
                     Event::Mouse(m) => app.handle_mouse(m),
                     Event::Paste(s) => app.handle_paste(&s),
+                    Event::FocusLost => {
+                        let mut stdout = io::stdout();
+                        pop_kitty_keyboard_if_active(&mut stdout);
+                    }
+                    Event::FocusGained => {
+                        let mut stdout = io::stdout();
+                        push_kitty_keyboard_if_supported(&mut stdout);
+                    }
                     Event::Resize(_, _) => {}
-                    _ => {}
                 }
                 scheduler.mark_dirty();
                 if app.should_quit || !event::poll(Duration::ZERO)? {

@@ -271,6 +271,75 @@ impl DraftInput {
     }
 }
 
+/// Kitty Keyboard Protocol: push `DISAMBIGUATE_ESCAPE_CODES` (flag = 1) onto the terminal stack.
+pub const KITTY_KBD_PUSH_DISAMBIGUATE: &[u8] = b"\x1b[>1u";
+/// Kitty Keyboard Protocol: pop 1 flag entry off the terminal stack (safe restore on FocusLost / exit).
+pub const KITTY_KBD_POP: &[u8] = b"\x1b[<u";
+
+/// Determine whether the host terminal natively supports Kitty Keyboard Protocol (`CSI > 1 u`).
+/// Deliberately skips tmux/screen multiplexers and legacy/dumb terminals to avoid escape artifacts.
+pub fn supports_kitty_keyboard_from_env(
+    term: Option<&str>,
+    term_program: Option<&str>,
+    kitty_window_id: Option<&str>,
+    wezterm_pane: Option<&str>,
+    ghostty_resources: Option<&str>,
+    inside_multiplexer: bool,
+) -> bool {
+    if inside_multiplexer {
+        return false;
+    }
+    if kitty_window_id.is_some_and(|v| !v.is_empty())
+        || wezterm_pane.is_some_and(|v| !v.is_empty())
+        || ghostty_resources.is_some_and(|v| !v.is_empty())
+    {
+        return true;
+    }
+    if let Some(tp) = term_program {
+        if tp.eq_ignore_ascii_case("ghostty")
+            || tp.eq_ignore_ascii_case("WezTerm")
+            || tp.eq_ignore_ascii_case("Alacritty")
+            || tp.eq_ignore_ascii_case("rio")
+            || tp.eq_ignore_ascii_case("iTerm.app")
+            || tp.eq_ignore_ascii_case("kitty")
+        {
+            return true;
+        }
+    }
+    if let Some(t) = term {
+        let t = t.trim();
+        if t.eq_ignore_ascii_case("xterm-kitty")
+            || t.eq_ignore_ascii_case("xterm-ghostty")
+            || t.eq_ignore_ascii_case("alacritty")
+            || t.eq_ignore_ascii_case("foot")
+            || t.starts_with("foot-")
+            || t.starts_with("alacritty-")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Probe current process environment for Kitty Keyboard Protocol support.
+pub fn supports_kitty_keyboard() -> bool {
+    let inside_mux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("STY").is_some_and(|v| !v.is_empty());
+    let term = std::env::var("TERM").ok();
+    let term_program = std::env::var("TERM_PROGRAM").ok();
+    let kitty_window_id = std::env::var("KITTY_WINDOW_ID").ok();
+    let wezterm_pane = std::env::var("WEZTERM_PANE").ok();
+    let ghostty_resources = std::env::var("GHOSTTY_RESOURCES_DIR").ok();
+    supports_kitty_keyboard_from_env(
+        term.as_deref(),
+        term_program.as_deref(),
+        kitty_window_id.as_deref(),
+        wezterm_pane.as_deref(),
+        ghostty_resources.as_deref(),
+        inside_mux,
+    )
+}
+
 /// Convert a crossterm KeyEvent into standard xterm VT byte sequences for PTY forwarding.
 pub fn key_event_to_vt_bytes(key: KeyEvent) -> Option<Vec<u8>> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -307,6 +376,10 @@ pub fn key_event_to_vt_bytes(key: KeyEvent) -> Option<Vec<u8>> {
         KeyCode::Enter => {
             if alt {
                 out.extend_from_slice(b"\x1b\r");
+            } else if ctrl && shift {
+                out.extend_from_slice(b"\x1b[13;6u");
+            } else if ctrl {
+                out.extend_from_slice(b"\x1b[13;5u");
             } else if shift {
                 out.extend_from_slice(b"\x1b[13;2u");
             } else {
@@ -457,5 +530,94 @@ mod tests {
         assert!(loaded_mut.browse_prev(&mut d));
         assert_eq!(d.text, "prompt-60");
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn kitty_keyboard_detection_respects_supported_terminals_and_multiplexers() {
+        assert!(supports_kitty_keyboard_from_env(
+            Some("xterm-kitty"),
+            None,
+            Some("1"),
+            None,
+            None,
+            false
+        ));
+        assert!(supports_kitty_keyboard_from_env(
+            Some("xterm-256color"),
+            Some("ghostty"),
+            None,
+            None,
+            None,
+            false
+        ));
+        assert!(supports_kitty_keyboard_from_env(
+            Some("foot-extra"),
+            None,
+            None,
+            None,
+            None,
+            false
+        ));
+        assert!(supports_kitty_keyboard_from_env(
+            None,
+            Some("WezTerm"),
+            None,
+            Some("0"),
+            None,
+            false
+        ));
+        // Multiplexers (tmux/screen) must suppress raw CSI > 1 u
+        assert!(!supports_kitty_keyboard_from_env(
+            Some("xterm-kitty"),
+            Some("ghostty"),
+            Some("1"),
+            None,
+            None,
+            true
+        ));
+        // Legacy / dumb terminals must stay standard
+        assert!(!supports_kitty_keyboard_from_env(
+            Some("xterm-256color"),
+            None,
+            None,
+            None,
+            None,
+            false
+        ));
+        assert!(!supports_kitty_keyboard_from_env(
+            Some("dumb"),
+            None,
+            None,
+            None,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn key_event_to_vt_bytes_disambiguates_shift_ctrl_alt_enter() {
+        assert_eq!(
+            key_event_to_vt_bytes(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            key_event_to_vt_bytes(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Some(b"\x1b[13;2u".to_vec())
+        );
+        assert_eq!(
+            key_event_to_vt_bytes(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            Some(b"\x1b[13;5u".to_vec())
+        );
+        assert_eq!(
+            key_event_to_vt_bytes(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some(b"\x1b[13;6u".to_vec())
+        );
+        assert_eq!(
+            key_event_to_vt_bytes(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+            Some(b"\x1b\r".to_vec())
+        );
     }
 }
