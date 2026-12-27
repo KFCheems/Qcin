@@ -501,6 +501,12 @@ pub struct PaletteEntry {
     pub action: PaletteAction,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitDiscardTarget {
+    File(String),
+    Hunk { path: String, scroll: usize },
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     None,
@@ -559,9 +565,9 @@ pub enum ModalState {
         log_mode: bool,
         /// Some(draft_msg) when inline commit message bar is active
         commit_input: Option<String>,
-        /// Some(file_path) when inline two-step discard confirmation bar is active
-        discard_confirm: Option<String>,
-        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel, 17=log_toggle, 18=discard
+        /// Some(target) when inline two-step discard confirmation bar is active
+        discard_confirm: Option<GitDiscardTarget>,
+        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel, 17=log_toggle, 18=discard, 19=prev_hunk, 20=next_hunk, 21=review_hunk, 22=stage_hunk, 23=discard_hunk
         hover_target: Option<u8>,
     },
     AttachFolder {
@@ -2567,6 +2573,7 @@ pub struct GitDiffModalRects {
     pub modal: Rect,
     pub list: Rect,
     pub diff_header: Rect,
+    pub discard_hunk_btn: Rect,
     pub stage_hunk_btn: Rect,
     pub review_hunk_btn: Rect,
     pub prev_hunk_btn: Rect,
@@ -2610,7 +2617,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         let diff_r = Rect::new(inner_x, bot_y, inner_w, bot_h);
         (list_r, diff_r)
     };
-    let (diff_header, stage_hunk_btn, review_hunk_btn, prev_hunk_btn, next_hunk_btn, diff) =
+    let (diff_header, discard_hunk_btn, stage_hunk_btn, review_hunk_btn, prev_hunk_btn, next_hunk_btn, diff) =
         if raw_diff.height >= 3 && raw_diff.width > 0 {
             let hdr_y = raw_diff.y;
             let hdr_right = raw_diff.x.saturating_add(raw_diff.width);
@@ -2629,7 +2636,11 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
             let stage_w = 12.min(stage_limit.saturating_sub(raw_diff.x));
             let stage_x = stage_limit.saturating_sub(stage_w).max(raw_diff.x);
             let stage_btn = Rect::new(stage_x, hdr_y, stage_w, if stage_w >= 8 { 1 } else { 0 });
-            let hdr_w = stage_x.saturating_sub(raw_diff.x).saturating_sub(1);
+            let discard_limit = stage_x.saturating_sub(1).max(raw_diff.x);
+            let discard_w = 10.min(discard_limit.saturating_sub(raw_diff.x));
+            let discard_x = discard_limit.saturating_sub(discard_w).max(raw_diff.x);
+            let discard_btn = Rect::new(discard_x, hdr_y, discard_w, if discard_w >= 8 { 1 } else { 0 });
+            let hdr_w = discard_x.saturating_sub(raw_diff.x).saturating_sub(1);
             let hdr = Rect::new(raw_diff.x, hdr_y, hdr_w, if hdr_w > 0 { 1 } else { 0 });
             let body = Rect::new(
                 raw_diff.x,
@@ -2637,9 +2648,10 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
                 raw_diff.width,
                 raw_diff.height.saturating_sub(1),
             );
-            (hdr, stage_btn, review_btn, prev_btn, next_btn, body)
+            (hdr, discard_btn, stage_btn, review_btn, prev_btn, next_btn, body)
         } else {
             (
+                Rect::default(),
                 Rect::default(),
                 Rect::default(),
                 Rect::default(),
@@ -2698,6 +2710,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         modal,
         list,
         diff_header,
+        discard_hunk_btn,
         stage_hunk_btn,
         review_hunk_btn,
         prev_hunk_btn,
@@ -3649,7 +3662,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 state.git_diff_lines,
                 *selected,
                 (*file_scroll, *diff_scroll, *log_mode),
-                (commit_input.as_deref(), discard_confirm.as_deref()),
+                (commit_input.as_deref(), discard_confirm.as_ref()),
                 *hover_target,
             );
         }
@@ -7769,7 +7782,7 @@ fn draw_git_diff_modal(
     diff_lines: &[String],
     selected: usize,
     (file_scroll, diff_scroll, log_mode): (usize, usize, bool),
-    (commit_input, discard_confirm): (Option<&str>, Option<&str>),
+    (commit_input, discard_confirm): (Option<&str>, Option<&GitDiscardTarget>),
     hover_target: Option<u8>,
 ) {
     let r = git_diff_modal_rects(frame.area());
@@ -7941,6 +7954,29 @@ fn draw_git_diff_modal(
             )))
             .style(Style::default().bg(pal().bg_surface)),
             r.diff_header,
+        );
+    }
+    if !log_mode && r.discard_hunk_btn.height > 0 && r.discard_hunk_btn.width > 0 {
+        let dh_hover = hover_target == Some(23);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [✕ 弃块] ",
+                Style::default()
+                    .fg(if dh_hover {
+                        pal().bg_panel
+                    } else if hunks.is_empty() {
+                        pal().text_muted
+                    } else {
+                        pal().accent_pink
+                    })
+                    .bg(if dh_hover {
+                        pal().accent_pink
+                    } else {
+                        pal().bg_selected
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.discard_hunk_btn,
         );
     }
     if !log_mode && r.stage_hunk_btn.height > 0 && r.stage_hunk_btn.width > 0 {
@@ -8166,8 +8202,15 @@ fn draw_git_diff_modal(
             ))),
             r.commit_cancel_btn,
         );
-    } else if let Some(target_path) = discard_confirm {
-        let prompt_text = format!(" ⚠ 确认丢弃改动? {target_path} (y/↵ 确认 · Esc 取消)");
+    } else if let Some(target) = discard_confirm {
+        let prompt_text = match target {
+            GitDiscardTarget::File(target_path) => {
+                format!(" ⚠ 确认丢弃整文件改动? {target_path} (y/↵ 确认 · Esc 取消)")
+            }
+            GitDiscardTarget::Hunk { path, .. } => {
+                format!(" ⚠ 确认丢弃当前差异块? {path} (y/↵ 确认 · Esc 取消)")
+            }
+        };
         let (clipped_prompt, _) =
             truncate_display_width(&prompt_text, r.commit_input_bar.width as usize);
         frame.render_widget(
@@ -11083,6 +11126,7 @@ mod tests {
                 gd.modal,
                 &[
                     gd.diff_header,
+                    gd.discard_hunk_btn,
                     gd.stage_hunk_btn,
                     gd.review_hunk_btn,
                     gd.prev_hunk_btn,

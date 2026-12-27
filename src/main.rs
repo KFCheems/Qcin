@@ -93,7 +93,7 @@ use ui::{
     prompt_queue_modal_rects, record_palette_mru, rename_modal_rects, scrollback_modal_rects,
     settings_modal_rects_for_modal, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
     toggle_picked_file, color_to_rgb, resolve_theme_display_name,
-    resolve_theme_palette, ActiveView, FocusPane, LayoutAreas, ModalState,
+    resolve_theme_palette, ActiveView, FocusPane, GitDiscardTarget, LayoutAreas, ModalState,
     PaletteAction, PtySelection, RenderState, SessionFilter, SettingsModal, SubshellRender,
     CONTEXT_MENU_COUNT, IMPORT_FILTER_LABELS,
 };
@@ -2221,7 +2221,10 @@ impl App {
         }
     }
 
-    fn execute_git_diff_discard(&mut self, target_path: &str) {
+    fn execute_git_diff_discard(&mut self, target: &GitDiscardTarget) {
+        let target_path = match target {
+            GitDiscardTarget::File(p) | GitDiscardTarget::Hunk { path: p, .. } => p.as_str(),
+        };
         let Some(file) = self
             .git_diff
             .files
@@ -2233,13 +2236,25 @@ impl App {
             return;
         };
         let repo_root = PathBuf::from(&self.git_diff.repo_root);
-        match gitdiff::discard_file_changes(&repo_root, &file) {
+        let result = match target {
+            GitDiscardTarget::File(_) => gitdiff::discard_file_changes(&repo_root, &file),
+            GitDiscardTarget::Hunk { scroll, .. } => {
+                gitdiff::discard_active_hunk(&repo_root, &file, &self.git_diff_lines, *scroll)
+            }
+        };
+        match result {
             Ok(()) => {
                 let keep_sel = match self.modal {
                     ModalState::GitDiff { selected, .. } => selected,
                     _ => 0,
                 };
                 let next_sel = self.refresh_git_diff(keep_sel);
+                let next_scroll = match target {
+                    GitDiscardTarget::File(_) => 0,
+                    GitDiscardTarget::Hunk { scroll, .. } => {
+                        (*scroll).min(self.git_diff_lines.len().saturating_sub(1))
+                    }
+                };
                 if let ModalState::GitDiff {
                     selected,
                     file_scroll,
@@ -2251,11 +2266,18 @@ impl App {
                 {
                     *selected = next_sel;
                     *file_scroll = (*file_scroll).min(next_sel);
-                    *diff_scroll = 0;
+                    *diff_scroll = next_scroll;
                     *discard_confirm = None;
                     *hover_target = None;
                 }
-                self.set_toast(format!("⌫ 已丢弃改动: {target_path}"));
+                match target {
+                    GitDiscardTarget::File(_) => {
+                        self.set_toast(format!("⌫ 已丢弃改动: {target_path}"));
+                    }
+                    GitDiscardTarget::Hunk { .. } => {
+                        self.set_toast(format!("⌫ 已丢弃当前块: {target_path}"));
+                    }
+                }
             }
             Err(err) => {
                 if let ModalState::GitDiff {
@@ -3811,7 +3833,7 @@ impl App {
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
         let mut do_commit_git_diff: Option<String> = None;
-        let mut do_discard_git_diff: Option<String> = None;
+        let mut do_discard_git_diff: Option<GitDiscardTarget> = None;
         let mut do_toggle_git_log_mode = false;
         let mut do_load_git_commit_idx: Option<usize> = None;
         let mut do_copy_git_commit_idx: Option<usize> = None;
@@ -4646,7 +4668,21 @@ impl App {
                         }
                         KeyCode::Char('d') | KeyCode::Char('D') if !alt && !is_log && len > 0 => {
                             if let Some(f) = self.git_diff.files.get(*selected) {
-                                *discard_confirm = Some(f.path.clone());
+                                *discard_confirm = Some(GitDiscardTarget::File(f.path.clone()));
+                            }
+                        }
+                        KeyCode::Char('x') | KeyCode::Char('X') if !alt && !is_log && len > 0 => {
+                            if let Some(f) = self.git_diff.files.get(*selected) {
+                                if f.untracked {
+                                    do_git_diff_toast = Some("未跟踪文件无差异块，请按 d 丢弃整文件");
+                                } else if git_diff_hunk_offsets(&self.git_diff_lines).is_empty() {
+                                    do_git_diff_toast = Some("当前文件暂无可丢弃的差异块");
+                                } else {
+                                    *discard_confirm = Some(GitDiscardTarget::Hunk {
+                                        path: f.path.clone(),
+                                        scroll: *diff_scroll,
+                                    });
+                                }
                             }
                         }
                         KeyCode::Char('c') | KeyCode::Char('C') if len > 0 => {
@@ -7048,6 +7084,8 @@ impl App {
                         } else {
                             None
                         }
+                    } else if !log_mode && in_rect(gd.discard_hunk_btn, mouse.column, mouse.row) {
+                        Some(23)
                     } else if !log_mode && in_rect(gd.stage_hunk_btn, mouse.column, mouse.row) {
                         Some(22)
                     } else if in_rect(gd.review_hunk_btn, mouse.column, mouse.row) {
@@ -7145,7 +7183,7 @@ impl App {
                         }
                     } else if !log_mode && in_rect(gd.discard_btn, mouse.column, mouse.row) {
                         if let Some(f) = self.git_diff.files.get(selected) {
-                            let target = f.path.clone();
+                            let target = GitDiscardTarget::File(f.path.clone());
                             if let ModalState::GitDiff {
                                 discard_confirm: dc,
                                 hover_target: ht,
@@ -7189,6 +7227,30 @@ impl App {
                                 "已刷新 Git 变更 ({} 文件)",
                                 self.git_diff.files.len()
                             ));
+                        }
+                    } else if !log_mode && in_rect(gd.discard_hunk_btn, mouse.column, mouse.row) {
+                        if let Some(f) = self.git_diff.files.get(selected) {
+                            if f.untracked {
+                                self.set_toast("未跟踪文件无差异块，请按 d 丢弃整文件");
+                            } else if git_diff_hunk_offsets(&self.git_diff_lines).is_empty() {
+                                self.set_toast("当前文件暂无可丢弃的差异块");
+                            } else {
+                                let target = GitDiscardTarget::Hunk {
+                                    path: f.path.clone(),
+                                    scroll: diff_scroll,
+                                };
+                                if let ModalState::GitDiff {
+                                    discard_confirm: dc,
+                                    hover_target: ht,
+                                    ..
+                                } = &mut self.modal
+                                {
+                                    *dc = Some(target);
+                                    *ht = None;
+                                }
+                            }
+                        } else {
+                            self.set_toast("当前无选中变更文件");
                         }
                     } else if !log_mode && in_rect(gd.stage_hunk_btn, mouse.column, mouse.row) {
                         self.toggle_stage_active_git_hunk(selected, diff_scroll);

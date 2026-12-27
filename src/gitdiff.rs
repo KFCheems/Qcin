@@ -1049,6 +1049,68 @@ pub fn toggle_stage_active_hunk(
     }
 }
 
+fn run_git_apply_reverse(repo_root: &Path, patch: &str, with_index: bool) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_root).arg("apply");
+    if with_index {
+        cmd.arg("--index");
+    }
+    cmd.args(["--reverse", "--recount", "--whitespace=nowarn", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("启动 git apply 失败: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("写入补丁失败: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 git apply 失败: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "git apply --reverse 失败".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Surgically discard ONLY the active diff hunk at `diff_scroll` for a tracked file.
+/// Tries `--index --reverse` first (reverts both index and working tree if staged),
+/// then falls back to working-tree `--reverse` without touching sibling hunks.
+pub fn discard_active_hunk(
+    repo_root: &Path,
+    file: &GitChangedFile,
+    diff_lines: &[String],
+    diff_scroll: usize,
+) -> Result<(), String> {
+    if file.untracked {
+        return Err("未跟踪文件无差异块，请按 d 丢弃整文件".to_string());
+    }
+    let patch = extract_active_hunk_patch(diff_lines, diff_scroll)
+        .ok_or_else(|| "当前文件暂无可丢弃的差异块".to_string())?;
+    match run_git_apply_reverse(repo_root, &patch, false) {
+        Ok(()) => {
+            // If this hunk was also staged in the index, unstage it cleanly as well.
+            let _ = run_git_apply_cached(repo_root, &patch, true);
+            Ok(())
+        }
+        Err(wt_err) => {
+            // Fallback for staged-only hunks already reverted in the working tree.
+            run_git_apply_cached(repo_root, &patch, true).map_err(|_| wt_err)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1597,4 +1659,99 @@ badline
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn discard_active_hunk_rejects_untracked_and_empty_diff() {
+        let untracked = GitChangedFile {
+            status: "??".into(),
+            path: "new.txt".into(),
+            staged: false,
+            untracked: true,
+            added: 1,
+            deleted: 0,
+        };
+        assert!(discard_active_hunk(Path::new("."), &untracked, &[], 0).is_err());
+
+        let tracked = GitChangedFile {
+            status: " M".into(),
+            path: "a.txt".into(),
+            staged: false,
+            untracked: false,
+            added: 0,
+            deleted: 0,
+        };
+        assert!(discard_active_hunk(Path::new("."), &tracked, &["(无差异)".into()], 0).is_err());
+    }
+
+    #[test]
+    fn discard_active_hunk_reverts_only_selected_hunk_preserving_other_hunks_and_staged_hunk() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("qcin_hunk_discard_{nonce}"));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-C", &tmp.to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@qcin.dev"]);
+        run(&["config", "user.name", "Qcin Test"]);
+
+        let mut base = String::new();
+        for i in 1..=20 {
+            base.push_str(&format!("line{i}\n"));
+        }
+        fs::write(tmp.join("demo.txt"), &base).unwrap();
+        run(&["add", "demo.txt"]);
+        run(&["commit", "-m", "init"]);
+
+        // Create 2 independent hunks: line 2 (keep) & line 18 (discard)
+        let edited = base
+            .replace("line2\n", "LINE2_KEEP\n")
+            .replace("line18\n", "LINE18_DROP\n");
+        fs::write(tmp.join("demo.txt"), &edited).unwrap();
+
+        let snap1 = inspect_git_changes(&tmp);
+        let f1 = snap1.files.iter().find(|f| f.path == "demo.txt").unwrap();
+        let d1 = load_file_diff(&tmp, f1);
+        let h1 = git_diff_hunk_offsets(&d1);
+        assert_eq!(h1.len(), 2);
+
+        // 1. Discard ONLY unstaged hunk #2 -> hunk #1 preserved, hunk #2 restored
+        discard_active_hunk(&tmp, f1, &d1, h1[1]).unwrap();
+        let after1 = fs::read_to_string(tmp.join("demo.txt")).unwrap();
+        assert!(after1.contains("LINE2_KEEP"));
+        assert!(after1.contains("line18"));
+        assert!(!after1.contains("LINE18_DROP"));
+
+        // 2. Stage hunk #1, then discard staged hunk #1 -> both index & worktree clean
+        let snap2 = inspect_git_changes(&tmp);
+        let f2 = snap2.files.iter().find(|f| f.path == "demo.txt").unwrap();
+        let d2 = load_file_diff(&tmp, f2);
+        let h2 = git_diff_hunk_offsets(&d2);
+        assert_eq!(h2.len(), 1);
+        assert_eq!(toggle_stage_active_hunk(&tmp, f2, &d2, h2[0]).unwrap(), "已暂存当前块");
+        discard_active_hunk(&tmp, f2, &d2, h2[0]).unwrap();
+        let after2 = fs::read_to_string(tmp.join("demo.txt")).unwrap();
+        assert!(!after2.contains("LINE2_KEEP"));
+        assert!(after2.contains("line2"));
+        assert!(run(&["diff", "--cached"]).trim().is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
 }
