@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -122,12 +122,60 @@ const OSC133_READY: u8 = 2;
 const OSC133_FAILED: u8 = 3;
 const OSC133_NO_EXIT: i32 = i32::MIN;
 
+/// Native terminal progress state reported via `OSC 9;4;<state>[;<progress>]`
+/// (supported by Cargo, Windows Terminal, Ghostty, Kitty, WezTerm, ConEmu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OscProgress {
+    #[default]
+    Hidden,
+    Normal(u8),
+    Error(u8),
+    Indeterminate,
+    Paused(u8),
+}
+
+impl OscProgress {
+    pub fn to_packed(self) -> u16 {
+        match self {
+            Self::Hidden => 0,
+            Self::Normal(p) => (1u16 << 8) | u16::from(p.min(100)),
+            Self::Error(p) => (2u16 << 8) | u16::from(p.min(100)),
+            Self::Indeterminate => 3u16 << 8,
+            Self::Paused(p) => (4u16 << 8) | u16::from(p.min(100)),
+        }
+    }
+
+    pub fn from_packed(raw: u16) -> Self {
+        let state = (raw >> 8) as u8;
+        let pct = ((raw & 0xff) as u8).min(100);
+        match state {
+            1 => Self::Normal(pct),
+            2 => Self::Error(pct),
+            3 => Self::Indeterminate,
+            4 => Self::Paused(pct),
+            _ => Self::Hidden,
+        }
+    }
+
+    /// Encode as an `OSC 9;4` escape sequence terminated with ST (`ESC \`) for host terminal passthrough.
+    pub fn to_osc94_sequence(self) -> String {
+        match self {
+            Self::Hidden => "\x1b]9;4;0;0\x1b\\".to_string(),
+            Self::Normal(p) => format!("\x1b]9;4;1;{}\x1b\\", p.min(100)),
+            Self::Error(p) => format!("\x1b]9;4;2;{}\x1b\\", p.min(100)),
+            Self::Indeterminate => "\x1b]9;4;3;0\x1b\\".to_string(),
+            Self::Paused(p) => format!("\x1b]9;4;4;{}\x1b\\", p.min(100)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Osc133Event {
     PromptStart,
     InputStart,
     CommandStart,
     CommandDone(Option<i32>),
+    Progress(OscProgress),
 }
 
 /// Streaming zero-dependency OSC 133 (`A/B/C/D[;exit_code]`) semantic shell marker scanner.
@@ -161,14 +209,18 @@ impl Osc133Scanner {
                 i += 1;
                 continue;
             }
-            // Need at least `\x1b]133;` (6 bytes) to identify OSC 133
+            // Both `\x1b]133;` (OSC 133) and `\x1b]9;4;` (OSC 9;4 progress) are 6-byte prefixes.
             if i + 6 > combined.len() {
-                if b"\x1b]133;".starts_with(&combined[i..]) {
-                    self.tail.extend_from_slice(&combined[i..]);
+                let rem = &combined[i..];
+                if b"\x1b]133;".starts_with(rem) || b"\x1b]9;4;".starts_with(rem) {
+                    self.tail.extend_from_slice(rem);
                 }
                 break;
             }
-            if &combined[i..i + 6] != b"\x1b]133;" {
+            let prefix = &combined[i..i + 6];
+            let is_osc133 = prefix == b"\x1b]133;";
+            let is_osc94 = !is_osc133 && prefix == b"\x1b]9;4;";
+            if !is_osc133 && !is_osc94 {
                 i += 1;
                 continue;
             }
@@ -197,8 +249,12 @@ impl Osc133Scanner {
             }
             if let Some((payload_end, next_i)) = found {
                 if let Ok(payload) = std::str::from_utf8(&combined[payload_start..payload_end]) {
-                    if let Some(ev) = parse_osc133_payload(payload) {
-                        out.push(ev);
+                    if is_osc133 {
+                        if let Some(ev) = parse_osc133_payload(payload) {
+                            out.push(ev);
+                        }
+                    } else if let Some(prog) = parse_osc94_payload(payload) {
+                        out.push(Osc133Event::Progress(prog));
                     }
                 }
                 i = next_i;
@@ -212,6 +268,23 @@ impl Osc133Scanner {
             }
         }
         out
+    }
+}
+
+fn parse_osc94_payload(payload: &str) -> Option<OscProgress> {
+    let mut parts = payload.split(';');
+    let state = parts.next()?.trim().parse::<u8>().ok()?;
+    let pct = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .map_or(0, |v| v.min(100) as u8);
+    match state {
+        0 => Some(OscProgress::Hidden),
+        1 => Some(OscProgress::Normal(pct)),
+        2 => Some(OscProgress::Error(pct)),
+        3 => Some(OscProgress::Indeterminate),
+        4 => Some(OscProgress::Paused(pct)),
+        _ => None,
     }
 }
 
@@ -272,6 +345,7 @@ pub struct SessionRuntime {
     pub output_log: Arc<Mutex<VecDeque<StrippedLogLine>>>,
     pub osc133_state: Arc<AtomicU8>,
     pub osc133_last_exit: Arc<AtomicI32>,
+    pub osc_progress: Arc<AtomicU16>,
     pub cols: u16,
     pub rows: u16,
     cached_status_gen: u64,
@@ -297,6 +371,10 @@ impl SessionRuntime {
             let _ = w.write_all(bytes);
             let _ = w.flush();
         }
+    }
+
+    pub fn osc_progress(&self) -> OscProgress {
+        OscProgress::from_packed(self.osc_progress.load(Ordering::Acquire))
     }
 
     pub fn last_nonzero_exit_code(&self) -> Option<i32> {
@@ -1652,6 +1730,7 @@ fn spawn_pty_command(
     let output_log = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
     let osc133_state = Arc::new(AtomicU8::new(OSC133_NONE));
     let osc133_last_exit = Arc::new(AtomicI32::new(OSC133_NO_EXIT));
+    let osc_progress = Arc::new(AtomicU16::new(0));
 
     let parser_bg = Arc::clone(&parser);
     let writer_bg = Arc::clone(&writer);
@@ -1661,6 +1740,7 @@ fn spawn_pty_command(
     let output_log_bg = Arc::clone(&output_log);
     let osc133_state_bg = Arc::clone(&osc133_state);
     let osc133_exit_bg = Arc::clone(&osc133_last_exit);
+    let osc_progress_bg = Arc::clone(&osc_progress);
 
     // Background reader thread with Synchronized Output (DEC 2026) anti-flicker coalescing
     // and embedded terminal query responder (DSR 6n/5n, DA1/DA2, Kitty keyboard, OSC 10/11).
@@ -1709,6 +1789,10 @@ fn spawn_pty_command(
                                     Ordering::AcqRel,
                                     Ordering::Relaxed,
                                 );
+                                dirty_gen_bg.fetch_add(1, Ordering::Release);
+                            }
+                            Osc133Event::Progress(prog) => {
+                                osc_progress_bg.store(prog.to_packed(), Ordering::Release);
                                 dirty_gen_bg.fetch_add(1, Ordering::Release);
                             }
                         }
@@ -1808,6 +1892,7 @@ fn spawn_pty_command(
                 p.process(&sync_buf);
             }
         }
+        osc_progress_bg.store(0, Ordering::Release);
         alive_bg.store(false, Ordering::Relaxed);
         dirty_gen_bg.fetch_add(1, Ordering::Release);
     });
@@ -1823,6 +1908,7 @@ fn spawn_pty_command(
         output_log,
         osc133_state,
         osc133_last_exit,
+        osc_progress,
         cols,
         rows,
         cached_status_gen: 0,
@@ -4335,5 +4421,48 @@ mod tests {
             "50k tail formatting too slow: {:?}",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn osc94_progress_scanner_parses_all_states_split_chunks_and_clamps_percent() {
+        let mut sc = Osc133Scanner::default();
+        // Normal progress with BEL, Error with ST, Indeterminate without pct, Paused clamped >100, Hidden
+        let evs1 = sc.feed(b"compiling \x1b]9;4;1;42\x07\x1b]9;4;2;88\x1b\\\x1b]9;4;3\x07");
+        assert_eq!(
+            evs1,
+            vec![
+                Osc133Event::Progress(OscProgress::Normal(42)),
+                Osc133Event::Progress(OscProgress::Error(88)),
+                Osc133Event::Progress(OscProgress::Indeterminate),
+            ]
+        );
+        // Split across chunk boundary right inside the 6-byte prefix & ST terminator
+        assert!(sc.feed(b"foo \x1b]9;").is_empty());
+        let evs2 = sc.feed(b"4;4;150\x1b");
+        assert!(evs2.is_empty());
+        let evs3 = sc.feed(b"\\done\x1b]9;4;0;0\x07");
+        assert_eq!(
+            evs3,
+            vec![
+                Osc133Event::Progress(OscProgress::Paused(100)),
+                Osc133Event::Progress(OscProgress::Hidden),
+            ]
+        );
+    }
+
+    #[test]
+    fn osc94_progress_pack_roundtrip_and_passthrough_sequence() {
+        for p in [
+            OscProgress::Hidden,
+            OscProgress::Normal(0),
+            OscProgress::Normal(67),
+            OscProgress::Error(100),
+            OscProgress::Indeterminate,
+            OscProgress::Paused(25),
+        ] {
+            assert_eq!(OscProgress::from_packed(p.to_packed()), p);
+        }
+        assert_eq!(OscProgress::Normal(120).to_osc94_sequence(), "\x1b]9;4;1;100\x1b\\");
+        assert_eq!(OscProgress::Hidden.to_osc94_sequence(), "\x1b]9;4;0;0\x1b\\");
     }
 }

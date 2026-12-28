@@ -164,6 +164,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
     let _ = stdout.write_all(DEC_SYNC_END);
+    let _ = stdout.write_all(b"\x1b]9;4;0;0\x1b\\");
     pop_kitty_keyboard_if_active(&mut stdout);
     let _ = execute!(
         stdout,
@@ -9635,6 +9636,7 @@ fn main() -> io::Result<()> {
     let mut update_rx = Some(updater::spawn_background_update_check(cache_path));
     let mut scheduler = RenderScheduler::new(now_secs());
     let mut session_elapsed: HashMap<String, u64> = HashMap::new();
+    let mut last_host_osc_progress: u16 = 0;
 
     while !app.should_quit {
         if let Some(rx) = update_rx.as_ref() {
@@ -9983,6 +9985,23 @@ fn main() -> io::Result<()> {
             let mut kitty_rect: Option<Rect> = None;
             let mut kitty_banner_rect: Option<Rect> = None;
             let mut kitty_wallpaper_rect: Option<Rect> = None;
+            let desired_host_prog = if app.config.desktop_notifications {
+                app.focused_session_index()
+                    .and_then(|i| app.sessions.get(i))
+                    .and_then(|s| s.runtime.as_ref())
+                    .map(session::SessionRuntime::osc_progress)
+                    .unwrap_or(session::OscProgress::Hidden)
+            } else {
+                session::OscProgress::Hidden
+            };
+            let desired_packed = desired_host_prog.to_packed();
+            if desired_packed != last_host_osc_progress {
+                let mut stdout = io::stdout();
+                let seq = desired_host_prog.to_osc94_sequence();
+                let _ = stdout.write_all(seq.as_bytes());
+                let _ = stdout.flush();
+                last_host_osc_progress = desired_packed;
+            }
             let mut drawn_areas = app.last_areas;
             let _sync_guard = SyncFrameGuard::begin();
             terminal.draw(|frame| {

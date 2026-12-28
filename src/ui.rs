@@ -16,7 +16,7 @@ use crate::session::{
     expand_tilde_path, filter_importable_conversations, format_relative_time,
     extract_first_anchor_from_block, extract_first_anchor_from_line, filter_scrollback_lines,
     DirCandidate, ExtractedCodeBlock, ImportableConversation,
-    PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
+    OscProgress, PreviewTurn, ScrollbackLine, SessionItem, SessionRuntime, SessionStatus,
 };
 use crate::swarm::{filter_swarm_entries, SwarmEntry, SWARM_FILTER_LABELS};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -4203,6 +4203,16 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
         }
         prefix_title.push_str(item.meta.display_title());
 
+        let osc_prog = if item.cached_status == SessionStatus::Exited {
+            OscProgress::Hidden
+        } else {
+            item.runtime
+                .as_ref()
+                .map(SessionRuntime::osc_progress)
+                .unwrap_or(OscProgress::Hidden)
+        };
+        let prog_tag = format_osc_progress_badge(osc_prog, max_name_w < 20).unwrap_or_default();
+        let prog_w = unicode_width::UnicodeWidthStr::width(prog_tag.as_str());
         let q_badge = state.queue_badges.get(&item.meta.name).copied();
         let q_tag = q_badge
             .map(|(cnt, paused)| {
@@ -4214,7 +4224,7 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             })
             .unwrap_or_default();
         let q_w = unicode_width::UnicodeWidthStr::width(q_tag.as_str());
-        let name_budget = max_name_w.saturating_sub(q_w);
+        let name_budget = max_name_w.saturating_sub(q_w.saturating_add(prog_w));
         let (display_title, used_w) = truncate_display_width(&prefix_title, name_budget);
         let pad = name_budget.saturating_sub(used_w);
         let rel = format_relative_time(item.meta.last_active_at);
@@ -4262,6 +4272,21 @@ fn draw_sidebar(frame: &mut Frame, areas: LayoutAreas, state: &RenderState) {
             ),
             Span::styled(" ".repeat(pad + 1), Style::default().bg(row_bg)),
         ];
+        if !prog_tag.is_empty() {
+            let prog_fg = match osc_prog {
+                OscProgress::Error(_) => pal().accent_pink,
+                OscProgress::Paused(_) => pal().status_blocked,
+                OscProgress::Indeterminate => pal().accent_cyan,
+                OscProgress::Normal(_) | OscProgress::Hidden => pal().status_working,
+            };
+            row_spans.push(Span::styled(
+                prog_tag,
+                Style::default()
+                    .fg(prog_fg)
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         if let Some((_, paused)) = q_badge {
             row_spans.push(Span::styled(
                 q_tag,
@@ -10345,6 +10370,38 @@ fn draw_code_blocks_modal(
     }
 }
 
+/// Format an `OSC 9;4` progress state into a compact sidebar micro-progress indicator.
+pub fn format_osc_progress_badge(prog: OscProgress, compact: bool) -> Option<String> {
+    const BARS: [&str; 4] = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰"];
+    match prog {
+        OscProgress::Hidden => None,
+        OscProgress::Normal(pct) => {
+            let p = pct.min(100);
+            if compact {
+                Some(format!(" {p}%"))
+            } else {
+                let idx = ((usize::from(p) * 3) + 50) / 100;
+                Some(format!(" {}{p}%", BARS[idx.min(3)]))
+            }
+        }
+        OscProgress::Error(pct) => {
+            let p = pct.min(100);
+            if compact {
+                Some(format!(" !{p}%"))
+            } else {
+                let idx = ((usize::from(p) * 3) + 50) / 100;
+                Some(format!(" !{}{p}%", BARS[idx.min(3)]))
+            }
+        }
+        OscProgress::Indeterminate => Some(if compact {
+            " ◐·".to_string()
+        } else {
+            " ◐···".to_string()
+        }),
+        OscProgress::Paused(pct) => Some(format!(" ⏸{}%", pct.min(100))),
+    }
+}
+
 fn truncate_display_width(s: &str, max_w: usize) -> (String, usize) {
     use unicode_width::UnicodeWidthChar;
     if max_w == 0 {
@@ -11657,5 +11714,30 @@ mod tests {
                 assert!(r.fill_output_btn.x + r.fill_output_btn.width <= r.close_btn.x);
             }
         }
+    }
+
+    #[test]
+    fn format_osc_progress_badge_renders_all_states_and_compact_mode() {
+        assert!(format_osc_progress_badge(OscProgress::Hidden, false).is_none());
+        assert_eq!(
+            format_osc_progress_badge(OscProgress::Normal(67), false).as_deref(),
+            Some(" ▰▰▱67%")
+        );
+        assert_eq!(
+            format_osc_progress_badge(OscProgress::Normal(67), true).as_deref(),
+            Some(" 67%")
+        );
+        assert_eq!(
+            format_osc_progress_badge(OscProgress::Error(40), false).as_deref(),
+            Some(" !▰▱▱40%")
+        );
+        assert_eq!(
+            format_osc_progress_badge(OscProgress::Indeterminate, false).as_deref(),
+            Some(" ◐···")
+        );
+        assert_eq!(
+            format_osc_progress_badge(OscProgress::Paused(150), false).as_deref(),
+            Some(" ⏸100%")
+        );
     }
 }
