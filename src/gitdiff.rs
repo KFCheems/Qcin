@@ -1075,11 +1075,120 @@ pub fn discard_active_hunk(
     }
 }
 
+/// Pick a CommonMark-safe backtick fence strictly longer than any backtick run in `body`.
+fn markdown_diff_fence(body: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for b in body.bytes() {
+        if b == b'`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    "`".repeat(max_run.clamp(2, 15) + 1)
+}
+
+/// Format staged `git diff --cached --stat` + `--cached` patch into a structured prompt
+/// for Coding Agent CLI to draft a Conventional Commit message and concise PR description.
+pub fn format_staged_commit_pr_prompt(
+    branch: &str,
+    stat: &str,
+    diff_body: &str,
+    max_diff_bytes: usize,
+) -> Option<String> {
+    let stat_t = stat.trim();
+    let diff_t = diff_body.trim_end();
+    if stat_t.is_empty() && diff_t.trim().is_empty() {
+        return None;
+    }
+    let br = if branch.trim().is_empty() {
+        "HEAD"
+    } else {
+        branch.trim()
+    };
+    let mut out = String::with_capacity(stat_t.len() + diff_t.len().min(max_diff_bytes) + 256);
+    out.push_str("请根据以下 Git 暂存区变更（分支 `");
+    out.push_str(br);
+    out.push_str("`），起草一条规范的 Conventional Commit 消息以及简明 PR 描述（背景、改动要点、验证方式）：\n\n");
+    if !stat_t.is_empty() {
+        out.push_str("### 暂存区变更统计\n```text\n");
+        out.push_str(stat_t);
+        out.push_str("\n```\n");
+    }
+    if !diff_t.trim().is_empty() && max_diff_bytes > 0 {
+        let truncated = diff_t.len() > max_diff_bytes;
+        let slice = if truncated {
+            let mut end = max_diff_bytes;
+            while end > 0 && !diff_t.is_char_boundary(end) {
+                end -= 1;
+            }
+            &diff_t[..end]
+        } else {
+            diff_t
+        };
+        let fence = markdown_diff_fence(slice);
+        out.push_str("\n### 暂存区核心补丁\n");
+        out.push_str(&fence);
+        out.push_str("diff\n");
+        out.push_str(slice);
+        if truncated {
+            out.push_str("\n... (暂存区补丁已按 4 KiB 截断)");
+        }
+        out.push('\n');
+        out.push_str(&fence);
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Read-only inspection of staged changes (`git diff --cached --stat` + `--cached --unified=2`)
+/// packaged as a ready-to-inject Commit/PR drafting prompt.
+pub fn build_staged_commit_pr_prompt(
+    repo_root: &Path,
+    branch: &str,
+) -> Result<Option<String>, String> {
+    const MAX_STAGED_DIFF_BYTES: usize = 4096;
+    let stat = run_git_stdout(repo_root, &["diff", "--cached", "--stat", "--no-color"])?;
+    let diff = run_git_stdout(
+        repo_root,
+        &["diff", "--cached", "--no-color", "--unified=2"],
+    )?;
+    Ok(format_staged_commit_pr_prompt(
+        branch,
+        &stat,
+        &diff,
+        MAX_STAGED_DIFF_BYTES,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn format_staged_commit_pr_prompt_formats_stat_diff_utf8_truncation_and_dynamic_fence() {
+        assert!(format_staged_commit_pr_prompt("main", "   ", "\n  ", 4096).is_none());
+
+        let stat = " src/ui.rs | 12 +++++++++---\n 1 file changed, 9 insertions(+), 3 deletions(-)";
+        let diff = "diff --git a/README.md b/README.md\n@@ -1,2 +1,4 @@\n+```rust\n+let x = \"中文🚀\";\n+```\n";
+        let prompt = format_staged_commit_pr_prompt("feat/pr", stat, diff, 4096).unwrap();
+        assert!(prompt.contains("分支 `feat/pr`"));
+        assert!(prompt.contains("src/ui.rs | 12"));
+        assert!(prompt.contains("````diff\n"));
+        assert!(prompt.ends_with("\n````\n"));
+
+        // Truncate inside multi-byte UTF-8 safely
+        let big = format!("diff --git a/a b/a\n+{}", "中文边界🔥".repeat(80));
+        let cut = format_staged_commit_pr_prompt("", stat, &big, 128).unwrap();
+        assert!(cut.contains("分支 `HEAD`"));
+        assert!(cut.contains("暂存区补丁已按 4 KiB 截断"));
+    }
 
     #[test]
     fn parse_porcelain_handles_modified_untracked_renamed_and_cjk() {

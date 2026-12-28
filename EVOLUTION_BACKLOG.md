@@ -7,4 +7,4 @@
 - [x] **[Input Protocol] Kitty Keyboard Protocol 渐进式键位增强与失焦保护**（Radar 2026-12-27）：启动时按需协商 `CSI > 1 u`（disambiguate 模式），彻底消除 `Shift+Enter`、`Ctrl+Enter`、`Alt+*` 在多终端下的歧义与按键粘滞，并在 `FocusLost` / 退出 alt-screen 时自动发送 `CSI < u` 复位保护宿主终端。
 - [x] **[Agent Output & Ergonomics] OSC 8 终端超链接与 file:line 堆栈锚点一键跳转**（Radar 2026-12-27）：在回滚搜索（`Alt+F`）、代码块提取（`Alt+R`）及 PTY 审阅中解析 OSC 8 超链接与 `path:line:col` 报错定位锚点，支持一键跳转到 `Alt+D` 对应文件上下文或注入 `@path:line` 至当前 Agent。
 - [x] **[Protocol & Telemetry] OSC 9;4 原生构建/任务进度条解析与侧栏微进度指示**（Radar 2026-12-28）：在零分配 PTY OSC 扫描器中扩展 `OSC 9;4`（`ESC ] 9 ; 4 ; state ; progress ST`）解析，实时捕获 Cargo 与 Agent 子进程上报的 0–100% 进度、不定态与报错红条，在侧栏会话项渲染极简进度条并可选透传宿主终端标签栏。
-- [ ] **[Git Workflow] Alt+D 一键生成结构化暂存区摘要并注入 Agent 起草 Commit/PR 描述**（Radar 2026-12-28）：在 `Alt+D` 已有 Hunk 级审阅/暂存/丢弃基础上，增加只读暂存区变更统计与精简补丁打包快捷键，一键通过防逃逸 Bracketed Paste 注入当前 Agent 生成规范 Commit Message 或 PR 描述。
+- [x] **[Git Workflow] Alt+D 一键生成结构化暂存区摘要并注入 Agent 起草 Commit/PR 描述**（Radar 2026-12-28）：在 `Alt+D` 已有 Hunk 级审阅/暂存/丢弃基础上，增加只读暂存区变更统计与精简补丁打包快捷键，一键通过防逃逸 Bracketed Paste 注入当前 Agent 生成规范 Commit Message 或 PR 描述。

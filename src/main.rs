@@ -20,7 +20,7 @@ use config::{
     PromptSnippet, QcinConfig, WALLPAPER_PRESETS,
 };
 use gitdiff::{
-    commit_staged_changes, git_diff_hunk_offsets, inspect_git_changes, load_commit_diff,
+    build_staged_commit_pr_prompt, commit_staged_changes, git_diff_hunk_offsets, inspect_git_changes, load_commit_diff,
     load_file_diff, load_git_commit_log, next_hunk_scroll, prev_hunk_scroll, stage_all_changes,
     find_diff_scroll_for_line, toggle_stage_file, GitCommitEntry, GitDiffSnapshot,
 };
@@ -2429,6 +2429,35 @@ impl App {
         }
     }
 
+    fn inject_staged_commit_pr_prompt(&mut self) {
+        if self.git_diff.repo_root.is_empty() {
+            return;
+        }
+        let staged_count = self
+            .git_diff
+            .files
+            .iter()
+            .filter(|f| f.staged && !f.untracked)
+            .count();
+        if staged_count == 0 {
+            self.set_toast("暂无已暂存改动，请先按 s/a/S 暂存后再按 g 起草 Commit/PR 描述");
+            return;
+        }
+        let root = PathBuf::from(&self.git_diff.repo_root);
+        match build_staged_commit_pr_prompt(&root, &self.git_diff.branch) {
+            Ok(Some(prompt)) => {
+                self.modal = ModalState::None;
+                self.inject_text_to_active(&prompt, "暂存区 Commit/PR 起草摘要");
+            }
+            Ok(None) => {
+                self.set_toast("暂存区无可汇总的文本差异");
+            }
+            Err(err) => {
+                self.set_toast(format!("生成暂存区摘要失败: {err}"));
+            }
+        }
+    }
+
     fn execute_git_diff_commit(&mut self, message: &str) {
         if self.git_diff.repo_root.is_empty() {
             return;
@@ -4017,6 +4046,7 @@ impl App {
         let mut do_stage_git_hunk: Option<(usize, usize)> = None;
         let mut do_stage_git_diff_idx: Option<usize> = None;
         let mut do_stage_all_git_diff = false;
+        let mut do_draft_staged_pr = false;
         let mut do_commit_git_diff: Option<String> = None;
         let mut do_discard_git_diff: Option<GitDiscardTarget> = None;
         let mut do_toggle_git_log_mode = false;
@@ -4865,6 +4895,9 @@ impl App {
                             } else {
                                 do_git_diff_toast = Some("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
                             }
+                        }
+                        KeyCode::Char('g') | KeyCode::Char('G') if !alt && !is_log => {
+                            do_draft_staged_pr = true;
                         }
                         KeyCode::Char('d') | KeyCode::Char('D') if !alt && !is_log && len > 0 => {
                             if let Some(f) = self.git_diff.files.get(*selected) {
@@ -5847,6 +5880,9 @@ impl App {
         }
         if let Some(idx) = do_stage_git_diff_idx {
             self.toggle_stage_git_diff_file(idx);
+        }
+        if do_draft_staged_pr {
+            self.inject_staged_commit_pr_prompt();
         }
         if do_stage_all_git_diff {
             let cur_sel = match self.modal {
@@ -7336,6 +7372,8 @@ impl App {
                         Some(14)
                     } else if !log_mode && in_rect(gd.commit_btn, mouse.column, mouse.row) {
                         Some(15)
+                    } else if !log_mode && in_rect(gd.draft_pr_btn, mouse.column, mouse.row) {
+                        Some(24)
                     } else if !log_mode && in_rect(gd.discard_btn, mouse.column, mouse.row) {
                         Some(18)
                     } else if in_rect(gd.inject_btn, mouse.column, mouse.row) {
@@ -7417,6 +7455,8 @@ impl App {
                         } else {
                             self.set_toast("暂无已暂存文件，请先按 s 暂存或 S 全暂存");
                         }
+                    } else if !log_mode && in_rect(gd.draft_pr_btn, mouse.column, mouse.row) {
+                        self.inject_staged_commit_pr_prompt();
                     } else if !log_mode && in_rect(gd.discard_btn, mouse.column, mouse.row) {
                         if let Some(f) = self.git_diff.files.get(selected) {
                             let target = GitDiscardTarget::File(f.path.clone());

@@ -1,5 +1,13 @@
 # Qcin 更新日志
 
+## v0.5.27 (2026-12-28) — OSC 9;4 原生进度条 + Alt+D 暂存区 Commit/PR 起草摘要 + Alt+X 群发填入当前输出
+### ✨ 新增
+- **`Alt+D` 暂存区结构化 Commit/PR 描述起草（`g` / `[✍ 起草(g)]`）**：在 Git Diff 工作区视图中只读采集 `git diff --cached --stat` 与 `--cached --unified=2`（4 KiB UTF-8 安全上限 + 动态反引号防逃逸围栏），一键通过防逃逸 Bracketed Paste 注入当前活跃 Agent 生成规范 Conventional Commit 消息与 PR 描述
+- **`OSC 9;4` 原生构建/任务进度条解析与侧栏微进度指示**：复用 `Osc133Scanner` 单遍热路径无锁解析 `\x1b]9;4;state;progress`（支持 Normal / Error / Indeterminate / Paused 与跨分片截断），在侧栏会话项渲染自适应微进度条，并在开启桌面通知时透传至宿主终端标签栏（退出/Panic 自动发送 `\x1b]9;4;0;0\x1b\\` 复位）
+- **`Alt+X` 多 Agent 群发一键填入当前输出（`Alt+O` / `[⚡ 当前输出 Alt+O]`）与多行无损群发**：一键抓取当前焦点 Agent 最近输出填入群发框并自动剔除来源会话，单行输入栏展示 `[多行 · N行]` 摘要，多行群发统一走 Bracketed Paste 原子派发
+### 🛡 安全与性能加固
+- 动态反引号围栏防护（防止 Agent/临时终端输出内嵌代码块破窗）、修正前导纯空行误报截断、15 项严格 Clippy 0 警告，单元测试增至 154 项全绿
+
 ## v0.5.26 (2026-12-27) — 多 Agent 跨会话输出交接（Alt+M & 双栏分屏 Alt+.）+ Swarm 一键分屏对比
 ### ✨ 新增
 - **双栏分屏跨 Agent 瞬时输出交接（`Alt+.` / `[⇄交接]`）**：双栏分屏模式下按 `Alt+.`、点击右侧分屏标题栏 `[⇄交接]` 按钮或通过 `Alt+P` 命令面板，可将对侧分屏 Agent 最近 60 行 / 4 KiB UTF-8 安全尾部输出封装为 Markdown 交接提示词，经防逃逸 Bracketed Paste 无损注入当前焦点分屏（不自动回车）；若目标分屏休眠则自动复制到剪贴板

@@ -568,7 +568,7 @@ pub enum ModalState {
         commit_input: Option<String>,
         /// Some(target) when inline two-step discard confirmation bar is active
         discard_confirm: Option<GitDiscardTarget>,
-        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel, 17=log_toggle, 18=discard, 19=prev_hunk, 20=next_hunk, 21=review_hunk, 22=stage_hunk, 23=discard_hunk
+        /// Some(10)=refresh, 11=copy, 12=close, 13=inject, 14=stage, 15=commit/confirm, 16=cancel, 17=log_toggle, 18=discard, 19=prev_hunk, 20=next_hunk, 21=review_hunk, 22=stage_hunk, 23=discard_hunk, 24=draft_pr
         hover_target: Option<u8>,
     },
     AttachFolder {
@@ -2692,6 +2692,7 @@ pub struct GitDiffModalRects {
     pub log_toggle_btn: Rect,
     pub stage_btn: Rect,
     pub commit_btn: Rect,
+    pub draft_pr_btn: Rect,
     pub discard_btn: Rect,
     pub inject_btn: Rect,
     pub refresh_btn: Rect,
@@ -2788,7 +2789,10 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
     let commit_x = stage_x.saturating_add(stage_w + 1).min(left_limit);
     let commit_w = 14.min(left_limit.saturating_sub(commit_x));
     let commit_btn = Rect::new(commit_x, btn_y, commit_w, if commit_w > 0 { btn_h } else { 0 });
-    let discard_x = commit_x.saturating_add(commit_w + 1).min(left_limit);
+    let draft_x = commit_x.saturating_add(commit_w + 1).min(left_limit);
+    let draft_w = 13.min(left_limit.saturating_sub(draft_x));
+    let draft_pr_btn = Rect::new(draft_x, btn_y, draft_w, if draft_w >= 8 { btn_h } else { 0 });
+    let discard_x = draft_x.saturating_add(draft_w + 1).min(left_limit);
     let discard_w = 14.min(left_limit.saturating_sub(discard_x));
     let discard_btn = Rect::new(discard_x, btn_y, discard_w, if discard_w > 0 { btn_h } else { 0 });
     let inject_x = discard_x.saturating_add(discard_w + 1).min(left_limit);
@@ -2829,6 +2833,7 @@ pub fn git_diff_modal_rects(frame: Rect) -> GitDiffModalRects {
         log_toggle_btn,
         stage_btn,
         commit_btn,
+        draft_pr_btn,
         discard_btn,
         inject_btn,
         refresh_btn,
@@ -8571,6 +8576,30 @@ fn draw_git_diff_modal(
                 r.commit_btn,
             );
 
+            if r.draft_pr_btn.width >= 8 && r.draft_pr_btn.height > 0 {
+                let dp_hover = hover_target == Some(24);
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " [✍ 起草(g)] ",
+                        Style::default()
+                            .fg(if staged_count > 0 {
+                                pal().bg_panel
+                            } else {
+                                pal().text_muted
+                            })
+                            .bg(if staged_count == 0 {
+                                pal().bg_panel
+                            } else if dp_hover {
+                                pal().accent_cyan
+                            } else {
+                                pal().status_working
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ))),
+                    r.draft_pr_btn,
+                );
+            }
+
             let dc_hover = hover_target == Some(18);
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -11452,6 +11481,7 @@ mod tests {
                     gd.log_toggle_btn,
                     gd.stage_btn,
                     gd.commit_btn,
+                    gd.draft_pr_btn,
                     gd.discard_btn,
                     gd.inject_btn,
                     gd.refresh_btn,
