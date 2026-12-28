@@ -11562,4 +11562,27 @@ mod tests {
         assert_eq!(resolve_split_relay_pair(0, 3, false), (3, 0));
         assert_eq!(resolve_split_relay_pair(0, 3, true), (0, 3));
     }
+
+    #[test]
+    fn redteam_truncate_display_width_cjk_emoji_and_tiny_bounds() {
+        use unicode_width::UnicodeWidthChar;
+        let samples = [
+            "",
+            "a",
+            "中文标题测试会话",
+            "🚀🔥 Qcin 双栏分屏 Agent 交接",
+            "e\u{0301} combining + 👨‍👩‍👧‍👦 family",
+        ];
+        for s in samples {
+            for max_w in 0usize..=16 {
+                let (out, reported_w) = truncate_display_width(s, max_w);
+                let actual_w: usize = out.chars().map(|c| c.width().unwrap_or(0)).sum();
+                assert_eq!(actual_w, reported_w, "width mismatch for {s:?} @ {max_w}");
+                assert!(
+                    actual_w <= max_w,
+                    "overflow for {s:?} @ max_w={max_w}: out={out:?} w={actual_w}"
+                );
+            }
+        }
+    }
 }

@@ -1492,23 +1492,10 @@ impl App {
         };
         let (src_idx, dst_idx) =
             ui::resolve_split_relay_pair(primary, sec, self.split_focus_secondary);
-        let Some((src_title, src_harness, lines)) = self.sessions.get(src_idx).map(|item| {
-            let lines = item
-                .runtime
-                .as_ref()
-                .map(|rt| rt.capture_recent_output_tail(80))
-                .unwrap_or_default();
-            (
-                item.meta.display_title().to_string(),
-                item.meta.harness.clone(),
-                lines,
-            )
-        }) else {
+        let Some((src_title, formatted)) = self.build_session_handoff_prompt(src_idx) else {
             return;
         };
-        let Some((prompt, count)) =
-            session::format_agent_handoff_prompt(&src_title, &src_harness, &lines)
-        else {
+        let Some((prompt, count)) = formatted else {
             self.set_toast(format!("对侧分屏「{src_title}」当前暂无可交接的输出"));
             return;
         };
@@ -2062,27 +2049,29 @@ impl App {
         }
     }
 
+    fn build_session_handoff_prompt(
+        &self,
+        idx: usize,
+    ) -> Option<(String, Option<(String, usize)>)> {
+        let item = self.sessions.get(idx)?;
+        let title = item.meta.display_title().to_string();
+        let lines = item
+            .runtime
+            .as_ref()
+            .map(|rt| rt.capture_recent_output_tail(80))
+            .unwrap_or_default();
+        let formatted = session::format_agent_handoff_prompt(&title, &item.meta.harness, &lines);
+        Some((title, formatted))
+    }
+
     fn handoff_swarm_target_output(&mut self, target: &SwarmTarget) {
         match *target {
             SwarmTarget::Managed(idx) => {
-                let Some((title, harness, lines)) = self.sessions.get(idx).map(|item| {
-                    let lines = item
-                        .runtime
-                        .as_ref()
-                        .map(|rt| rt.capture_recent_output_tail(80))
-                        .unwrap_or_default();
-                    (
-                        item.meta.display_title().to_string(),
-                        item.meta.harness.clone(),
-                        lines,
-                    )
-                }) else {
+                let Some((title, formatted)) = self.build_session_handoff_prompt(idx) else {
                     self.set_toast("目标 Agent 会话不存在");
                     return;
                 };
-                let Some((prompt, count)) =
-                    session::format_agent_handoff_prompt(&title, &harness, &lines)
-                else {
+                let Some((prompt, count)) = formatted else {
                     self.set_toast(format!("Agent「{title}」当前暂无可注入的输出"));
                     return;
                 };

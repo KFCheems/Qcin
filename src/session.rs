@@ -664,8 +664,6 @@ pub fn extract_screen_row_text(screen: &vt100::Screen, row: u16) -> String {
     line
 }
 
-/// Extract up to `max_non_empty` non-empty lines from the bottom of a `vt100::Screen`
-/// without serializing the entire screen or allocating strings for blank cells.
 /// Extract the newest meaningful lines from subshell output within `(max_lines, max_bytes)` bounds.
 /// Preserves the tail (latest errors/test output) and truncates strictly on UTF-8 char boundaries.
 pub fn format_subshell_output_tail(
@@ -695,7 +693,7 @@ pub fn format_subshell_output_tail(
 
     let mut chosen: Vec<&str> = Vec::with_capacity(slice.len());
     let mut used_bytes = 0usize;
-    let mut truncated = start > 0;
+    let mut truncated = lines[..start].iter().any(|l| !l.trim().is_empty());
 
     for line in slice.iter().rev() {
         let trimmed_end = line.trim_end();
@@ -730,6 +728,24 @@ pub fn format_subshell_output_tail(
     Some((out, count))
 }
 
+/// Pick a CommonMark-safe backtick fence strictly longer than any backtick run in `body`
+/// so nested Markdown code blocks inside Agent or subshell output cannot break out of the fence.
+fn markdown_code_fence(body: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for b in body.bytes() {
+        if b == b'`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    "`".repeat(max_run.clamp(2, 15) + 1)
+}
+
 /// Format subshell recent output into a ready-to-edit Markdown prompt for Coding Agent CLI injection.
 pub fn format_subshell_inject_prompt(
     dir_display: &str,
@@ -744,7 +760,8 @@ pub fn format_subshell_inject_prompt(
     } else {
         format!("以下是临时终端（Alt+T · {dir}）最新输出，请分析并协助处理：")
     };
-    let prompt = format!("{header}\n```text\n{tail}\n```\n");
+    let fence = markdown_code_fence(&tail);
+    let prompt = format!("{header}\n{fence}text\n{tail}\n{fence}\n");
     Some((prompt, count))
 }
 
@@ -765,7 +782,8 @@ pub fn format_agent_handoff_prompt(
         (false, true) => format!("以下是 Agent「{title}」的最新输出，请结合上下文继续处理："),
         (true, _) => "以下是另一位 Agent 的最新输出，请结合上下文继续处理：".to_string(),
     };
-    let prompt = format!("{header}\n```text\n{tail}\n```\n");
+    let fence = markdown_code_fence(&tail);
+    let prompt = format!("{header}\n{fence}text\n{tail}\n{fence}\n");
     Some((prompt, count))
 }
 
@@ -4219,10 +4237,10 @@ mod tests {
     #[test]
     fn format_subshell_output_tail_keeps_newest_lines_and_truncates_utf8_safely() {
         assert!(format_subshell_output_tail(&[], 60, 4096).is_none());
-        assert!(format_subshell_output_tail(&["   ".into(), "".into()], 60, 4096).is_none());
+        assert!(format_subshell_output_tail(&["   ".into(), String::new()], 60, 4096).is_none());
 
         let sample: Vec<String> = vec![
-            "".into(),
+            String::new(),
             "old line 1".into(),
             "error[E0308]: mismatched types".into(),
             "  --> src/main.rs:42:9".into(),
@@ -4244,7 +4262,7 @@ mod tests {
 
     #[test]
     fn format_subshell_inject_prompt_formats_markdown_and_rejects_blank() {
-        assert!(format_subshell_inject_prompt("~/qcin", &["".into()]).is_none());
+        assert!(format_subshell_inject_prompt("~/qcin", &[String::new()]).is_none());
         let lines: Vec<String> = vec!["cargo test".into(), "FAILED: test_foo".into()];
         let (prompt, count) = format_subshell_inject_prompt("~/qcin", &lines).unwrap();
         assert_eq!(count, 2);
@@ -4276,5 +4294,46 @@ mod tests {
         assert!(prompt.contains("Agent「前端审查」的最新输出"));
         assert!(prompt.contains("... (前文已截断)"));
         assert!(prompt.len() < 4600);
+    }
+
+    #[test]
+    fn redteam_output_tail_leading_blanks_fence_breakout_and_throughput() {
+        // 1. Leading blank lines beyond max_lines must NOT trigger false truncation banner
+        let mut mostly_blank: Vec<String> = vec![String::new(); 200];
+        mostly_blank.push("line-a".into());
+        mostly_blank.push("line-b".into());
+        let (tail, cnt) = format_subshell_output_tail(&mostly_blank, 60, 4096).unwrap();
+        assert_eq!(cnt, 2);
+        assert!(!tail.contains("前文已截断"));
+
+        // 2. Nested triple backticks in Agent output must not break outer Markdown fence
+        let fenced = vec![
+            "Here is the patch:".into(),
+            "```rust".into(),
+            "fn ok() {}".into(),
+            "```".into(),
+        ];
+        let (prompt, _) = format_agent_handoff_prompt("codex-a", "codex", &fenced).unwrap();
+        assert!(prompt.contains("\n````text\n"));
+        assert!(prompt.ends_with("\n````\n"));
+
+        // 3. Oversized single emoji/CJK line must truncate cleanly on UTF-8 boundary
+        let mega = vec!["🚀中文边界测试🔥".repeat(600)];
+        let (cut, cnt2) = format_subshell_output_tail(&mega, 60, 256).unwrap();
+        assert_eq!(cnt2, 1);
+        assert!(cut.starts_with("... (前文已截断)\n"));
+        assert!(cut.len() <= 300);
+
+        // 4. 50,000-line streaming tail stress check
+        let t0 = std::time::Instant::now();
+        let big: Vec<String> = (0..50_000).map(|i| format!("log-line-{i}: ok")).collect();
+        let (big_tail, big_cnt) = format_subshell_output_tail(&big, 60, 4096).unwrap();
+        assert_eq!(big_cnt, 60);
+        assert!(big_tail.contains("log-line-49999: ok"));
+        assert!(
+            t0.elapsed().as_millis() < 200,
+            "50k tail formatting too slow: {:?}",
+            t0.elapsed()
+        );
     }
 }
