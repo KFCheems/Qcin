@@ -611,7 +611,7 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
         /// Some(0..=2) = quick target pills, Some(3) = auto_submit toggle, Some(4) = queue_if_busy toggle,
-        /// Some(10) = send btn, Some(11) = close btn
+        /// Some(10) = send btn, Some(11) = close btn, Some(12) = fill active output btn
         hover_target: Option<u8>,
     },
     ForkSession {
@@ -3060,7 +3060,23 @@ pub struct BroadcastModalRects {
     pub submit_toggle: Rect,
     pub list: Rect,
     pub send_btn: Rect,
+    pub fill_output_btn: Rect,
     pub close_btn: Rect,
+}
+
+/// Format a single-line preview for the Broadcast input bar so multi-line prompts
+/// (e.g. filled via `Alt+O` from active Agent output) stay clean on one row.
+pub fn format_broadcast_input_preview(prompt: &str) -> std::borrow::Cow<'_, str> {
+    if !prompt.contains('\n') {
+        return std::borrow::Cow::Borrowed(prompt);
+    }
+    let line_count = prompt.lines().count().max(1);
+    let first = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    std::borrow::Cow::Owned(format!("[多行 · {line_count}行] {first}"))
 }
 
 pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
@@ -3115,6 +3131,16 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
     let send_x = inner_x.saturating_add(1).min(left_limit);
     let send_w = 20.min(left_limit.saturating_sub(send_x));
     let send_btn = Rect::new(send_x, btn_y, send_w, if send_w > 0 { btn_h } else { 0 });
+    let fill_x = send_x
+        .saturating_add(send_w.saturating_add(1))
+        .min(left_limit);
+    let fill_w = 21.min(left_limit.saturating_sub(fill_x));
+    let fill_output_btn = Rect::new(
+        fill_x,
+        btn_y,
+        fill_w,
+        if fill_w >= 8 { btn_h } else { 0 },
+    );
     BroadcastModalRects {
         modal,
         input,
@@ -3123,6 +3149,7 @@ pub fn broadcast_modal_rects(frame: Rect) -> BroadcastModalRects {
         submit_toggle,
         list,
         send_btn,
+        fill_output_btn,
         close_btn,
     }
 }
@@ -9375,7 +9402,8 @@ fn draw_broadcast_modal(
             Span::styled("▏", Style::default().fg(pal().accent_cyan)),
         ])
     } else {
-        let (clipped, _) = truncate_display_width(prompt, iw.saturating_sub(10));
+        let preview = format_broadcast_input_preview(prompt);
+        let (clipped, _) = truncate_display_width(&preview, iw.saturating_sub(10));
         Line::from(vec![
             Span::styled(
                 " 指令: ",
@@ -9578,6 +9606,25 @@ fn draw_broadcast_modal(
         ))),
         r.send_btn,
     );
+
+    if r.fill_output_btn.width >= 8 && r.fill_output_btn.height > 0 {
+        let fill_hover = hover_target == Some(12);
+        let (ffg, fbg) = if fill_hover {
+            (pal().bg_panel, pal().accent_violet)
+        } else {
+            (pal().accent_violet, pal().bg_selected)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [⚡ 当前输出 Alt+O] ",
+                Style::default()
+                    .fg(ffg)
+                    .bg(fbg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            r.fill_output_btn,
+        );
+    }
 
     let close_hover = hover_target == Some(11);
     frame.render_widget(
@@ -11367,7 +11414,11 @@ mod tests {
                 bc.modal,
                 &[bc.pills[0], bc.pills[1], bc.pills[2], bc.queue_toggle, bc.submit_toggle],
             );
-            check_row("broadcast_btns", bc.modal, &[bc.send_btn, bc.close_btn]);
+            check_row(
+                "broadcast_btns",
+                bc.modal,
+                &[bc.send_btn, bc.fill_output_btn, bc.close_btn],
+            );
 
             let md = media_modal_rects(f);
             check_row(
@@ -11582,6 +11633,28 @@ mod tests {
                     actual_w <= max_w,
                     "overflow for {s:?} @ max_w={max_w}: out={out:?} w={actual_w}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn format_broadcast_input_preview_summarizes_multiline_and_keeps_single_line() {
+        assert_eq!(format_broadcast_input_preview("cargo test"), "cargo test");
+        let multi = "以下是 Agent「alpha」的最新输出：\n```text\nerror[E0308]\n```\n";
+        let preview = format_broadcast_input_preview(multi);
+        assert!(preview.starts_with("[多行 · 4行] 以下是 Agent「alpha」的最新输出："));
+        assert!(!preview.contains('\n'));
+    }
+
+    #[test]
+    fn broadcast_fill_output_btn_never_overlaps_across_widths() {
+        for w in 20u16..=160 {
+            let r = broadcast_modal_rects(Rect::new(0, 0, w, 30));
+            if r.send_btn.width > 0 && r.fill_output_btn.width > 0 {
+                assert!(r.send_btn.x + r.send_btn.width <= r.fill_output_btn.x);
+            }
+            if r.fill_output_btn.width > 0 && r.close_btn.width > 0 {
+                assert!(r.fill_output_btn.x + r.fill_output_btn.width <= r.close_btn.x);
             }
         }
     }

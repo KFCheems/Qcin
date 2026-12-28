@@ -2835,6 +2835,38 @@ impl App {
         }
     }
 
+    fn fill_broadcast_from_active_output(&mut self) {
+        let Some(idx) = self.focused_session_index().or_else(|| self.active_session_index()) else {
+            self.set_toast("当前未选中活跃 Agent 会话，无法填入输出");
+            return;
+        };
+        let src_slug = self
+            .sessions
+            .get(idx)
+            .map(|s| s.meta.name.clone())
+            .unwrap_or_default();
+        let Some((title, formatted)) = self.build_session_handoff_prompt(idx) else {
+            self.set_toast("当前 Agent 会话不存在");
+            return;
+        };
+        let Some((handoff, count)) = formatted else {
+            self.set_toast(format!("Agent「{title}」当前暂无可填入的输出"));
+            return;
+        };
+        if let ModalState::Broadcast {
+            prompt, targets, ..
+        } = &mut self.modal
+        {
+            *prompt = handoff;
+            if targets.len() > 1 {
+                targets.retain(|t| t != &src_slug);
+            }
+            self.set_toast(format!(
+                "⚡ 已填入「{title}」最新输出 {count} 行（按 Enter 群发）"
+            ));
+        }
+    }
+
     fn execute_broadcast(
         &mut self,
         prompt: &str,
@@ -2880,9 +2912,14 @@ impl App {
             self.ensure_session_running(idx, false);
             if let Some(item) = self.sessions.get_mut(idx) {
                 if let Some(rt) = item.runtime.as_ref() {
-                    rt.write_bytes(prompt.as_bytes());
-                    if auto_submit {
-                        rt.write_bytes(b"\r");
+                    if prompt.contains('\n') {
+                        let payload = wrap_bracketed_paste(prompt, auto_submit);
+                        rt.write_bytes(&payload);
+                    } else {
+                        rt.write_bytes(prompt.as_bytes());
+                        if auto_submit {
+                            rt.write_bytes(b"\r");
+                        }
                     }
                     item.meta.last_active_at = now;
                     sent += 1;
@@ -3997,6 +4034,7 @@ impl App {
         let mut do_save_custom_snippet: Option<(String, String)> = None;
         let mut do_delete_custom_snippet: Option<(String, String)> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
+        let mut do_fill_broadcast_output = false;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool, bool)> = None;
         let mut do_fork_session: Option<(usize, String, bool, bool, bool)> = None;
         let mut do_queue_send_now: Option<String> = None;
@@ -5211,6 +5249,9 @@ impl App {
                     KeyCode::Char('e') | KeyCode::Char('E') if alt => {
                         *queue_if_busy = !*queue_if_busy;
                     }
+                    KeyCode::Char('o') | KeyCode::Char('O') if alt => {
+                        do_fill_broadcast_output = true;
+                    }
                     KeyCode::Char('a') | KeyCode::Char('A') if alt => {
                         let live = select_broadcast_targets(&self.sessions, 0);
                         if targets.len() == live.len() && !live.is_empty() {
@@ -5891,6 +5932,9 @@ impl App {
         }
         if let Some(idx) = do_toggle_broadcast_idx {
             self.toggle_broadcast_target(idx);
+        }
+        if do_fill_broadcast_output {
+            self.fill_broadcast_from_active_output();
         }
         if let Some((prompt, targets, auto_submit, queue_if_busy)) = do_broadcast_send {
             self.execute_broadcast(&prompt, &targets, auto_submit, queue_if_busy);
@@ -6657,6 +6701,8 @@ impl App {
                         Some(4)
                     } else if in_rect(r.send_btn, mouse.column, mouse.row) {
                         Some(10)
+                    } else if in_rect(r.fill_output_btn, mouse.column, mouse.row) {
+                        Some(12)
                     } else if in_rect(r.close_btn, mouse.column, mouse.row) {
                         Some(11)
                     } else {
@@ -6729,6 +6775,8 @@ impl App {
                             scroll,
                             hover_target,
                         };
+                    } else if in_rect(r.fill_output_btn, mouse.column, mouse.row) {
+                        self.fill_broadcast_from_active_output();
                     } else if in_rect(r.send_btn, mouse.column, mouse.row) {
                         if !prompt.trim().is_empty() && !targets.is_empty() {
                             self.modal = ModalState::None;
