@@ -90,7 +90,8 @@ use ui::{
     file_picker_modal_rects, filter_palette_entries_with_mru, filter_project_files, filter_snippets,
     fork_modal_rects, format_file_refs_for_inject, git_diff_modal_rects, help_modal_rects,
     import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
-    prompt_queue_modal_rects, record_palette_mru, rename_modal_rects, scrollback_modal_rects,
+    prompt_queue_modal_rects, record_palette_mru, rename_modal_rects, scrollback_jump_pill_rect,
+    scrollback_modal_rects,
     settings_modal_rects_for_modal, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
     toggle_picked_file, color_to_rgb, resolve_theme_display_name,
     resolve_theme_palette, ActiveView, FocusPane, GitDiscardTarget, LayoutAreas, ModalState,
@@ -353,6 +354,7 @@ struct App {
     active_git_branch: Option<String>,
     last_git_poll: Instant,
     subshell: Option<SubshellOverlay>,
+    scrollback_jump_hovered: u8,
     pty_selection: Option<PtySelection>,
     scrollback_cache: Vec<ScrollbackLine>,
     import_candidates: Vec<ImportableConversation>,
@@ -462,6 +464,7 @@ impl App {
             active_git_branch: None,
             last_git_poll: Instant::now(),
             subshell: None,
+            scrollback_jump_hovered: 0,
             pty_selection: None,
             scrollback_cache: Vec::new(),
             import_candidates: Vec::new(),
@@ -1659,6 +1662,73 @@ impl App {
         if let Some(mut sub) = self.subshell.take() {
             sub.runtime.kill();
             self.set_toast("已结束临时终端进程");
+        }
+    }
+
+    fn reset_scrollback_if_scrolled(rt: &SessionRuntime) {
+        if let Ok(mut parser) = rt.parser.lock() {
+            if parser.screen().scrollback() > 0 {
+                parser.set_scrollback(0);
+            }
+        }
+    }
+
+    fn pty_scrollback_offset(rt: &SessionRuntime) -> usize {
+        rt.parser
+            .lock()
+            .ok()
+            .map(|p| {
+                let sc = p.screen();
+                if sc.alternate_screen() {
+                    0
+                } else {
+                    sc.scrollback()
+                }
+            })
+            .unwrap_or(0)
+    }
+
+    fn scroll_runtime_by(rt: &SessionRuntime, delta: isize, jump_bottom: bool) {
+        if let Ok(mut parser) = rt.parser.lock() {
+            if parser.screen().alternate_screen() {
+                return;
+            }
+            if jump_bottom {
+                parser.set_scrollback(0);
+            } else {
+                let cur = parser.screen().scrollback();
+                let next = if delta > 0 {
+                    cur.saturating_add(delta as usize)
+                } else {
+                    cur.saturating_sub(delta.unsigned_abs())
+                };
+                parser.set_scrollback(next);
+            }
+        }
+    }
+
+    fn scroll_focused_pty(&mut self, page_delta: isize, jump_bottom: bool) {
+        if self.subshell_visible() {
+            let h = subshell_modal_rects(self.last_areas.main_pane).inner.height;
+            let step = (h / 2).max(5) as isize;
+            if let Some(ref sub) = self.subshell {
+                Self::scroll_runtime_by(&sub.runtime, page_delta * step, jump_bottom);
+            }
+            return;
+        }
+        let Some(target_idx) = self.focused_session_index() else {
+            return;
+        };
+        let pane_h = if self.split_focus_secondary && self.split_session_index().is_some() {
+            self.last_areas.split_pty_area.height
+        } else {
+            self.last_areas.pty_area.height
+        };
+        let step = (pane_h / 2).max(5) as isize;
+        if let Some(item) = self.sessions.get(target_idx) {
+            if let Some(ref rt) = item.runtime {
+                Self::scroll_runtime_by(rt, page_delta * step, jump_bottom);
+            }
         }
     }
 
@@ -3505,11 +3575,24 @@ impl App {
                         self.should_quit = true;
                         return;
                     }
+                    KeyCode::PageUp => {
+                        self.scroll_focused_pty(1, false);
+                        return;
+                    }
+                    KeyCode::PageDown => {
+                        self.scroll_focused_pty(-1, false);
+                        return;
+                    }
+                    KeyCode::End => {
+                        self.scroll_focused_pty(0, true);
+                        return;
+                    }
                     _ => {}
                 }
             }
             if let Some(ref sub) = self.subshell {
                 if let Some(bytes) = key_event_to_vt_bytes(key) {
+                    Self::reset_scrollback_if_scrolled(&sub.runtime);
                     sub.runtime.write_bytes(&bytes);
                 }
             }
@@ -3529,6 +3612,18 @@ impl App {
                 }
                 KeyCode::Char('t') | KeyCode::Char('T') => {
                     self.toggle_subshell();
+                    return;
+                }
+                KeyCode::PageUp => {
+                    self.scroll_focused_pty(1, false);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    self.scroll_focused_pty(-1, false);
+                    return;
+                }
+                KeyCode::End => {
+                    self.scroll_focused_pty(0, true);
                     return;
                 }
                 KeyCode::Char('\\') => {
@@ -3796,6 +3891,7 @@ impl App {
                     if let Some(bytes) = key_event_to_vt_bytes(key) {
                         if let Some(item) = self.sessions.get_mut(target_idx) {
                             if let Some(ref rt) = item.runtime {
+                                Self::reset_scrollback_if_scrolled(rt);
                                 rt.write_bytes(&bytes);
                                 item.meta.last_active_at = now_secs();
                             }
@@ -8325,11 +8421,19 @@ impl App {
             return;
         }
 
-        // Subshell overlay mouse handling (4 header buttons hover/click, click-outside hides to bg, scrollback)
+        // Subshell overlay mouse handling (4 header buttons hover/click, jump-to-bottom pill, click-outside hides to bg, scrollback)
         if self.subshell_visible() {
             let sr = subshell_modal_rects(self.last_areas.main_pane);
+            let sub_sb = self
+                .subshell
+                .as_ref()
+                .map(|s| Self::pty_scrollback_offset(&s.runtime))
+                .unwrap_or(0);
+            let sub_pill = scrollback_jump_pill_rect(sr.inner, sub_sb);
             match mouse.kind {
                 MouseEventKind::Moved => {
+                    self.scrollback_jump_hovered =
+                        if in_rect(sub_pill, mouse.column, mouse.row) { 3 } else { 0 };
                     if let Some(ref mut sub) = self.subshell {
                         sub.hover_btn = if in_rect(sr.close_btn, mouse.column, mouse.row) {
                             Some(1)
@@ -8345,7 +8449,12 @@ impl App {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if in_rect(sr.inject_btn, mouse.column, mouse.row) {
+                    if in_rect(sub_pill, mouse.column, mouse.row) {
+                        if let Some(ref sub) = self.subshell {
+                            Self::reset_scrollback_if_scrolled(&sub.runtime);
+                            self.scrollback_jump_hovered = 0;
+                        }
+                    } else if in_rect(sr.inject_btn, mouse.column, mouse.row) {
                         self.inject_subshell_output_to_agent();
                     } else if in_rect(sr.copy_btn, mouse.column, mouse.row) {
                         self.copy_subshell_output();
@@ -8682,6 +8791,17 @@ impl App {
                             return;
                         }
                         if in_rect(self.last_areas.split_pty_area, mouse.column, mouse.row) {
+                            if let Some(rt) = self.sessions.get(sec_idx).and_then(|s| s.runtime.as_ref()) {
+                                let pill = scrollback_jump_pill_rect(
+                                    self.last_areas.split_pty_area,
+                                    Self::pty_scrollback_offset(rt),
+                                );
+                                if in_rect(pill, mouse.column, mouse.row) {
+                                    Self::reset_scrollback_if_scrolled(rt);
+                                    self.scrollback_jump_hovered = 0;
+                                    return;
+                                }
+                            }
                             if mouse.modifiers.contains(KeyModifiers::ALT) {
                                 let row = mouse.row - self.last_areas.split_pty_area.y;
                                 self.handle_pty_anchor_click(sec_idx, row, false);
@@ -8711,6 +8831,21 @@ impl App {
                     && in_rect(self.last_areas.pty_area, mouse.column, mouse.row)
                 {
                     self.split_focus_secondary = false;
+                    if let Some(rt) = self
+                        .active_session_index()
+                        .and_then(|i| self.sessions.get(i))
+                        .and_then(|s| s.runtime.as_ref())
+                    {
+                        let pill = scrollback_jump_pill_rect(
+                            self.last_areas.pty_area,
+                            Self::pty_scrollback_offset(rt),
+                        );
+                        if in_rect(pill, mouse.column, mouse.row) {
+                            Self::reset_scrollback_if_scrolled(rt);
+                            self.scrollback_jump_hovered = 0;
+                            return;
+                        }
+                    }
                     if mouse.modifiers.contains(KeyModifiers::ALT) {
                         if let Some(act_idx) = self.active_session_index() {
                             let row = mouse.row - self.last_areas.pty_area.y;
@@ -8737,6 +8872,45 @@ impl App {
                 self.forward_mouse_to_pty(mouse);
             }
             MouseEventKind::Moved => {
+                self.scrollback_jump_hovered = if matches!(self.active_view, ActiveView::Session(_)) {
+                    let main_hit = self
+                        .active_session_index()
+                        .and_then(|i| self.sessions.get(i))
+                        .and_then(|s| s.runtime.as_ref())
+                        .map(|rt| {
+                            in_rect(
+                                scrollback_jump_pill_rect(
+                                    self.last_areas.pty_area,
+                                    Self::pty_scrollback_offset(rt),
+                                ),
+                                mouse.column,
+                                mouse.row,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if main_hit {
+                        1
+                    } else {
+                        let split_hit = self
+                            .split_session_index()
+                            .and_then(|i| self.sessions.get(i))
+                            .and_then(|s| s.runtime.as_ref())
+                            .map(|rt| {
+                                in_rect(
+                                    scrollback_jump_pill_rect(
+                                        self.last_areas.split_pty_area,
+                                        Self::pty_scrollback_offset(rt),
+                                    ),
+                                    mouse.column,
+                                    mouse.row,
+                                )
+                            })
+                            .unwrap_or(false);
+                        if split_hit { 2 } else { 0 }
+                    }
+                } else {
+                    0
+                };
                 self.header_shell_hovered = matches!(self.active_view, ActiveView::Session(_))
                     && in_rect(self.last_areas.header_shell_btn, mouse.column, mouse.row);
                 self.header_sleep_hovered = matches!(self.active_view, ActiveView::Session(_))
@@ -9208,6 +9382,7 @@ impl App {
         }
 
         if let Some(sub) = self.subshell.as_ref().filter(|s| s.visible) {
+            Self::reset_scrollback_if_scrolled(&sub.runtime);
             let payload = wrap_bracketed_paste(text, false);
             sub.runtime.write_bytes(&payload);
             return;
@@ -9238,6 +9413,7 @@ impl App {
                 if let Some(target_idx) = self.focused_session_index() {
                     if let Some(item) = self.sessions.get(target_idx) {
                         if let Some(ref rt) = item.runtime {
+                            Self::reset_scrollback_if_scrolled(rt);
                             let payload = wrap_bracketed_paste(text, false);
                             rt.write_bytes(&payload);
                         }
@@ -10146,6 +10322,7 @@ fn main() -> io::Result<()> {
                         hover_btn: s.hover_btn,
                     }),
                     subshell_bg_running: app.subshell_background(),
+                    scrollback_jump_hovered: app.scrollback_jump_hovered,
                     pty_selection: app.pty_selection,
                     scrollback_lines: &app.scrollback_cache,
                     import_candidates: &app.import_candidates,

@@ -1889,6 +1889,28 @@ pub fn subshell_modal_rects(main_pane: Rect) -> SubshellModalRects {
     }
 }
 
+pub fn scrollback_jump_label(offset: usize) -> String {
+    format!(" ↑{offset}行 · ↓回底 ")
+}
+
+/// Bottom-right floating HUD pill shown when a live PTY or subshell is scrolled up into history.
+pub fn scrollback_jump_pill_rect(area: Rect, offset: usize) -> Rect {
+    if offset == 0 || area.width < 16 || area.height < 2 {
+        return Rect::default();
+    }
+    let label = scrollback_jump_label(offset);
+    let w = (unicode_width::UnicodeWidthStr::width(label.as_str()) as u16).min(area.width);
+    if w < 10 {
+        return Rect::default();
+    }
+    let x = area
+        .x
+        .saturating_add(area.width.saturating_sub(w.saturating_add(1)))
+        .max(area.x);
+    let y = area.y.saturating_add(area.height.saturating_sub(1));
+    Rect::new(x, y, w.min(area.x + area.width - x), 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtySelection {
     pub start_row: u16,
@@ -1978,6 +2000,8 @@ pub struct RenderState<'a> {
     pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
     pub subshell_bg_running: bool,
+    /// 0 = none, 1 = primary PTY, 2 = secondary split PTY, 3 = subshell
+    pub scrollback_jump_hovered: u8,
     pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
     pub import_candidates: &'a [ImportableConversation],
@@ -3672,6 +3696,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
             areas.main_pane,
             sub,
             matches!(state.modal, ModalState::None),
+            state.scrollback_jump_hovered == 3,
         ) {
             areas.ime_anchor = Some(anchor);
         }
@@ -5817,7 +5842,14 @@ fn draw_session(
         } else {
             None
         };
-        return blit_vt_screen(frame, pty_area, parser.screen(), sel, show_cursor);
+        return blit_vt_screen(
+            frame,
+            pty_area,
+            parser.screen(),
+            sel,
+            show_cursor,
+            state.scrollback_jump_hovered == 1,
+        );
     }
     None
 }
@@ -5830,6 +5862,7 @@ fn blit_vt_screen(
     screen: &vt100::Screen,
     selection: Option<PtySelection>,
     show_cursor: bool,
+    jump_hovered: bool,
 ) -> Option<(u16, u16)> {
     let buf = frame.buffer_mut();
     let (srows, scols) = screen.size();
@@ -5861,6 +5894,30 @@ fn blit_vt_screen(
                 }
             }
         }
+    }
+    let sb = screen.scrollback();
+    if sb > 0 {
+        let pill = scrollback_jump_pill_rect(area, sb);
+        if pill.width > 0 && pill.height > 0 {
+            let label = scrollback_jump_label(sb);
+            let bg = if jump_hovered {
+                pal().accent_cyan
+            } else {
+                pal().accent_violet
+            };
+            frame.render_widget(Clear, pill);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    label,
+                    Style::default()
+                        .fg(pal().fg_on_accent())
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                pill,
+            );
+        }
+        return None;
     }
     if show_cursor {
         if !screen.hide_cursor() {
@@ -6056,7 +6113,14 @@ fn draw_secondary_split_session(
             && state.subshell.is_none()
             && !state.search_active;
         let sel = if focused { state.pty_selection } else { None };
-        return blit_vt_screen(frame, pty_area, parser.screen(), sel, show_cursor);
+        return blit_vt_screen(
+            frame,
+            pty_area,
+            parser.screen(),
+            sel,
+            show_cursor,
+            state.scrollback_jump_hovered == 2,
+        );
     }
     None
 }
@@ -6066,6 +6130,7 @@ fn draw_subshell_overlay(
     main_pane: Rect,
     sub: &SubshellRender,
     has_focus: bool,
+    jump_hovered: bool,
 ) -> Option<(u16, u16)> {
     let sr = subshell_modal_rects(main_pane);
     let modal = sr.modal;
@@ -6140,7 +6205,7 @@ fn draw_subshell_overlay(
     }
 
     if let Ok(parser) = sub.runtime.parser.lock() {
-        return blit_vt_screen(frame, sr.inner, parser.screen(), None, has_focus);
+        return blit_vt_screen(frame, sr.inner, parser.screen(), None, has_focus, jump_hovered);
     }
     None
 }
@@ -6648,6 +6713,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
         ("Alt+T", "弹出 / 后台挂起当前目录临时终端（进程保活；终端内 Alt+K 结束）"),
+        ("Alt+PgUp/PgDn/End", "终端历史回看翻页 / 一键回到底部（输入时自动回底）"),
         ("Alt+F", "搜索回滚输出与 OSC 8 / file:line 锚点（Alt+L 筛选 · Alt+G Diff · Alt+A 注入 · Alt+O 打开）"),
         ("Alt+左/右键 (终端区)", "实时点击报错 file:line 跳 Diff/打开链接 · Alt+右键直接注入 @path:line"),
         ("/", "草稿态调用当前 Harness 斜杠命令（内置 / Skills / 扩展）"),
@@ -10655,6 +10721,28 @@ mod tests {
                     }
                     prev_right = Some(b.x + b.width);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn scrollback_jump_pill_rect_bounds_and_label_width() {
+        assert_eq!(scrollback_jump_pill_rect(Rect::new(0, 0, 80, 24), 0), Rect::default());
+        assert_eq!(scrollback_jump_pill_rect(Rect::new(0, 0, 14, 10), 12), Rect::default());
+        assert_eq!(scrollback_jump_pill_rect(Rect::new(0, 0, 80, 1), 12), Rect::default());
+
+        for (w, h) in [(20u16, 4u16), (48, 12), (100, 36), (200, 50)] {
+            for offset in [1usize, 42, 1999] {
+                let area = Rect::new(28, 3, w, h);
+                let pill = scrollback_jump_pill_rect(area, offset);
+                assert_eq!(pill.height, 1);
+                assert!(pill.x >= area.x);
+                assert!(pill.x + pill.width <= area.x + area.width);
+                assert_eq!(pill.y, area.y + area.height - 1);
+                let lbl_w = unicode_width::UnicodeWidthStr::width(
+                    scrollback_jump_label(offset).as_str(),
+                ) as u16;
+                assert_eq!(pill.width, lbl_w.min(area.width));
             }
         }
     }
