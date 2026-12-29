@@ -288,6 +288,7 @@ struct SubshellOverlay {
     dir_display: String,
     runtime: SessionRuntime,
     hover_btn: Option<u8>,
+    visible: bool,
 }
 
 struct PendingTitleUpdate {
@@ -1646,10 +1647,37 @@ impl App {
         self.inject_text_to_active(&prompt, &format!("临时终端输出 {count} 行（未自动回车）"));
     }
 
-    fn toggle_subshell(&mut self) {
+    fn subshell_visible(&self) -> bool {
+        self.subshell.as_ref().is_some_and(|s| s.visible)
+    }
+
+    fn subshell_background(&self) -> bool {
+        self.subshell.as_ref().is_some_and(|s| !s.visible)
+    }
+
+    fn kill_subshell(&mut self) {
         if let Some(mut sub) = self.subshell.take() {
             sub.runtime.kill();
-            self.set_toast("已关闭临时终端");
+            self.set_toast("已结束临时终端进程");
+        }
+    }
+
+    fn toggle_subshell(&mut self) {
+        if let Some(ref mut sub) = self.subshell {
+            if sub.visible {
+                sub.visible = false;
+                sub.hover_btn = None;
+                self.set_toast("临时终端已转入后台运行 (Alt+T 随时唤回)");
+            } else {
+                sub.visible = true;
+                sub.hover_btn = None;
+                let inner = subshell_modal_rects(self.last_areas.main_pane).inner;
+                sub.runtime.resize(inner.width.max(40), inner.height.max(10));
+                let dir_display = sub.dir_display.clone();
+                self.set_toast(format!(
+                    ">_ 已唤回临时终端: {dir_display} (Alt+T 后台 · Alt+K 结束)"
+                ));
+            }
             return;
         }
         let (dir, title) = if let Some(idx) = self.active_session_index() {
@@ -1673,8 +1701,11 @@ impl App {
                     dir_display: dir_display.clone(),
                     runtime: rt,
                     hover_btn: None,
+                    visible: true,
                 });
-                self.set_toast(format!(">_ 临时终端: {dir_display} (Alt+T 关闭)"));
+                self.set_toast(format!(
+                    ">_ 临时终端: {dir_display} (Alt+T 后台 · Alt+K 结束)"
+                ));
             }
             Err(e) => {
                 self.set_toast(format!("启动临时终端失败: {e}"));
@@ -2826,7 +2857,7 @@ impl App {
     }
 
     fn send_code_to_subshell(&mut self, code: &str) {
-        if self.subshell.is_none() {
+        if !self.subshell_visible() {
             self.toggle_subshell();
         }
         if let Some(ref sub) = self.subshell {
@@ -3449,13 +3480,17 @@ impl App {
 
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
-        // When popup scratch shell is active, pass 100% of Ctrl+*/Esc/Tab/keys to it;
-        // only Alt+T toggles it closed and Alt+Q quits Qcin.
-        if self.subshell.is_some() {
+        // When popup scratch shell is visible, pass 100% of Ctrl+*/Esc/Tab/keys to it;
+        // Alt+T hides it to background (keeping process alive), Alt+K kills it, Alt+Q quits Qcin.
+        if self.subshell_visible() {
             if alt {
                 match key.code {
                     KeyCode::Char('t') | KeyCode::Char('T') => {
                         self.toggle_subshell();
+                        return;
+                    }
+                    KeyCode::Char('k') | KeyCode::Char('K') => {
+                        self.kill_subshell();
                         return;
                     }
                     KeyCode::Char('i') | KeyCode::Char('I') => {
@@ -8290,8 +8325,8 @@ impl App {
             return;
         }
 
-        // Subshell overlay mouse handling (close button hover/click, click-outside close, scrollback)
-        if self.subshell.is_some() {
+        // Subshell overlay mouse handling (4 header buttons hover/click, click-outside hides to bg, scrollback)
+        if self.subshell_visible() {
             let sr = subshell_modal_rects(self.last_areas.main_pane);
             match mouse.kind {
                 MouseEventKind::Moved => {
@@ -8302,6 +8337,8 @@ impl App {
                             Some(2)
                         } else if in_rect(sr.copy_btn, mouse.column, mouse.row) {
                             Some(3)
+                        } else if in_rect(sr.hide_btn, mouse.column, mouse.row) {
+                            Some(4)
                         } else {
                             None
                         };
@@ -8312,7 +8349,9 @@ impl App {
                         self.inject_subshell_output_to_agent();
                     } else if in_rect(sr.copy_btn, mouse.column, mouse.row) {
                         self.copy_subshell_output();
-                    } else if in_rect(sr.close_btn, mouse.column, mouse.row)
+                    } else if in_rect(sr.close_btn, mouse.column, mouse.row) {
+                        self.kill_subshell();
+                    } else if in_rect(sr.hide_btn, mouse.column, mouse.row)
                         || !in_rect(sr.modal, mouse.column, mouse.row)
                     {
                         self.toggle_subshell();
@@ -9168,7 +9207,7 @@ impl App {
             return;
         }
 
-        if let Some(ref sub) = self.subshell {
+        if let Some(sub) = self.subshell.as_ref().filter(|s| s.visible) {
             let payload = wrap_bracketed_paste(text, false);
             sub.runtime.write_bytes(&payload);
             return;
@@ -9892,8 +9931,13 @@ fn main() -> io::Result<()> {
         if let Some(ref mut sub) = app.subshell {
             let st = sub.runtime.poll_status();
             if st == SessionStatus::Exited {
+                let was_bg = !sub.visible;
                 app.subshell = None;
-                app.set_toast("临时终端已退出");
+                app.set_toast(if was_bg {
+                    "后台临时终端已退出"
+                } else {
+                    "临时终端已退出"
+                });
                 scheduler.mark_dirty();
             } else if st == SessionStatus::Working {
                 any_working = true;
@@ -9936,6 +9980,7 @@ fn main() -> io::Result<()> {
             .wrapping_add(
                 app.subshell
                     .as_ref()
+                    .filter(|s| s.visible)
                     .map(|s| s.runtime.dirty_generation().wrapping_mul(31))
                     .unwrap_or(0),
             )
@@ -10094,12 +10139,13 @@ fn main() -> io::Result<()> {
                     queue_paused,
                     queue_pause_reason: queue_pause_reason.as_deref(),
                     active_git_branch: app.active_git_branch.as_deref(),
-                    subshell: app.subshell.as_ref().map(|s| SubshellRender {
+                    subshell: app.subshell.as_ref().filter(|s| s.visible).map(|s| SubshellRender {
                         title: &s.title,
                         dir_display: &s.dir_display,
                         runtime: &s.runtime,
                         hover_btn: s.hover_btn,
                     }),
+                    subshell_bg_running: app.subshell_background(),
                     pty_selection: app.pty_selection,
                     scrollback_lines: &app.scrollback_cache,
                     import_candidates: &app.import_candidates,
@@ -10220,6 +10266,9 @@ fn main() -> io::Result<()> {
             let _ = write!(stdout, "{}", build_kitty_delete_sequence(KITTY_PREVIEW_IMAGE_ID));
         }
         let _ = stdout.flush();
+    }
+    if let Some(mut sub) = app.subshell.take() {
+        sub.runtime.kill();
     }
     save_sessions(&app.sessions);
     Ok(())

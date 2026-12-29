@@ -1000,7 +1000,7 @@ pub fn filter_palette_entries_with_mru(
             action: PaletteAction::OpenScrollbackAnchors,
         },
         PaletteEntry {
-            label: "弹出 / 关闭当前目录临时终端 (Shell)".to_string(),
+            label: "弹出 / 后台挂起当前目录临时终端 (Shell)".to_string(),
             hint: "Alt+T".to_string(),
             category: "操作",
             action: PaletteAction::ToggleSubshell,
@@ -1827,7 +1827,7 @@ pub struct SubshellRender<'a> {
     pub title: &'a str,
     pub dir_display: &'a str,
     pub runtime: &'a SessionRuntime,
-    /// Some(1)=close, Some(2)=inject to agent, Some(3)=copy output
+    /// Some(1)=kill, Some(2)=inject to agent, Some(3)=copy output, Some(4)=hide to background
     pub hover_btn: Option<u8>,
 }
 
@@ -1836,6 +1836,7 @@ pub struct SubshellModalRects {
     pub modal: Rect,
     pub copy_btn: Rect,
     pub inject_btn: Rect,
+    pub hide_btn: Rect,
     pub close_btn: Rect,
     pub inner: Rect,
 }
@@ -1857,7 +1858,12 @@ pub fn subshell_modal_rects(main_pane: Rect) -> SubshellModalRects {
     let close_w = close_w.min(modal_right.saturating_sub(close_x));
     let close_btn = Rect::new(close_x, modal.y, close_w, if close_w >= 6 { btn_h } else { 0 });
 
-    let inject_limit = close_x.saturating_sub(1).max(left_floor);
+    let hide_limit = close_x.saturating_sub(1).max(left_floor);
+    let hide_w = 10u16.min(hide_limit.saturating_sub(left_floor));
+    let hide_x = hide_limit.saturating_sub(hide_w).max(left_floor);
+    let hide_btn = Rect::new(hide_x, modal.y, hide_w, if hide_w >= 8 { btn_h } else { 0 });
+
+    let inject_limit = hide_x.saturating_sub(1).max(left_floor);
     let inject_w = 14u16.min(inject_limit.saturating_sub(left_floor));
     let inject_x = inject_limit.saturating_sub(inject_w).max(left_floor);
     let inject_btn = Rect::new(inject_x, modal.y, inject_w, if inject_w >= 10 { btn_h } else { 0 });
@@ -1877,6 +1883,7 @@ pub fn subshell_modal_rects(main_pane: Rect) -> SubshellModalRects {
         modal,
         copy_btn,
         inject_btn,
+        hide_btn,
         close_btn,
         inner,
     }
@@ -1970,6 +1977,7 @@ pub struct RenderState<'a> {
     pub queue_pause_reason: Option<&'a str>,
     pub active_git_branch: Option<&'a str>,
     pub subshell: Option<SubshellRender<'a>>,
+    pub subshell_bg_running: bool,
     pub pty_selection: Option<PtySelection>,
     pub scrollback_lines: &'a [ScrollbackLine],
     pub import_candidates: &'a [ImportableConversation],
@@ -5647,23 +5655,23 @@ fn draw_session(
 
     if areas.header_shell_btn.width >= 8 {
         let active_sub = state.subshell.is_some();
-        let sh_bg = if active_sub {
-            pal().accent_violet
+        let bg_sub = !active_sub && state.subshell_bg_running;
+        let (sh_label, sh_fg, sh_bg) = if active_sub {
+            (" >_ Shell ", pal().fg_on_accent(), pal().accent_violet)
+        } else if bg_sub {
+            if state.header_shell_hovered {
+                (" >_● 后台 ", pal().fg_on_accent(), pal().status_working)
+            } else {
+                (" >_● 后台 ", pal().status_working, pal().bg_selected)
+            }
         } else if state.header_shell_hovered {
-            pal().bg_selected
+            (" >_ Shell ", pal().accent_cyan, pal().bg_selected)
         } else {
-            hbg
-        };
-        let sh_fg = if active_sub {
-            pal().fg_on_accent()
-        } else if state.header_shell_hovered {
-            pal().accent_cyan
-        } else {
-            pal().text_muted
+            (" >_ Shell ", pal().text_muted, hbg)
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " >_ Shell ",
+                sh_label,
                 Style::default()
                     .fg(sh_fg)
                     .bg(sh_bg)
@@ -6064,7 +6072,7 @@ fn draw_subshell_overlay(
     frame.render_widget(Clear, modal);
 
     let title = format!(
-        " >_ 临时终端 · {} ({}) · Alt+I 注入 · Alt+C 复制 · Alt+T 关闭 ",
+        " >_ 临时终端 · {} ({}) · Alt+I 注入 · Alt+C 复制 · Alt+T 后台 · Alt+K 结束 ",
         sub.title, sub.dir_display
     );
     let block = modal_block(
@@ -6104,11 +6112,24 @@ fn draw_subshell_overlay(
             sr.inject_btn,
         );
     }
+    if sr.hide_btn.height > 0 && sr.hide_btn.width >= 8 {
+        let hovered = sub.hover_btn == Some(4);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " [▾ 后台] ",
+                Style::default()
+                    .fg(if hovered { pal().fg_on_accent() } else { pal().status_working })
+                    .bg(if hovered { pal().status_working } else { pal().bg_button() })
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            sr.hide_btn,
+        );
+    }
     if sr.close_btn.height > 0 && sr.close_btn.width >= 6 {
         let hovered = sub.hover_btn == Some(1);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " [✕ 关闭] ",
+                " [✕ 结束] ",
                 Style::default()
                     .fg(if hovered { pal().fg_on_accent() } else { pal().text_main })
                     .bg(if hovered { pal().accent_pink } else { pal().bg_button() })
@@ -6626,7 +6647,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Alt+E", "一键导出当前会话实录为 Markdown 并复制路径（不污染外部仓库）"),
         ("Alt+Z", "一键休眠当前会话释放内存（保留侧栏与上下文）"),
         ("Alt+I / [↓ 导入]", "导入已有 Pi / Codex / Claude 对话或粘贴路径/会话 ID"),
-        ("Alt+T", "弹出 / 关闭当前会话目录临时终端子 Shell"),
+        ("Alt+T", "弹出 / 后台挂起当前目录临时终端（进程保活；终端内 Alt+K 结束）"),
         ("Alt+F", "搜索回滚输出与 OSC 8 / file:line 锚点（Alt+L 筛选 · Alt+G Diff · Alt+A 注入 · Alt+O 打开）"),
         ("Alt+左/右键 (终端区)", "实时点击报错 file:line 跳 Diff/打开链接 · Alt+右键直接注入 @path:line"),
         ("/", "草稿态调用当前 Harness 斜杠命令（内置 / Skills / 扩展）"),
@@ -10597,9 +10618,45 @@ mod tests {
         assert!(sr.modal.x >= pane.x && sr.modal.x + sr.modal.width <= pane.x + pane.width);
         assert!(sr.modal.y >= pane.y && sr.modal.y + sr.modal.height <= pane.y + pane.height);
         assert!(sr.inner.width >= 20 && sr.inner.height >= 5);
+        assert!(sr.copy_btn.height == 1 && sr.inject_btn.height == 1 && sr.hide_btn.height == 1 && sr.close_btn.height == 1);
         assert!(sr.copy_btn.x >= sr.modal.x && sr.copy_btn.x + sr.copy_btn.width < sr.inject_btn.x);
-        assert!(sr.inject_btn.x + sr.inject_btn.width < sr.close_btn.x);
+        assert!(sr.inject_btn.x + sr.inject_btn.width < sr.hide_btn.x);
+        assert!(sr.hide_btn.x + sr.hide_btn.width < sr.close_btn.x);
         assert!(sr.close_btn.x + sr.close_btn.width <= sr.modal.x + sr.modal.width);
+
+        // Narrow pane gracefully hides lower-priority buttons without overlapping
+        let narrow = subshell_modal_rects(Rect::new(0, 0, 42, 14));
+        assert!(narrow.close_btn.height == 1 && narrow.hide_btn.height == 1);
+        assert!(narrow.hide_btn.x + narrow.hide_btn.width < narrow.close_btn.x);
+        assert_eq!(narrow.copy_btn.height, 0);
+    }
+
+    #[test]
+    fn subshell_modal_rects_sweep_zero_overlap_and_bg_badge_width() {
+        assert_eq!(unicode_width::UnicodeWidthStr::width(" >_● 后台 "), 10);
+        assert_eq!(unicode_width::UnicodeWidthStr::width(" >_ Shell "), 10);
+        for w in [12u16, 24, 40, 48, 60, 80, 120, 200] {
+            for h in [6u16, 12, 24, 48] {
+                let pane = Rect::new(20, 2, w, h);
+                let sr = subshell_modal_rects(pane);
+                let btns = [sr.copy_btn, sr.inject_btn, sr.hide_btn, sr.close_btn];
+                let mut prev_right: Option<u16> = None;
+                for b in btns {
+                    if b.height == 0 || b.width == 0 {
+                        continue;
+                    }
+                    assert!(b.x >= sr.modal.x && b.x + b.width <= sr.modal.x + sr.modal.width);
+                    if let Some(pr) = prev_right {
+                        assert!(
+                            pr < b.x,
+                            "overlap at pane {w}x{h}: prev_right={pr} >= next.x={}",
+                            b.x
+                        );
+                    }
+                    prev_right = Some(b.x + b.width);
+                }
+            }
+        }
     }
 
     #[test]
@@ -11459,7 +11516,7 @@ mod tests {
             check_row(
                 "subshell_btns",
                 sub.modal,
-                &[sub.copy_btn, sub.inject_btn, sub.close_btn],
+                &[sub.copy_btn, sub.inject_btn, sub.hide_btn, sub.close_btn],
             );
             check_row(
                 "git_diff_hunk_bar",
