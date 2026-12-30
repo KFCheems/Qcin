@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -97,7 +96,7 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		splitID:         ui.NewSignal(""),
 		splitFocused:    ui.NewSignal(false),
 		sidebarOpen:     ui.NewSignal(true),
-		sidebarWidth:    ui.NewSignal[float32](272),
+		sidebarWidth:    ui.NewSignal[float32](276),
 		splitRatio:      ui.NewSignal[float32](0.5),
 		subshellRatio:   ui.NewSignal[float32](0.68),
 		searchQuery:     ui.NewSignal(""),
@@ -118,6 +117,10 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		deleteOpen:      ui.NewSignal(false),
 		helpOpen:        ui.NewSignal(false),
 	}
+}
+
+func (a *qcinApp) pal() uiPalette {
+	return paletteForTheme(a.themeName.Get())
 }
 
 func (a *qcinApp) findSession(id string) *Session {
@@ -233,7 +236,6 @@ func (a *qcinApp) mountExternalFolder(ctx *ui.Context, dir string) {
 	if dir == "" {
 		return
 	}
-	// If already mounted, focus it instead of duplicating.
 	for _, sess := range a.sessions.Peek() {
 		if sess.CustomPath == dir || sess.WorkDir == dir {
 			a.selectSession(ctx, sess.ID)
@@ -305,7 +307,6 @@ func (a *qcinApp) toggleSplit(ctx *ui.Context) {
 	a.notify("需要至少 2 个会话才能开启双 Agent 分屏")
 }
 
-// relaySplitOutput copies recent output from the opposite split pane into the focused pane.
 func (a *qcinApp) relaySplitOutput() {
 	prim := a.activeSession()
 	sec := a.splitSession()
@@ -335,7 +336,6 @@ func (a *qcinApp) relaySplitOutput() {
 func (a *qcinApp) togglePin(sess *Session) {
 	sess.Pinned.Set(!sess.Pinned.Peek())
 	_ = saveSessionMeta(a.cfg.WorkspaceDir, sess.Meta())
-	// Re-sort slice copy so pinned items bubble to top.
 	cur := slices.Clone(a.sessions.Peek())
 	slices.SortStableFunc(cur, func(x, y *Session) int {
 		if x.Pinned.Peek() != y.Pinned.Peek() {
@@ -383,7 +383,6 @@ func (a *qcinApp) confirmDeleteSession(sess *Session) {
 	}
 }
 
-// toggleSubshell hides/resumes the persistent background subshell without killing it.
 func (a *qcinApp) toggleSubshell(ctx *ui.Context) {
 	if existing := a.subshellTerm.Peek(); existing != nil {
 		vis := a.subshellVisible.Peek()
@@ -434,7 +433,7 @@ func (a *qcinApp) toggleSubshell(ctx *ui.Context) {
 	a.subshellDir.Set(dir)
 	a.subshellTerm.Set(t)
 	a.subshellVisible.Set(true)
-	a.notify(">_ 临时终端已启动: " + shortPath(dir))
+	a.notify("临时终端已启动: " + shortPath(dir))
 }
 
 func (a *qcinApp) killSubshell() {
@@ -469,6 +468,9 @@ func (a *qcinApp) cycleTheme() {
 	idx := slices.Index(ghosttyThemePresets, cur)
 	next := ghosttyThemePresets[(idx+1)%len(ghosttyThemePresets)]
 	a.themeName.Set(next)
+	if ctx := ui.Current(); ctx != nil {
+		ctx.SetTheme(mygoThemeFor(next))
+	}
 	for _, sess := range a.sessions.Peek() {
 		sess.ApplyTheme(next)
 	}
@@ -477,7 +479,7 @@ func (a *qcinApp) cycleTheme() {
 			sub.SetTheme(th, th)
 		}
 	}
-	a.notify("已切换终端主题: " + next)
+	a.notify("已切换主题: " + next)
 }
 
 func (a *qcinApp) closeAllTerminals() {
@@ -490,47 +492,18 @@ func (a *qcinApp) closeAllTerminals() {
 	}
 }
 
-// ---------- UI Styles ----------
-
-var (
-	bgCanvas    = s.Hex("#0E1018")
-	bgSurface   = s.Hex("#161A26")
-	bgCard      = s.Hex("#1C2133")
-	borderSub   = s.RGBA(148, 163, 184, 0.16)
-	borderFocus = s.Hex("#7C8CFF")
-	accentCyan  = s.Hex("#38BDF8")
-	accentViol  = s.Hex("#8B5CF6")
-	accentGreen = s.Hex("#34D399")
-	accentAmber = s.Hex("#FBBF24")
-	accentPink  = s.Hex("#FB7185")
-	textMain    = s.Hex("#F1F5F9")
-	textMuted   = s.Hex("#94A3B8")
-
-	pillBtn = s.Of(
-		s.Padding(5, 10),
-		s.Radius(8),
-		s.FontSize(12),
-		s.FontWeight(s.Medium),
-		s.Background(s.RGBA(255, 255, 255, 0.06)),
-		s.TextColor(textMain),
-		s.BorderWidth(1),
-		s.BorderColor(borderSub),
-		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))),
-	)
-)
-
-func statusColor(st SessionStatus) s.Color {
+func statusColor(p uiPalette, st SessionStatus) s.Color {
 	switch st {
 	case StatusRunning:
-		return accentGreen
+		return p.green
 	case StatusIdle:
-		return accentCyan
+		return p.cyan
 	case StatusAttention:
-		return accentAmber
+		return p.amber
 	case StatusExited:
-		return accentPink
+		return p.danger
 	default:
-		return textMuted
+		return p.textMuted
 	}
 }
 
@@ -539,26 +512,153 @@ func shortHarnessLabel(h string) string {
 	case "pi":
 		return "pi"
 	case "claude":
-		return "cld"
+		return "claude"
 	case "codex":
-		return "cdx"
+		return "codex"
 	case "opencode":
-		return "oc"
+		return "opencode"
 	default:
 		r := []rune(h)
-		if len(r) > 4 {
-			return string(r[:4])
+		if len(r) > 8 {
+			return string(r[:8])
 		}
 		return h
 	}
+}
+
+// ---------- Reusable Zero-Chrome UI Primitives ----------
+
+func (a *qcinApp) iconButton(svg *ui.SVG, label string, active bool, hoverColor s.Color, onClick func()) {
+	ui.ButtonBase().
+		Label(label).
+		Style(
+			s.Width(28),
+			s.Height(28),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(7),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if active {
+					return s.Of(
+						s.Background(p.accentSoft),
+						s.TextColor(p.accentHover),
+						s.BorderWidth(1),
+						s.BorderColor(p.accentBorder),
+					)
+				}
+				hc := hoverColor
+				if hc == (s.Color{}) {
+					hc = p.text
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(p.textMuted),
+					s.Hover(s.Of(s.Background(p.hover), s.TextColor(hc))),
+					s.Pressed(s.Background(p.pressed)),
+				)
+			}),
+		).
+		OnClick(onClick).
+		Children(func() {
+			ui.Icon(svg).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+		})
+}
+
+func (a *qcinApp) toolbarButton(svg *ui.SVG, label func() string, active func() bool, highlight func() bool, onClick func()) {
+	ui.ButtonBase().
+		Style(
+			s.Height(30),
+			s.NoShrink(true),
+			s.Padding(0, 10),
+			s.Radius(7),
+			s.Cursor(s.CursorPointer),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if active != nil && active() {
+					return s.Of(
+						s.Background(p.accentSoft),
+						s.BorderColor(p.accentBorder),
+						s.TextColor(p.accentHover),
+						s.Hover(s.Background(p.accentSoft)),
+					)
+				}
+				if highlight != nil && highlight() {
+					return s.Of(
+						s.Background(p.greenSoft),
+						s.BorderColor(p.green),
+						s.TextColor(p.green),
+						s.Hover(s.Background(p.greenSoft)),
+					)
+				}
+				return s.Of(
+					s.Background(p.card),
+					s.BorderColor(p.border),
+					s.TextColor(p.textSecondary),
+					s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+					s.Pressed(s.Background(p.pressed)),
+				)
+			}),
+		).
+		OnClick(onClick).
+		Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if svg != nil {
+					ui.Icon(svg).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+				}
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+			})
+		})
+}
+
+func (a *qcinApp) rowActionIcon(svg *ui.SVG, label string, active bool, activeColor s.Color, hoverColor s.Color, onClick func()) {
+	ui.ButtonBase().
+		Label(label).
+		Style(
+			s.Width(22),
+			s.Height(22),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(5),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if active {
+					return s.Of(
+						s.Background(s.Transparent),
+						s.TextColor(activeColor),
+						s.Hover(s.Background(p.hover)),
+					)
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(p.textMuted),
+					s.Hover(s.Of(s.Background(p.hover), s.TextColor(hoverColor))),
+					s.Pressed(s.Background(p.pressed)),
+				)
+			}),
+		).
+		OnClick(onClick).
+		Children(func() {
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+		})
 }
 
 // ---------- Native GPU View ----------
 
 func (a *qcinApp) view() {
 	ctx := ui.Current()
+	if ctx != nil {
+		ctx.SetTheme(mygoThemeFor(a.themeName.Peek()))
+	}
 
-	// Window shortcuts: Qcin strictly uses Alt+* so 100% of Ctrl+*, Esc, Tab go to the CLI.
+	// Window shortcuts: Qcin strictly uses Alt+* so 100% of Ctrl+*, Esc, Tab pass through to the CLI.
 	ui.Shortcut(ui.Alt, ui.KeyB, func() { a.sidebarOpen.Set(!a.sidebarOpen.Peek()) })
 	ui.Shortcut(ui.Alt, ui.KeyN, func() { a.activeID.Set("") })
 	ui.Shortcut(ui.Alt, ui.KeyT, func() { a.toggleSubshell(ctx) })
@@ -606,7 +706,7 @@ func (a *qcinApp) view() {
 		for _, sess := range all {
 			switch fm {
 			case filterRunning:
-				if sess.Term.Get() == nil {
+				if sess.Term.Get() == nil && sess.Status.Get() != StatusRunning {
 					continue
 				}
 			case filterPinned:
@@ -625,33 +725,72 @@ func (a *qcinApp) view() {
 		return out
 	}, func(a, b []*Session) bool { return slices.Equal(a, b) })
 
-	ui.Box().Style(
+	ui.Themed(func() *ui.Theme {
+		return mygoThemeFor(a.themeName.Get())
+	}).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Background(bgCanvas),
-		s.TextColor(textMain),
 	).Children(func() {
-		ui.Split(a.sidebarWidth, func() {
-			a.sidebarView(ctx, filtered)
-		}, func() {
-			a.mainWorkspaceView(ctx)
-		}).
-			Collapsed(func() bool { return !a.sidebarOpen.Get() }).
-			Limits(ui.SplitLimits{FirstMin: 210, FirstMax: 400, SecondMin: 420}).
-			Gap(1).
-			Style(s.Width(s.Fill), s.Height(s.Fill))
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.canvas), s.TextColor(p.text))
+			}),
+		).Children(func() {
+			ui.Split(a.sidebarWidth, func() {
+				a.sidebarView(ctx, filtered)
+			}, func() {
+				a.mainWorkspaceView(ctx)
+			}).
+				Collapsed(func() bool { return !a.sidebarOpen.Get() }).
+				Limits(ui.SplitLimits{FirstMin: 224, FirstMax: 380, SecondMin: 440}).
+				Gap(0).
+				Style(s.Width(s.Fill), s.Height(s.Fill))
 
-		// External-dir-safe delete confirmation modal
-		ui.Dialog(a.deleteOpen, func(panel ui.Element) {
-			panel.Style(
-				s.Width(420),
-				s.Padding(20),
-				s.Radius(14),
-				s.Background(bgCard),
-				s.BorderWidth(1),
-				s.BorderColor(borderSub),
-				s.Gap(12),
-			).Children(func() {
+			// External-dir-safe delete confirmation modal
+			a.deleteDialogView()
+
+			// Shortcuts help modal
+			a.helpDialogView()
+
+			ui.ToastViewport(func(v ui.Element) {
+				v.Style(s.Bottom(16), s.Right(16))
+			})
+		})
+	})
+}
+
+func (a *qcinApp) deleteDialogView() {
+	ui.Dialog(a.deleteOpen, func(panel ui.Element) {
+		panel.Style(
+			s.Width(420),
+			s.Padding(22),
+			s.Radius(14),
+			s.BorderWidth(1),
+			s.Gap(14),
+			modalShadow,
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.card), s.BorderColor(p.borderStrong))
+			}),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Box().Style(
+					s.Width(32),
+					s.Height(32),
+					s.NoShrink(true),
+					s.Radius(8),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						p := a.pal()
+						return s.Of(s.Background(p.dangerSoft), s.TextColor(p.danger))
+					}),
+				).Children(func() {
+					ui.Icon(icoAlert).Style(s.Width(16), s.Height(16))
+				})
 				ui.Text(func() string {
 					if t := a.deleteTarget.Get(); t != nil {
 						if t.CustomPath != "" {
@@ -660,159 +799,374 @@ func (a *qcinApp) view() {
 						return "确认删除会话「" + t.Title.Get() + "」？"
 					}
 					return "确认删除会话？"
-				}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(textMain))
+				}).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0))
+			})
 
-				ui.Text(func() string {
-					if t := a.deleteTarget.Get(); t != nil {
-						if t.CustomPath != "" {
-							return "外部挂载目录 " + shortPath(t.CustomPath) + " 的任何文件都不会被删除，仅从 Qcin 侧栏移除。"
-						}
-						return "将停止该会话终端并删除 ~/QcinSpace 内的对应会话目录。"
+			ui.Text(func() string {
+				if t := a.deleteTarget.Get(); t != nil {
+					if t.CustomPath != "" {
+						return "外部挂载目录 " + shortPath(t.CustomPath) + " 的任何文件都不会被删除，仅从 Qcin 侧栏移除。"
 					}
-					return ""
-				}).Style(s.FontSize(13), s.TextColor(textMuted))
+					return "将停止该会话终端并删除 ~/QcinSpace 内的对应会话目录。"
+				}
+				return ""
+			}).Style(
+				s.FontSize(13),
+				s.LineHeight(1.5),
+				s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+			)
 
-				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.PaddingTop(6)).Children(func() {
-					ui.Button("取消").Style(pillBtn).OnClick(func() {
+			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.PaddingTop(4)).Children(func() {
+				ui.ButtonBase().
+					Style(
+						s.Height(34),
+						s.Padding(0, 14),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.BorderWidth(1),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(p.input),
+								s.BorderColor(p.border),
+								s.TextColor(p.textSecondary),
+								s.Hover(s.Background(p.hover)),
+							)
+						}),
+					).
+					OnClick(func() {
 						a.deleteOpen.Set(false)
 						a.deleteTarget.Set(nil)
+					}).
+					Children(func() {
+						ui.Text("取消").Style(s.FontSize(12), s.FontWeight(s.Medium))
 					})
-					ui.PrimaryButton("确认移除").Style(
-						s.Padding(6, 14),
+
+				ui.ButtonBase().
+					Style(
+						s.Height(34),
+						s.Padding(0, 16),
 						s.Radius(8),
-						s.Background(accentPink),
-						s.TextColor(bgCanvas),
-						s.FontWeight(s.Bold),
-					).OnClick(func() {
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(p.danger),
+								s.TextColor(s.Hex("#FFFFFF")),
+								s.Hover(s.Opacity(0.9)),
+							)
+						}),
+					).
+					OnClick(func() {
 						target := a.deleteTarget.Peek()
 						a.deleteOpen.Set(false)
 						a.deleteTarget.Set(nil)
 						a.confirmDeleteSession(target)
+					}).
+					Children(func() {
+						ui.Text("确认移除").Style(s.FontSize(12), s.FontWeight(s.Bold))
 					})
-				})
 			})
 		})
+	})
+}
 
-		// Shortcuts help modal
-		ui.Dialog(a.helpOpen, func(panel ui.Element) {
-			panel.Style(
-				s.Width(480),
-				s.Padding(20),
-				s.Radius(14),
-				s.Background(bgCard),
-				s.BorderWidth(1),
-				s.BorderColor(borderSub),
-				s.Gap(10),
-			).Children(func() {
-				ui.Text("⚡ Qcin GUI 快捷键（全部 Ctrl+* / Esc / Tab 无损透传给 CLI）").
-					Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(accentCyan))
-				rows := [][2]string{
-					{"Alt+N", "新建 Agent 会话（草稿启动器）"},
-					{"Alt+B", "折叠 / 展开 Liquid Glass 侧栏"},
-					{"Alt+\\", "开启 / 关闭双 Agent 并排分屏"},
-					{"Alt+.", "分屏一键交接对侧 Agent 最新输出"},
-					{"Alt+T", "唤出 / 后台保活临时终端抽屉"},
-					{"Alt+F", "在当前终端历史中搜索（Ghostty 原生引擎）"},
-				}
+func (a *qcinApp) helpDialogView() {
+	ui.Dialog(a.helpOpen, func(panel ui.Element) {
+		panel.Style(
+			s.Width(480),
+			s.Padding(22),
+			s.Radius(14),
+			s.BorderWidth(1),
+			s.Gap(12),
+			modalShadow,
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.card), s.BorderColor(p.borderStrong))
+			}),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(icoKeyboard).Style(
+						s.Width(16),
+						s.Height(16),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().accentHover) }),
+					)
+					ui.Text("Qcin GUI 快捷键").Style(s.FontSize(15), s.FontWeight(s.Bold))
+				})
+				ui.Text("Ctrl+* / Esc / Tab 全量透传 CLI").Style(
+					s.FontSize(11),
+					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+				)
+			})
+
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(1),
+				s.Dynamic(func() s.Attr { return s.Background(a.pal().border) }),
+			)
+
+			rows := [][2]string{
+				{"Alt+N", "新建 Agent 会话（草稿启动器）"},
+				{"Alt+B", "折叠 / 展开左侧工作区侧栏"},
+				{"Alt+\\", "开启 / 关闭双 Agent 并排分屏"},
+				{"Alt+.", "分屏一键交接对侧 Agent 最新输出"},
+				{"Alt+T", "唤出 / 后台保活临时终端抽屉"},
+				{"Alt+F", "在当前终端历史中搜索（Ghostty 引擎）"},
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				for _, r := range rows {
-					ui.Row().Style(s.Justify(s.SpaceBetween), s.Padding(4, 0)).Children(func() {
-						ui.Text(r[0]).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(accentViol))
-						ui.Text(r[1]).Style(s.FontSize(12), s.TextColor(textMuted))
+					row := r
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(3, 0)).Children(func() {
+						ui.Text(row[1]).Style(
+							s.FontSize(12),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+						)
+						ui.Box().Style(
+							s.Padding(3, 8),
+							s.Radius(6),
+							s.BorderWidth(1),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(
+									s.Background(p.input),
+									s.BorderColor(p.borderStrong),
+									s.TextColor(p.accentHover),
+								)
+							}),
+						).Children(func() {
+							ui.Text(row[0]).Style(s.FontSize(11), s.FontWeight(s.Bold), s.NoWrap(true))
+						})
 					})
 				}
-				ui.Row().Style(s.Justify(s.End), s.PaddingTop(6)).Children(func() {
-					ui.PrimaryButton("知道了").OnClick(func() { a.helpOpen.Set(false) })
-				})
 			})
-		})
 
-		ui.ToastViewport(func(v ui.Element) {
-			v.Style(s.Bottom(16), s.Right(16))
+			ui.Row().Style(s.Justify(s.End), s.PaddingTop(6)).Children(func() {
+				ui.ButtonBase().
+					Style(
+						s.Height(34),
+						s.Padding(0, 18),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(p.accent),
+								s.TextColor(p.accentText),
+								s.Hover(s.Background(p.accentHover)),
+							)
+						}),
+					).
+					OnClick(func() { a.helpOpen.Set(false) }).
+					Children(func() {
+						ui.Text("知道了").Style(s.FontSize(12), s.FontWeight(s.Bold))
+					})
+			})
 		})
 	})
 }
 
 func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 	ui.Column().
-		Material(glass.Glass{}).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Background(s.RGBA(20, 24, 38, 0.88)),
-			s.Padding(12),
-			s.Gap(10),
 			s.BorderWidth(0, 1, 0, 0),
-			s.BorderColor(borderSub),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.sidebar), s.BorderColor(p.border))
+			}),
 		).
 		Children(func() {
-			// Brand & top actions
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text("⚡ Qcin").Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(textMain))
-					ui.Badge("v" + appVersion).Style(
-						s.FontSize(10),
+			// Brand bar (48px fixed height, aligned with right header)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Height(48),
+				s.NoShrink(true),
+				s.Padding(0, 12),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.BorderWidth(0, 0, 1, 0),
+				s.Dynamic(func() s.Attr { return s.BorderColor(a.pal().border) }),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Box().Style(
+						s.Width(24),
+						s.Height(24),
+						s.NoShrink(true),
+						s.Radius(7),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.accent), s.TextColor(p.accentText))
+						}),
+					).Children(func() {
+						ui.Icon(icoBolt).Style(s.Width(13), s.Height(13))
+					})
+					ui.Text("Qcin").Style(s.FontSize(15), s.FontWeight(s.Bold))
+					ui.Box().Style(
 						s.Padding(2, 6),
-						s.Radius(6),
-						s.Background(s.RGBA(139, 92, 246, 0.25)),
-						s.TextColor(accentCyan),
-					)
+						s.Radius(5),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.badgeBg), s.TextColor(p.textMuted))
+						}),
+					).Children(func() {
+						ui.Text("v" + appVersion).Style(s.FontSize(10), s.FontWeight(s.Medium))
+					})
 				})
-				ui.Button("?").Style(pillBtn).OnClick(func() { a.helpOpen.Set(true) })
+
+				a.iconButton(icoKeyboard, "快捷键", false, s.Color{}, func() {
+					a.helpOpen.Set(true)
+				})
 			})
 
-			// Quick launch / mount buttons
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				ui.PrimaryButton("+ 新建会话").Style(
-					s.Grow(1),
-					s.Padding(7, 10),
-					s.Radius(8),
-					s.FontSize(12),
-					s.FontWeight(s.Bold),
-					s.Background(accentViol),
-					s.TextColor(textMain),
-				).OnClick(func() {
-					a.activeID.Set("")
-				})
-				ui.Button("📂 挂载").Style(pillBtn).OnClick(func() {
-					go func() {
-						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-							Title:     "选择要挂载的本地项目目录",
-							Directory: true,
+			// Controls section
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Padding(12, 12, 8, 12),
+				s.Gap(8),
+			).Children(func() {
+				// Primary actions: New Session + Mount Folder
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.ButtonBase().
+						Style(
+							s.Grow(1),
+							s.Height(34),
+							s.Padding(0, 12),
+							s.Radius(8),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(
+									s.Background(p.accent),
+									s.TextColor(p.accentText),
+									s.Hover(s.Background(p.accentHover)),
+								)
+							}),
+						).
+						OnClick(func() { a.activeID.Set("") }).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								ui.Icon(icoPlus).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+								ui.Text("新建会话").Style(s.FontSize(12), s.FontWeight(s.Bold), s.NoWrap(true))
+							})
 						})
-						if err == nil && len(paths) > 0 && ctx != nil {
-							p := paths[0]
-							ctx.Post(func() { a.mountExternalFolder(ctx, p) })
-						}
-					}()
+
+					ui.ButtonBase().
+						Label("挂载目录").
+						Style(
+							s.NoShrink(true),
+							s.Height(34),
+							s.Padding(0, 10),
+							s.Radius(8),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.BorderWidth(1),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(
+									s.Background(p.card),
+									s.BorderColor(p.border),
+									s.TextColor(p.textSecondary),
+									s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+								)
+							}),
+						).
+						OnClick(func() {
+							go func() {
+								paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+									Title:     "选择要挂载的本地项目目录",
+									Directory: true,
+								})
+								if err == nil && len(paths) > 0 && ctx != nil {
+									p := paths[0]
+									ctx.Post(func() { a.mountExternalFolder(ctx, p) })
+								}
+							}()
+						}).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+								ui.Icon(icoFolder).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+								ui.Text("挂载").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+							})
+						})
 				})
-			})
 
-			// Search box
-			ui.TextInput(a.searchQuery).
-				Placeholder("搜索会话 / 路径 / CLI…").
-				Style(
+				// Search input
+				ui.TextInput(a.searchQuery).
+					Placeholder("搜索会话 / 路径 / CLI…").
+					Style(
+						s.Width(s.Fill),
+						s.Height(32),
+						s.Padding(6, 10),
+						s.Radius(8),
+						s.FontSize(12),
+						s.BorderWidth(1),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(p.input),
+								s.BorderColor(p.border),
+								s.TextColor(p.text),
+							)
+						}),
+					)
+
+				// Segmented filter bar
+				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(6, 10),
+					s.Padding(3),
 					s.Radius(8),
-					s.FontSize(12),
-					s.Background(s.RGBA(255, 255, 255, 0.05)),
+					s.Gap(2),
 					s.BorderWidth(1),
-					s.BorderColor(borderSub),
-				)
-
-			// Filter pills
-			ui.Row().Style(s.Gap(4)).Children(func() {
-				a.filterPill("全部", filterAll)
-				a.filterPill("运行中", filterRunning)
-				a.filterPill("已固定", filterPinned)
+					s.Dynamic(func() s.Attr {
+						p := a.pal()
+						return s.Of(s.Background(p.input), s.BorderColor(p.border))
+					}),
+				).Children(func() {
+					a.filterSegment("全部", filterAll)
+					a.filterSegment("运行中", filterRunning)
+					a.filterSegment("已固定", filterPinned)
+				})
 			})
 
 			// Reactive session list
-			ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(
+				s.Grow(1),
+				s.MinHeight(0),
+				s.Width(s.Fill),
+				s.Padding(4, 10, 10, 10),
+			).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
-						ui.Text("暂无匹配会话，点击「+ 新建会话」立即开始").
-							Style(s.FontSize(12), s.TextColor(textMuted), s.Padding(16, 6))
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Padding(24, 12),
+							s.Align(s.Center),
+							s.Gap(6),
+						).Children(func() {
+							ui.Text("暂无匹配会话").Style(
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+							)
+							ui.Text("点击「新建会话」或按 Alt+N 开始").Style(
+								s.FontSize(11),
+								s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+							)
+						})
 					})
 					ui.For(filtered, func(item *Session) string { return item.ID }, func(item *Session) {
 						a.sessionRow(ctx, item)
@@ -820,130 +1174,251 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 				})
 			})
 
-			// Bottom theme & status bar
-			ui.Divider().Style(s.Background(borderSub))
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-				ui.Button(func() string { return "🎨 " + a.themeName.Get() }).
-					Style(pillBtn, s.Grow(1)).
-					OnClick(func() { a.cycleTheme() })
+			// Bottom status & theme footer (40px fixed)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Height(40),
+				s.NoShrink(true),
+				s.Padding(0, 10),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(6),
+				s.BorderWidth(1, 0, 0, 0),
+				s.Dynamic(func() s.Attr { return s.BorderColor(a.pal().border) }),
+			).Children(func() {
+				ui.ButtonBase().
+					Label("切换主题").
+					Style(
+						s.Height(26),
+						s.Padding(0, 8),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(p.textMuted),
+								s.Hover(s.Of(s.Background(p.hover), s.TextColor(p.text))),
+							)
+						}),
+					).
+					OnClick(func() { a.cycleTheme() }).
+					Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Icon(icoPalette).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+							ui.Text(func() string { return a.themeName.Get() }).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+						})
+					})
+
+				ui.Text(func() string {
+					total := len(a.sessions.Get())
+					return fmt.Sprintf("%d 会话", total)
+				}).Style(
+					s.FontSize(11),
+					s.NoWrap(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+				)
 			})
 		})
 }
 
-func (a *qcinApp) filterPill(label string, mode filterMode) {
-	ui.Button(label).Style(
-		s.Grow(1),
-		s.Padding(4, 6),
-		s.Radius(6),
-		s.FontSize(11),
-		s.Dynamic(func() s.Attr {
-			if a.filter.Get() == mode {
+func (a *qcinApp) filterSegment(label string, mode filterMode) {
+	ui.ButtonBase().
+		Style(
+			s.Grow(1),
+			s.Height(24),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if a.filter.Get() == mode {
+					return s.Of(
+						s.Background(p.elevated),
+						s.TextColor(p.text),
+						s.BorderWidth(1),
+						s.BorderColor(p.border),
+					)
+				}
 				return s.Of(
-					s.Background(s.RGBA(56, 189, 248, 0.22)),
-					s.TextColor(accentCyan),
-					s.FontWeight(s.Bold),
+					s.Background(s.Transparent),
+					s.TextColor(p.textMuted),
+					s.Hover(s.TextColor(p.textSecondary)),
 				)
-			}
-			return s.Of(
-				s.Background(s.RGBA(255, 255, 255, 0.04)),
-				s.TextColor(textMuted),
-			)
-		}),
-	).OnClick(func() { a.filter.Set(mode) })
+			}),
+		).
+		OnClick(func() { a.filter.Set(mode) }).
+		Children(func() {
+			ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+		})
 }
 
 func (a *qcinApp) sessionRow(ctx *ui.Context, item *Session) {
 	ui.Column().
 		Style(
 			s.Width(s.Fill),
-			s.Padding(8, 10),
-			s.Radius(10),
-			s.Gap(4),
+			s.Padding(9, 10),
+			s.Radius(9),
+			s.Gap(5),
 			s.BorderWidth(1),
+			s.Cursor(s.CursorPointer),
 			s.Dynamic(func() s.Attr {
+				p := a.pal()
 				isAct := a.activeID.Get() == item.ID
 				isSplit := a.splitID.Get() == item.ID
 				switch {
 				case isAct:
 					return s.Of(
-						s.Background(s.RGBA(124, 140, 255, 0.18)),
-						s.BorderColor(borderFocus),
+						s.Background(p.accentSoft),
+						s.BorderColor(p.accentBorder),
 					)
 				case isSplit:
 					return s.Of(
-						s.Background(s.RGBA(56, 189, 248, 0.12)),
-						s.BorderColor(accentCyan),
+						s.Background(p.cyanSoft),
+						s.BorderColor(p.cyan),
 					)
 				default:
 					return s.Of(
-						s.Background(s.RGBA(255, 255, 255, 0.03)),
+						s.Background(s.Transparent),
 						s.BorderColor(s.Transparent),
-						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.07))),
+						s.Hover(s.Of(s.Background(p.hover), s.BorderColor(p.border))),
 					)
 				}
 			}),
 		).
 		OnClick(func() { a.selectSession(ctx, item.ID) }).
 		Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1)).Children(func() {
-					// Live status dot
-					ui.Box().Style(
-						s.Width(8),
-						s.Height(8),
-						s.Radius(4),
-						s.Dynamic(func() s.Attr {
-							return s.Background(statusColor(item.Status.Get()))
-						}),
-					)
-					ui.Text(func() string {
-						prefix := ""
-						if item.Pinned.Get() {
-							prefix = "📌 "
-						}
-						return prefix + item.Title.Get()
-					}).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(textMain))
-				})
-				ui.Badge(func() string { return shortHarnessLabel(item.Harness.Get()) }).Style(
-					s.FontSize(10),
-					s.Padding(1, 5),
-					s.Radius(5),
-					s.Background(s.RGBA(255, 255, 255, 0.08)),
-					s.TextColor(accentCyan),
+			// Row 1: status dot + title + harness pill
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+				ui.Box().Style(
+					s.Width(7),
+					s.Height(7),
+					s.NoShrink(true),
+					s.Radius(4),
+					s.Dynamic(func() s.Attr {
+						return s.Background(statusColor(a.pal(), item.Status.Get()))
+					}),
 				)
+
+				ui.Text(func() string { return item.Title.Get() }).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Overflow(s.Clip),
+					s.MaxLines(1),
+					s.Ellipsis("…"),
+					s.FontSize(13),
+					s.FontWeight(s.Medium),
+					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+				)
+
+				ui.Box().Style(
+					s.NoShrink(true),
+					s.Padding(1, 6),
+					s.Radius(5),
+					s.Dynamic(func() s.Attr {
+						p := a.pal()
+						return s.Of(s.Background(p.badgeBg), s.TextColor(p.badgeText))
+					}),
+				).Children(func() {
+					ui.Text(func() string { return shortHarnessLabel(item.Harness.Get()) }).
+						Style(s.FontSize(10), s.FontWeight(s.Medium), s.NoWrap(true))
+				})
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-				ui.Text(func() string {
-					br := item.GitBranch.Get()
-					tag := item.Status.Get().Label()
-					if br != "" {
-						return tag + " · ⎇ " + br
-					}
-					if item.CustomPath != "" {
-						return tag + " · 外部挂载"
-					}
-					return tag
-				}).Style(s.FontSize(11), s.TextColor(textMuted))
+			// Row 2: status/branch metadata + compact icon actions
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+				ui.Row().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Overflow(s.Clip),
+					s.Align(s.Center),
+					s.Gap(5),
+					s.PaddingLeft(14),
+				).Children(func() {
+					ui.Text(func() string { return item.Status.Get().Label() }).Style(
+						s.FontSize(10),
+						s.FontWeight(s.Bold),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							return s.TextColor(statusColor(a.pal(), item.Status.Get()))
+						}),
+					)
 
-				ui.Row().Style(s.Gap(4)).Children(func() {
-					ui.Button("◫").Style(s.Padding(1, 5), s.Radius(5), s.FontSize(11), s.TextColor(textMuted), s.Hover(s.TextColor(accentCyan))).
-						OnClick(func() { a.openInSplit(ctx, item.ID) })
-					ui.Button("📌").Style(s.Padding(1, 4), s.Radius(5), s.FontSize(10), s.TextColor(textMuted), s.Hover(s.TextColor(accentAmber))).
-						OnClick(func() { a.togglePin(item) })
-					ui.Button("✕").Style(s.Padding(1, 5), s.Radius(5), s.FontSize(11), s.TextColor(textMuted), s.Hover(s.TextColor(accentPink))).
-						OnClick(func() {
-							a.deleteTarget.Set(item)
-							a.deleteOpen.Set(true)
+					ui.Show(func() bool { return item.GitBranch.Get() != "" }, func() {
+						ui.Icon(icoGitBranch).Style(
+							s.Width(11),
+							s.Height(11),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+						ui.Text(func() string { return item.GitBranch.Get() }).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Overflow(s.Clip),
+							s.MaxLines(1),
+							s.Ellipsis("…"),
+							s.FontSize(11),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+					}, func() {
+						ui.Show(func() bool { return item.CustomPath != "" }, func() {
+							ui.Text("外部挂载").Style(
+								s.FontSize(11),
+								s.NoWrap(true),
+								s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+							)
 						})
+					})
+				})
+
+				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
+					a.rowActionIcon(icoSplit, "分屏打开", false, s.Color{}, a.pal().cyan, func() {
+						a.openInSplit(ctx, item.ID)
+					})
+					ui.ButtonBase().
+						Label("固定会话").
+						Style(
+							s.Width(22),
+							s.Height(22),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(5),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								if item.Pinned.Get() {
+									return s.Of(s.Background(p.amberSoft), s.TextColor(p.amber))
+								}
+								return s.Of(
+									s.Background(s.Transparent),
+									s.TextColor(p.textMuted),
+									s.Hover(s.Of(s.Background(p.hover), s.TextColor(p.amber))),
+								)
+							}),
+						).
+						OnClick(func() { a.togglePin(item) }).
+						Children(func() {
+							ui.Icon(icoPin).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+						})
+					a.rowActionIcon(icoClose, "删除会话", false, s.Color{}, a.pal().danger, func() {
+						a.deleteTarget.Set(item)
+						a.deleteOpen.Set(true)
+					})
 				})
 			})
 		})
 }
 
 func (a *qcinApp) mainWorkspaceView(ctx *ui.Context) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bgCanvas)).Children(func() {
-		// Top Liquid Glass Header Bar
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Dynamic(func() s.Attr { return s.Background(a.pal().canvas) }),
+	).Children(func() {
+		// Unified 48px Top Header Bar
 		a.headerBarView(ctx)
 
 		// Built-in Ghostty terminal search bar
@@ -962,76 +1437,117 @@ func (a *qcinApp) mainWorkspaceView(ctx *ui.Context) {
 			Second().
 			Collapsed(func() bool { return !a.subshellVisible.Get() }).
 			Limits(ui.SplitLimits{FirstMin: 180, SecondMin: 140}).
-			Gap(1).
-			Style(s.Grow(1), s.Width(s.Fill))
+			Gap(0).
+			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	})
 }
 
 func (a *qcinApp) headerBarView(ctx *ui.Context) {
 	ui.Row().
-		Material(glass.Glass{}).
 		Style(
 			s.Width(s.Fill),
-			s.Padding(8, 12),
+			s.Height(48),
+			s.NoShrink(true),
+			s.Padding(0, 14),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
-			s.Gap(8),
-			s.Background(s.RGBA(22, 26, 40, 0.90)),
+			s.Gap(10),
 			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(borderSub),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.header), s.BorderColor(p.border))
+			}),
 		).
 		Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Button("☰").Style(pillBtn).OnClick(func() {
+			// Left: Sidebar toggle + Active session title + Branch pill
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
+				a.iconButton(icoSidebar, "切换侧栏", false, s.Color{}, func() {
 					a.sidebarOpen.Set(!a.sidebarOpen.Peek())
 				})
+
 				ui.Text(func() string {
 					if act := a.findSession(a.activeID.Get()); act != nil {
-						br := act.GitBranch.Get()
-						if br != "" {
-							return act.Title.Get() + "  ·  ⎇ " + br
-						}
 						return act.Title.Get()
 					}
-					return "新建 Coding Agent 会话"
-				}).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(textMain))
+					return "新建会话"
+				}).Style(
+					s.FontSize(14),
+					s.FontWeight(s.Bold),
+					s.MaxLines(1),
+					s.Ellipsis("…"),
+					s.Overflow(s.Clip),
+				)
+
+				ui.Show(func() bool {
+					act := a.findSession(a.activeID.Get())
+					return act != nil && act.GitBranch.Get() != ""
+				}, func() {
+					ui.Row().Style(
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Gap(4),
+						s.Padding(3, 8),
+						s.Radius(6),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.badgeBg), s.TextColor(p.textMuted))
+						}),
+					).Children(func() {
+						ui.Icon(icoGitBranch).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+						ui.Text(func() string {
+							if act := a.findSession(a.activeID.Get()); act != nil {
+								return act.GitBranch.Get()
+							}
+							return ""
+						}).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+					})
+				})
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			// Right: Crisp toolbar actions
+			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Show(func() bool { return a.splitID.Get() != "" }, func() {
-					ui.Button("⇄ 交接").Style(pillBtn).OnClick(func() { a.relaySplitOutput() })
-				})
-				ui.Button(func() string {
-					if a.splitID.Get() != "" {
-						return "◫ 关闭分屏"
-					}
-					return "◫ 分屏"
-				}).Style(pillBtn).OnClick(func() { a.toggleSplit(ctx) })
-
-				ui.Button("🔍 搜索").Style(pillBtn).OnClick(func() {
-					a.findOpen.Set(!a.findOpen.Peek())
+					a.toolbarButton(icoRelay, func() string { return "交接" }, nil, nil, func() {
+						a.relaySplitOutput()
+					})
 				})
 
-				ui.Button(func() string {
-					if a.subshellVisible.Get() {
-						return ">_ 收起终端"
-					}
-					if a.subshellTerm.Get() != nil {
-						return ">_● 后台终端"
-					}
-					return ">_ Shell"
-				}).Style(
-					pillBtn,
-					s.Dynamic(func() s.Attr {
+				a.toolbarButton(
+					icoSplit,
+					func() string {
+						if a.splitID.Get() != "" {
+							return "关闭分屏"
+						}
+						return "分屏"
+					},
+					func() bool { return a.splitID.Get() != "" },
+					nil,
+					func() { a.toggleSplit(ctx) },
+				)
+
+				a.toolbarButton(
+					icoSearch,
+					func() string { return "搜索" },
+					func() bool { return a.findOpen.Get() },
+					nil,
+					func() { a.findOpen.Set(!a.findOpen.Peek()) },
+				)
+
+				a.toolbarButton(
+					icoTerminal,
+					func() string {
 						if a.subshellVisible.Get() {
-							return s.Of(s.Background(accentViol), s.TextColor(textMain))
+							return "收起终端"
 						}
 						if a.subshellTerm.Get() != nil {
-							return s.Of(s.BorderColor(accentGreen), s.TextColor(accentGreen))
+							return "后台终端"
 						}
-						return s.Of()
-					}),
-				).OnClick(func() { a.toggleSubshell(ctx) })
+						return "Shell"
+					},
+					func() bool { return a.subshellVisible.Get() },
+					func() bool { return !a.subshellVisible.Get() && a.subshellTerm.Get() != nil },
+					func() { a.toggleSubshell(ctx) },
+				)
 
 				ui.Show(func() bool {
 					if act := a.findSession(a.activeID.Get()); act != nil {
@@ -1039,7 +1555,7 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					}
 					return false
 				}, func() {
-					ui.Button("🌙 休眠").Style(pillBtn).OnClick(func() {
+					a.toolbarButton(icoMoon, func() string { return "休眠" }, nil, nil, func() {
 						if act := a.activeSession(); act != nil {
 							act.Sleep()
 							a.notify("会话已休眠，随时点击即可恢复")
@@ -1058,87 +1574,266 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context) {
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(28),
+		s.Gap(16),
 	).Children(func() {
+		// Elevated composer card (responsive up to 640px)
 		ui.Column().
-			Material(glass.Glass{}).
 			Style(
-				s.Width(640),
-				s.Padding(24),
-				s.Radius(18),
-				s.Gap(14),
-				s.Background(s.RGBA(26, 31, 48, 0.92)),
+				s.Width(s.Fill),
+				s.MaxWidth(640),
+				s.Padding(26),
+				s.Radius(16),
+				s.Gap(18),
 				s.BorderWidth(1),
-				s.BorderColor(borderSub),
+				cardShadow,
+				s.Dynamic(func() s.Attr {
+					p := a.pal()
+					return s.Of(s.Background(p.card), s.BorderColor(p.border))
+				}),
 			).
 			Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Column().Style(s.Gap(2)).Children(func() {
-						ui.Text("⚡ Qcin Native GPU Workspace").
-							Style(s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(textMain))
-						ui.Text("MyGo 原生 GPU 界面 · libghostty-vt 终端内核 · 共享 ~/.config/qcin 配置").
-							Style(s.FontSize(12), s.TextColor(textMuted))
-					})
-				})
-
-				// Harness + Directory row
-				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Select(a.draftHarness, harnesses).Style(s.Width(140))
-					ui.TextInput(a.draftTitle).
-						Placeholder("会话标题（留空自动生成）").
-						Style(s.Grow(1), s.Padding(7, 10), s.Radius(8), s.Background(bgSurface))
-					ui.Button(func() string {
-						if d := a.draftDir.Get(); d != "" {
-							return "📂 " + filepath.Base(d)
-						}
-						return "📂 选择目录"
-					}).Style(pillBtn).OnClick(func() {
-						go func() {
-							paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-								Title:     "选择工作目录（留空则在 ~/QcinSpace 创建独立会话目录）",
-								Directory: true,
-							})
-							if err == nil && len(paths) > 0 && ctx != nil {
-								p := paths[0]
-								ctx.Post(func() { a.draftDir.Set(p) })
-							}
-						}()
-					})
-				})
-
-				// Multiline IME-friendly prompt composer
-				ui.TextArea(a.draftPrompt).
-					Placeholder("输入首个任务 Prompt（可选，留空将直接进入交互式 Agent 终端）…").
-					Lines(4, 10).
-					Style(
-						s.Width(s.Fill),
-						s.Padding(12),
-						s.Radius(12),
-						s.FontSize(14),
-						s.Background(bgSurface),
+				// Hero title
+				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Box().Style(
+						s.Width(40),
+						s.Height(40),
+						s.NoShrink(true),
+						s.Radius(11),
+						s.Align(s.Center),
+						s.Justify(s.Center),
 						s.BorderWidth(1),
-						s.BorderColor(borderSub),
-					)
-
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Text(func() string {
-						if d := a.draftDir.Get(); d != "" {
-							return "工作目录: " + shortPath(d)
-						}
-						return "默认目录: " + shortPath(a.cfg.WorkspaceDir)
-					}).Style(s.FontSize(11), s.TextColor(textMuted))
-
-					ui.PrimaryButton("🚀 启动 Coding Agent").Style(
-						s.Padding(9, 18),
-						s.Radius(10),
-						s.FontSize(13),
-						s.FontWeight(s.Bold),
-						s.Background(accentViol),
-						s.TextColor(textMain),
-					).OnClick(func() {
-						a.launchFromDraft(ctx)
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(p.accentSoft),
+								s.BorderColor(p.accentBorder),
+								s.TextColor(p.accentHover),
+							)
+						}),
+					).Children(func() {
+						ui.Icon(icoBolt).Style(s.Width(20), s.Height(20))
 					})
+
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text("新建 Coding Agent 会话").Style(s.FontSize(18), s.FontWeight(s.Bold))
+						ui.Text("MyGo 原生 GPU 界面 · libghostty-vt 终端内核 · 共享 ~/.config/qcin").Style(
+							s.FontSize(12),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+					})
+				})
+
+				// Agent CLI selector pills
+				ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+					ui.Text("Agent CLI").Style(
+						s.FontSize(11),
+						s.FontWeight(s.Bold),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, h := range harnesses {
+							name := h
+							ui.ButtonBase().
+								Style(
+									s.Height(32),
+									s.Padding(0, 14),
+									s.Radius(8),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.BorderWidth(1),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										p := a.pal()
+										if a.draftHarness.Get() == name {
+											return s.Of(
+												s.Background(p.accentSoft),
+												s.BorderColor(p.accentBorder),
+												s.TextColor(p.accentHover),
+											)
+										}
+										return s.Of(
+											s.Background(p.input),
+											s.BorderColor(p.border),
+											s.TextColor(p.textSecondary),
+											s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+										)
+									}),
+								).
+								OnClick(func() { a.draftHarness.Set(name) }).
+								Children(func() {
+									ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+								})
+						}
+					})
+				})
+
+				// Session title + Working directory picker
+				ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+					ui.Text("会话名称与工作目录").Style(
+						s.FontSize(11),
+						s.FontWeight(s.Bold),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.TextInput(a.draftTitle).
+							Placeholder("会话标题（留空将自动生成）").
+							Style(
+								s.Grow(1),
+								s.Height(36),
+								s.Padding(8, 12),
+								s.Radius(8),
+								s.FontSize(13),
+								s.BorderWidth(1),
+								s.Dynamic(func() s.Attr {
+									p := a.pal()
+									return s.Of(
+										s.Background(p.input),
+										s.BorderColor(p.border),
+										s.TextColor(p.text),
+									)
+								}),
+							)
+
+						ui.ButtonBase().
+							Style(
+								s.NoShrink(true),
+								s.Height(36),
+								s.Padding(0, 12),
+								s.Radius(8),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.BorderWidth(1),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									p := a.pal()
+									if a.draftDir.Get() != "" {
+										return s.Of(
+											s.Background(p.cyanSoft),
+											s.BorderColor(p.cyan),
+											s.TextColor(p.cyan),
+										)
+									}
+									return s.Of(
+										s.Background(p.input),
+										s.BorderColor(p.border),
+										s.TextColor(p.textSecondary),
+										s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+									)
+								}),
+							).
+							OnClick(func() {
+								go func() {
+									paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+										Title:     "选择工作目录（留空则在 ~/QcinSpace 创建独立会话目录）",
+										Directory: true,
+									})
+									if err == nil && len(paths) > 0 && ctx != nil {
+										p := paths[0]
+										ctx.Post(func() { a.draftDir.Set(p) })
+									}
+								}()
+							}).
+							Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+									ui.Icon(icoFolder).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+									ui.Text(func() string {
+										if d := a.draftDir.Get(); d != "" {
+											return filepath.Base(d)
+										}
+										return "选择目录"
+									}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+								})
+							})
+					})
+				})
+
+				// Prompt composer
+				ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+					ui.Text("初始任务 Prompt（可选）").Style(
+						s.FontSize(11),
+						s.FontWeight(s.Bold),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+					ui.TextArea(a.draftPrompt).
+						Placeholder("描述你想交办的任务，或留空直接进入交互式 Agent 终端…").
+						Lines(5, 10).
+						Style(
+							s.Width(s.Fill),
+							s.Padding(12),
+							s.Radius(10),
+							s.FontSize(13),
+							s.LineHeight(1.5),
+							s.BorderWidth(1),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(
+									s.Background(p.input),
+									s.BorderColor(p.border),
+									s.TextColor(p.text),
+								)
+							}),
+						)
+				})
+
+				// Footer: Workspace path + Launch CTA
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.PaddingTop(2)).Children(func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icoFolder).Style(
+							s.Width(12),
+							s.Height(12),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+						ui.Text(func() string {
+							if d := a.draftDir.Get(); d != "" {
+								return shortPath(d)
+							}
+							return shortPath(a.cfg.WorkspaceDir)
+						}).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Overflow(s.Clip),
+							s.MaxLines(1),
+							s.Ellipsis("…"),
+							s.FontSize(11),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+					})
+
+					ui.ButtonBase().
+						Style(
+							s.NoShrink(true),
+							s.Height(38),
+							s.Padding(0, 20),
+							s.Radius(9),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(
+									s.Background(p.accent),
+									s.TextColor(p.accentText),
+									s.Hover(s.Background(p.accentHover)),
+								)
+							}),
+						).
+						OnClick(func() { a.launchFromDraft(ctx) }).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+								ui.Icon(icoPlay).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+								ui.Text("启动 Coding Agent").Style(s.FontSize(13), s.FontWeight(s.Bold), s.NoWrap(true))
+							})
+						})
 				})
 			})
+
+		// Subtle keyboard hint footer below card
+		ui.Text("Alt+N 新建 · Alt+B 侧栏 · Alt+\\ 分屏 · Alt+T 临时终端 · Alt+F 搜索 · Ctrl+*/Esc/Tab 全量透传 CLI").
+			Style(
+				s.FontSize(11),
+				s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+			)
 	})
 }
 
@@ -1164,8 +1859,9 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 			s.Height(s.Fill),
 			s.BorderWidth(1),
 			s.Dynamic(func() s.Attr {
+				p := a.pal()
 				if a.splitID.Get() != "" && a.splitFocused.Get() == isSecondary {
-					return s.BorderColor(borderFocus)
+					return s.BorderColor(p.accentBorder)
 				}
 				return s.BorderColor(s.Transparent)
 			}),
@@ -1184,19 +1880,45 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 							s.Height(s.Fill),
 							s.Align(s.Center),
 							s.Justify(s.Center),
-							s.Gap(12),
+							s.Gap(14),
 						).Children(func() {
 							ui.Text(func() string { return "会话「" + sess.Title.Get() + "」处于休眠状态" }).
-								Style(s.FontSize(15), s.TextColor(textMuted))
-							ui.PrimaryButton("▶ 唤醒并继续会话").OnClick(func() {
-								if err := sess.Start(ctx, a.cfg, a.themeName.Peek(), "", true, func(msg string) {
-									if ctx != nil {
-										ctx.Post(func() { ctx.Toast(msg) })
+								Style(
+									s.FontSize(14),
+									s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+								)
+							ui.ButtonBase().
+								Style(
+									s.Height(36),
+									s.Padding(0, 18),
+									s.Radius(9),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										p := a.pal()
+										return s.Of(
+											s.Background(p.accent),
+											s.TextColor(p.accentText),
+											s.Hover(s.Background(p.accentHover)),
+										)
+									}),
+								).
+								OnClick(func() {
+									if err := sess.Start(ctx, a.cfg, a.themeName.Peek(), "", true, func(msg string) {
+										if ctx != nil {
+											ctx.Post(func() { ctx.Toast(msg) })
+										}
+									}); err != nil {
+										a.notify("唤醒失败: " + err.Error())
 									}
-								}); err != nil {
-									a.notify("唤醒失败: " + err.Error())
-								}
-							})
+								}).
+								Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+										ui.Icon(icoPlay).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+										ui.Text("唤醒并继续会话").Style(s.FontSize(13), s.FontWeight(s.Bold))
+									})
+								})
 						})
 						return
 					}
@@ -1208,30 +1930,54 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 
 func (a *qcinApp) subshellDrawerView(ctx *ui.Context) {
 	ui.Column().
-		Material(glass.Glass{}).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Background(s.RGBA(18, 22, 34, 0.94)),
 			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(accentCyan),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				return s.Of(s.Background(p.sidebar), s.BorderColor(p.accentBorder))
+			}),
 		).
 		Children(func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(5, 10),
+				s.Height(36),
+				s.NoShrink(true),
+				s.Padding(0, 12),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Background(s.RGBA(255, 255, 255, 0.04)),
+				s.BorderWidth(0, 0, 1, 0),
+				s.Dynamic(func() s.Attr {
+					p := a.pal()
+					return s.Of(s.Background(p.header), s.BorderColor(p.border))
+				}),
 			).Children(func() {
-				ui.Text(func() string {
-					return ">_ 临时终端 · " + shortPath(a.subshellDir.Get())
-				}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(accentCyan))
+				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+					ui.Icon(icoTerminal).Style(
+						s.Width(13),
+						s.Height(13),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().cyan) }),
+					)
+					ui.Text(func() string {
+						return "临时终端 · " + shortPath(a.subshellDir.Get())
+					}).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Medium),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+					)
+				})
 
-				ui.Row().Style(s.Gap(6)).Children(func() {
-					ui.Button("⚡ 注入 Agent").Style(pillBtn).OnClick(func() { a.injectSubshellToAgent() })
-					ui.Button("▾ 后台").Style(pillBtn).OnClick(func() { a.toggleSubshell(ctx) })
-					ui.Button("✕ 结束").Style(pillBtn).OnClick(func() { a.killSubshell() })
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					a.toolbarButton(icoSend, func() string { return "注入 Agent" }, nil, nil, func() {
+						a.injectSubshellToAgent()
+					})
+					a.toolbarButton(icoChevronDown, func() string { return "后台" }, nil, nil, func() {
+						a.toggleSubshell(ctx)
+					})
+					a.toolbarButton(icoClose, func() string { return "结束" }, nil, nil, func() {
+						a.killSubshell()
+					})
 				})
 			})
 
@@ -1279,8 +2025,8 @@ func main() {
 			Title:     "Qcin GUI",
 			Width:     1280,
 			Height:    820,
-			MinWidth:  780,
-			MinHeight: 520,
+			MinWidth:  820,
+			MinHeight: 540,
 			StateKey:  "qcin-gui-main",
 			Content:   ui.View(app.view),
 		})

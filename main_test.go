@@ -60,11 +60,9 @@ func TestRemoveExternalMountedSessionNeverDeletesExternalFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// External file MUST still exist untouched!
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep me" {
 		t.Fatalf("external project file was damaged or deleted: err=%v data=%q", err, string(data))
 	}
-	// Metadata pointer inside workspace should be gone.
 	if _, err := os.Stat(filepath.Join(ws, "ext-proj")); !os.IsNotExist(err) {
 		t.Fatalf("expected metadata dir removed from workspace, err=%v", err)
 	}
@@ -77,14 +75,14 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 1280, 820)
 
-	if !tt.HasText("⚡ Qcin") {
+	if !tt.HasText("Qcin") {
 		t.Fatalf("expected brand header, got texts: %q", tt.Texts())
 	}
-	if !tt.HasText("🚀 启动 Coding Agent") {
+	if !tt.HasText("启动 Coding Agent") {
 		t.Fatalf("expected draft launcher CTA, got texts: %q", tt.Texts())
 	}
 
-	// Toggle filter pills & theme switcher
+	// Toggle filter segments
 	if err := tt.Click("运行中"); err != nil {
 		t.Fatalf("click filter failed: %v", err)
 	}
@@ -95,8 +93,16 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 		t.Fatalf("click filter all failed: %v", err)
 	}
 
-	// Open and close help modal
-	if err := tt.Click("?"); err != nil {
+	// Select harness pill in draft launcher
+	if err := tt.Click("claude"); err != nil {
+		t.Fatalf("click harness pill failed: %v", err)
+	}
+	if app.draftHarness.Peek() != "claude" {
+		t.Fatalf("expected draftHarness claude, got %q", app.draftHarness.Peek())
+	}
+
+	// Open and close help modal via accessible label
+	if err := tt.Click("快捷键"); err != nil {
 		t.Fatalf("click help failed: %v", err)
 	}
 	if !app.helpOpen.Peek() {
