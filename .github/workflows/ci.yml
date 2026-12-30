@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+      - name: Vet (MyGo Native UI checks)
+        run: go tool mygo vet .
+      - name: Test (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go test -v ./...
+      - name: Build Linux binary
+        run: CGO_ENABLED=0 go build -o qcin-gui .

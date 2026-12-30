@@ -1,0 +1,6 @@
+{
+  "name": "Qcin GUI",
+  "identifier": "com.kfcheems.qcin-gui",
+  "version": "0.1.0",
+  "description": "GPU-accelerated native Coding Agent workspace powered by MyGo & libghostty-vt"
+}
