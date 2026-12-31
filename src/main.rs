@@ -13,7 +13,9 @@ mod ui;
 mod updater;
 
 use config::{
-    UiLayoutState,
+    delete_workspace_profile, filter_workspace_profiles, load_workspace_profiles_from,
+    save_workspace_profiles_to, upsert_workspace_profile, ProfileSessionEntry, UiLayoutState,
+    WorkspaceProfile,
     create_diy_theme_template, cycle_theme_id, file_stamp, format_short_path, next_banner_preset,
     next_wallpaper_opacity, next_wallpaper_preset, normalize_theme_id, prev_banner_preset,
     prev_wallpaper_preset, themes_dir_stamp, CustomThemeConfig, FileStamp, NamingMode,
@@ -90,7 +92,8 @@ use ui::{
     file_picker_modal_rects, filter_palette_entries_with_mru, filter_project_files, filter_snippets,
     fork_modal_rects, format_file_refs_for_inject, git_diff_modal_rects, help_modal_rects,
     import_filter_harness, import_modal_rects, media_modal_rects, palette_modal_rects,
-    prompt_queue_modal_rects, record_palette_mru, rename_modal_rects, scrollback_jump_pill_rect,
+    profile_modal_rects, prompt_queue_modal_rects, record_palette_mru, rename_modal_rects,
+    scrollback_jump_pill_rect,
     scrollback_modal_rects,
     settings_modal_rects_for_modal, snippet_modal_rects, subshell_modal_rects, swarm_modal_rects,
     toggle_picked_file, color_to_rgb, resolve_theme_display_name,
@@ -368,6 +371,7 @@ struct App {
     project_files_root: PathBuf,
     recent_palette_actions: Vec<PaletteAction>,
     snippets: Vec<PromptSnippet>,
+    profiles: Vec<WorkspaceProfile>,
     code_blocks: Vec<ExtractedCodeBlock>,
     dormant_preview: Vec<PreviewTurn>,
     active_kitty_image: Option<(PathBuf, Rect)>,
@@ -398,6 +402,7 @@ impl App {
         let sessions = load_sessions(&ws, &config.default_harness);
         let draft_history = DraftHistory::load(&QcinConfig::history_path());
         let layout = UiLayoutState::load_from_path(&QcinConfig::layout_path());
+        let profiles = load_workspace_profiles_from(&QcinConfig::profiles_path());
         let mut prompt_queues = PromptQueueManager::load_from_path(&QcinConfig::prompt_queues_path());
         let valid_slugs: std::collections::HashSet<String> =
             sessions.iter().map(|s| s.meta.name.clone()).collect();
@@ -478,6 +483,7 @@ impl App {
             project_files_root: PathBuf::new(),
             recent_palette_actions: Vec::new(),
             snippets: Vec::new(),
+            profiles,
             code_blocks: Vec::new(),
             dormant_preview: Vec::new(),
             active_kitty_image: None,
@@ -552,6 +558,227 @@ impl App {
         save_sessions(&self.sessions);
         self.select_session(idx);
         self.set_toast(format!("已挂载外部目录: {base_name}"));
+    }
+
+    fn open_profiles_modal(&mut self) {
+        self.profiles = load_workspace_profiles_from(&QcinConfig::profiles_path());
+        self.modal = ModalState::WorkspaceProfiles {
+            query: String::new(),
+            selected: 0,
+            scroll: 0,
+            saving: false,
+            draft_name: String::new(),
+            hover_target: None,
+        };
+    }
+
+    fn default_profile_name(&self) -> String {
+        if let Some(idx) = self.active_session_index() {
+            if let Some(s) = self.sessions.get(idx) {
+                let t = s.meta.display_title().trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+        format!("阵型-{}", self.profiles.len() + 1)
+    }
+
+    fn capture_current_profile(&self, name: &str) -> WorkspaceProfile {
+        let sessions = self
+            .sessions
+            .iter()
+            .map(|s| ProfileSessionEntry {
+                name: s.meta.name.clone(),
+                title: s.meta.title.clone(),
+                harness: s.meta.harness.clone(),
+                path: s.path.to_string_lossy().to_string(),
+                pinned: s.meta.pinned,
+                external: s.meta.custom_path.is_some(),
+            })
+            .collect();
+        let active_session = self
+            .active_session_index()
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.meta.name.clone());
+        let split_session = self
+            .split_session_index()
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.meta.name.clone());
+        WorkspaceProfile {
+            name: name.trim().to_string(),
+            saved_at: now_secs(),
+            sessions,
+            active_session,
+            split_session,
+            split_ratio_pct: self.split_ratio_pct,
+            sidebar_visible: self.sidebar_visible,
+            sidebar_width: self.sidebar_width,
+        }
+        .sanitized()
+    }
+
+    fn save_current_profile(&mut self, name: &str) -> bool {
+        if self.sessions.is_empty() {
+            self.set_toast("当前没有任何会话可保存为阵型快照");
+            return false;
+        }
+        let profile = self.capture_current_profile(name);
+        let saved_name = profile.name.clone();
+        let count = profile.sessions.len();
+        let Some(replaced) = upsert_workspace_profile(&mut self.profiles, profile) else {
+            self.set_toast("阵型名称不能为空");
+            return false;
+        };
+        if let Err(e) = save_workspace_profiles_to(&QcinConfig::profiles_path(), &self.profiles) {
+            self.set_toast(format!("保存阵型快照失败: {e}"));
+            return false;
+        }
+        self.set_toast(if replaced {
+            format!("◈ 已覆盖更新阵型「{saved_name}」（{count} 个会话）")
+        } else {
+            format!("◈ 已保存工作区阵型「{saved_name}」（{count} 个会话）")
+        });
+        true
+    }
+
+    fn apply_workspace_profile(&mut self, profile: &WorkspaceProfile) {
+        let ws = self.config.resolved_workspace_dir();
+        let mut slug_map: HashMap<String, String> = HashMap::new();
+        let mut mounted = 0usize;
+        let mut reused = 0usize;
+        let mut skipped = 0usize;
+
+        for entry in &profile.sessions {
+            let raw_path = PathBuf::from(&entry.path);
+            let canonical = fs::canonicalize(&raw_path).unwrap_or_else(|_| raw_path.clone());
+            if let Some(pos) = self.sessions.iter().position(|s| {
+                (s.path == canonical || s.path == raw_path) && s.meta.harness == entry.harness
+            }) {
+                self.sessions[pos].meta.pinned = entry.pinned;
+                slug_map.insert(entry.name.clone(), self.sessions[pos].meta.name.clone());
+                reused += 1;
+                continue;
+            }
+            if !canonical.is_dir() {
+                skipped += 1;
+                continue;
+            }
+            let base_slug = if entry.name.trim().is_empty() {
+                let bn = canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("project");
+                naming::sanitize_slug(bn)
+            } else {
+                entry.name.clone()
+            };
+            let mut unique_slug = base_slug.clone();
+            let mut n = 2usize;
+            while self.sessions.iter().any(|s| s.meta.name == unique_slug) {
+                unique_slug = format!("{base_slug}-{n}");
+                n += 1;
+            }
+            let is_external = entry.external || !canonical.starts_with(&ws);
+            let now = now_secs();
+            let harness = if self.config.harnesses.contains_key(&entry.harness) {
+                entry.harness.clone()
+            } else {
+                self.config.default_harness.clone()
+            };
+            let title = if entry.title.trim().is_empty() {
+                canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&unique_slug)
+                    .to_string()
+            } else {
+                entry.title.clone()
+            };
+            self.sessions.push(SessionItem {
+                meta: SessionMeta {
+                    name: unique_slug.clone(),
+                    title,
+                    harness,
+                    created_at: now,
+                    last_active_at: now,
+                    pinned: entry.pinned,
+                    custom_path: if is_external {
+                        Some(canonical.to_string_lossy().to_string())
+                    } else {
+                        None
+                    },
+                    external_session_id: None,
+                },
+                path: canonical,
+                runtime: None,
+                cached_status: SessionStatus::Dormant,
+                has_unread: false,
+            });
+            slug_map.insert(entry.name.clone(), unique_slug);
+            mounted += 1;
+        }
+
+        sort_sessions(&mut self.sessions);
+        save_sessions(&self.sessions);
+
+        self.sidebar_visible = profile.sidebar_visible;
+        self.sidebar_width = profile.sidebar_width.clamp(20, 52);
+        self.split_ratio_pct = profile.split_ratio_pct.clamp(25, 75);
+        self.persist_layout();
+
+        let resolved_active = profile
+            .active_session
+            .as_ref()
+            .and_then(|n| slug_map.get(n))
+            .and_then(|slug| self.sessions.iter().position(|s| &s.meta.name == slug));
+        if let Some(idx) = resolved_active {
+            self.select_session(idx);
+        } else if let Some(first_slug) = profile
+            .sessions
+            .first()
+            .and_then(|e| slug_map.get(&e.name))
+        {
+            if let Some(idx) = self.sessions.iter().position(|s| &s.meta.name == first_slug) {
+                self.select_session(idx);
+            }
+        }
+
+        let resolved_split = profile
+            .split_session
+            .as_ref()
+            .and_then(|n| slug_map.get(n))
+            .and_then(|slug| self.sessions.iter().position(|s| &s.meta.name == slug))
+            .filter(|&si| Some(si) != self.active_session_index());
+        if let Some(sec_idx) = resolved_split {
+            self.open_session_in_split(sec_idx);
+            self.split_focus_secondary = false;
+        } else {
+            self.close_split_view();
+        }
+
+        let total = reused + mounted;
+        let skip_note = if skipped > 0 {
+            format!("（跳过 {skipped} 个已不存在目录）")
+        } else {
+            String::new()
+        };
+        let split_note = if resolved_split.is_some() {
+            " · 已恢复双栏分屏"
+        } else {
+            ""
+        };
+        self.set_toast(format!(
+            "◈ 已还原阵型「{}」：{total} 个会话就绪{split_note}{skip_note}",
+            profile.name
+        ));
+    }
+
+    fn delete_workspace_profile_by_name(&mut self, name: &str) {
+        if delete_workspace_profile(&mut self.profiles, name) {
+            let _ = save_workspace_profiles_to(&QcinConfig::profiles_path(), &self.profiles);
+            self.set_toast(format!("已删除阵型快照「{name}」"));
+        }
     }
 
     fn open_import_modal(&mut self) {
@@ -3202,6 +3429,9 @@ impl App {
             PaletteAction::OpenSnippets => {
                 self.open_snippet_modal();
             }
+            PaletteAction::OpenProfiles => {
+                self.open_profiles_modal();
+            }
             PaletteAction::OpenBroadcast => {
                 self.open_broadcast_modal();
             }
@@ -3768,6 +3998,10 @@ impl App {
                     self.jump_to_visible_slot(slot);
                     return;
                 }
+                KeyCode::Char('0') => {
+                    self.open_profiles_modal();
+                    return;
+                }
                 KeyCode::Char('j') | KeyCode::Char('J') => {
                     self.switch_relative(1);
                     return;
@@ -4154,6 +4388,7 @@ impl App {
         let mut do_inject_anchor: Option<OutputAnchor> = None;
         let mut do_jump_diff_anchor: Option<(String, Option<usize>)> = None;
         let mut do_open_anchor_url: Option<String> = None;
+        let default_prof_name = self.default_profile_name();
         let active_root = self.active_session_root();
         let mut do_import_conv: Option<ImportableConversation> = None;
         let mut do_import_raw: Option<(String, Option<&'static str>)> = None;
@@ -4195,6 +4430,9 @@ impl App {
         let mut do_copy_snippet: Option<(String, String)> = None;
         let mut do_save_custom_snippet: Option<(String, String)> = None;
         let mut do_delete_custom_snippet: Option<(String, String)> = None;
+        let mut do_save_profile: Option<String> = None;
+        let mut do_restore_profile: Option<WorkspaceProfile> = None;
+        let mut do_delete_profile: Option<String> = None;
         let mut do_toggle_broadcast_idx: Option<usize> = None;
         let mut do_fill_broadcast_output = false;
         let mut do_broadcast_send: Option<(String, Vec<String>, bool, bool)> = None;
@@ -5871,10 +6109,122 @@ impl App {
                     _ => {}
                 }
             }
+            ModalState::WorkspaceProfiles {
+                query,
+                selected,
+                scroll,
+                saving,
+                draft_name,
+                ..
+            } => {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                if *saving {
+                    match key.code {
+                        KeyCode::Esc => {
+                            *saving = false;
+                            draft_name.clear();
+                        }
+                        KeyCode::Enter => {
+                            let name = draft_name.trim().to_string();
+                            if !name.is_empty() {
+                                do_save_profile = Some(name);
+                                *saving = false;
+                                draft_name.clear();
+                                *selected = 0;
+                                *scroll = 0;
+                            } else {
+                                toast_msg = Some("请输入阵型快照名称".to_string());
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            draft_name.pop();
+                        }
+                        KeyCode::Char(c) if !ctrl && !alt => {
+                            draft_name.push(c);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let filtered = filter_workspace_profiles(&self.profiles, query);
+                    let len = filtered.len();
+                    if *selected >= len {
+                        *selected = len.saturating_sub(1);
+                    }
+                    let list_h = profile_modal_rects(self.last_frame).list.height.max(1) as usize;
+                    match key.code {
+                        KeyCode::Esc => next_modal = Some(ModalState::None),
+                        KeyCode::Char('0') if alt => next_modal = Some(ModalState::None),
+                        KeyCode::Up if len > 0 => {
+                            *selected = (*selected + len - 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + list_h {
+                                *scroll = *selected + 1 - list_h;
+                            }
+                        }
+                        KeyCode::Down if len > 0 => {
+                            *selected = (*selected + 1) % len;
+                            if *selected < *scroll {
+                                *scroll = *selected;
+                            } else if *selected >= *scroll + list_h {
+                                *scroll = *selected + 1 - list_h;
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if let Some((_, p)) = filtered.get(*selected) {
+                                do_restore_profile = Some((*p).clone());
+                                next_modal = Some(ModalState::None);
+                            }
+                        }
+                        KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('n') | KeyCode::Char('N')
+                            if alt =>
+                        {
+                            *saving = true;
+                            *draft_name = default_prof_name.clone();
+                        }
+                        KeyCode::Char('u') | KeyCode::Char('U') if alt => {
+                            if let Some((_, p)) = filtered.get(*selected) {
+                                do_save_profile = Some(p.name.clone());
+                            }
+                        }
+                        KeyCode::Delete => {
+                            if let Some((_, p)) = filtered.get(*selected) {
+                                do_delete_profile = Some(p.name.clone());
+                            }
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('D') if alt => {
+                            if let Some((_, p)) = filtered.get(*selected) {
+                                do_delete_profile = Some(p.name.clone());
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            query.pop();
+                            *selected = 0;
+                            *scroll = 0;
+                        }
+                        KeyCode::Char(c) if !ctrl && !alt => {
+                            query.push(c);
+                            *selected = 0;
+                            *scroll = 0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         if let Some(m) = next_modal {
             self.modal = m;
+        }
+        if let Some(name) = do_save_profile {
+            self.save_current_profile(&name);
+        }
+        if let Some(profile) = do_restore_profile {
+            self.apply_workspace_profile(&profile);
+        }
+        if let Some(name) = do_delete_profile {
+            self.delete_workspace_profile_by_name(&name);
         }
         if let Some(sm) = save_sm {
             self.save_settings_modal(&sm);
@@ -6652,6 +7002,152 @@ impl App {
                             }
                         }
                     }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // -9.6. WorkspaceProfiles modal mouse hover, click buttons, row select, wheel scroll
+        if let ModalState::WorkspaceProfiles {
+            query,
+            selected,
+            scroll,
+            saving,
+            draft_name,
+            hover_target,
+        } = self.modal.clone()
+        {
+            let r = profile_modal_rects(self.last_frame);
+            let filtered: Vec<WorkspaceProfile> = filter_workspace_profiles(&self.profiles, &query)
+                .into_iter()
+                .map(|(_, p)| p.clone())
+                .collect();
+            let len = filtered.len();
+            let list_h = (r.list.height as usize).max(1);
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let next_hover = if in_rect(r.restore_btn, mouse.column, mouse.row) {
+                        Some(10)
+                    } else if !saving && in_rect(r.save_btn, mouse.column, mouse.row) {
+                        Some(11)
+                    } else if !saving && in_rect(r.update_btn, mouse.column, mouse.row) {
+                        Some(12)
+                    } else if !saving && in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        Some(13)
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        Some(14)
+                    } else {
+                        None
+                    };
+                    if next_hover != hover_target {
+                        self.modal = ModalState::WorkspaceProfiles {
+                            query,
+                            selected,
+                            scroll,
+                            saving,
+                            draft_name,
+                            hover_target: next_hover,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if !in_rect(r.modal, mouse.column, mouse.row) {
+                        self.modal = ModalState::None;
+                    } else if in_rect(r.close_btn, mouse.column, mouse.row) {
+                        if saving {
+                            self.modal = ModalState::WorkspaceProfiles {
+                                query,
+                                selected,
+                                scroll,
+                                saving: false,
+                                draft_name: String::new(),
+                                hover_target,
+                            };
+                        } else {
+                            self.modal = ModalState::None;
+                        }
+                    } else if in_rect(r.restore_btn, mouse.column, mouse.row) {
+                        if saving {
+                            let name = draft_name.trim().to_string();
+                            if self.save_current_profile(&name) {
+                                self.modal = ModalState::WorkspaceProfiles {
+                                    query,
+                                    selected: 0,
+                                    scroll: 0,
+                                    saving: false,
+                                    draft_name: String::new(),
+                                    hover_target,
+                                };
+                            }
+                        } else if let Some(p) = filtered.get(selected) {
+                            let cloned = p.clone();
+                            self.modal = ModalState::None;
+                            self.apply_workspace_profile(&cloned);
+                        }
+                    } else if !saving && in_rect(r.save_btn, mouse.column, mouse.row) {
+                        let def = self.default_profile_name();
+                        self.modal = ModalState::WorkspaceProfiles {
+                            query,
+                            selected,
+                            scroll,
+                            saving: true,
+                            draft_name: def,
+                            hover_target,
+                        };
+                    } else if !saving && in_rect(r.update_btn, mouse.column, mouse.row) {
+                        if let Some(p) = filtered.get(selected) {
+                            self.save_current_profile(&p.name);
+                        }
+                    } else if !saving && in_rect(r.delete_btn, mouse.column, mouse.row) {
+                        if let Some(p) = filtered.get(selected) {
+                            self.delete_workspace_profile_by_name(&p.name);
+                            let next_len = filter_workspace_profiles(&self.profiles, &query).len();
+                            self.modal = ModalState::WorkspaceProfiles {
+                                query,
+                                selected: selected.min(next_len.saturating_sub(1)),
+                                scroll: scroll.min(next_len.saturating_sub(1)),
+                                saving: false,
+                                draft_name,
+                                hover_target,
+                            };
+                        }
+                    } else if !saving && in_rect(r.list, mouse.column, mouse.row) {
+                        let row = (mouse.row - r.list.y) as usize;
+                        let idx = scroll + row;
+                        if idx < len {
+                            self.modal = ModalState::WorkspaceProfiles {
+                                query,
+                                selected: idx,
+                                scroll,
+                                saving,
+                                draft_name,
+                                hover_target,
+                            };
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp if !saving && scroll > 0 => {
+                    let ns = scroll.saturating_sub(1);
+                    self.modal = ModalState::WorkspaceProfiles {
+                        query,
+                        selected: selected.min(ns + list_h - 1),
+                        scroll: ns,
+                        saving,
+                        draft_name,
+                        hover_target,
+                    };
+                }
+                MouseEventKind::ScrollDown if !saving && scroll + list_h < len => {
+                    let ns = scroll + 1;
+                    self.modal = ModalState::WorkspaceProfiles {
+                        query,
+                        selected: selected.max(ns),
+                        scroll: ns,
+                        saving,
+                        draft_name,
+                        hover_target,
+                    };
                 }
                 _ => {}
             }
@@ -9367,6 +9863,23 @@ impl App {
                 *detail_scroll = 0;
                 return;
             }
+            ModalState::WorkspaceProfiles {
+                query,
+                selected,
+                scroll,
+                saving,
+                draft_name,
+                ..
+            } => {
+                if *saving {
+                    draft_name.push_str(&clean_single);
+                } else {
+                    query.push_str(&clean_single);
+                    *selected = 0;
+                    *scroll = 0;
+                }
+                return;
+            }
             ModalState::None => {}
             _ => return,
         }
@@ -10337,6 +10850,7 @@ fn main() -> io::Result<()> {
                     recent_palette_actions: &app.recent_palette_actions,
                     snippets: &app.snippets,
                     custom_snippets: &app.config.snippets,
+                    profiles: &app.profiles,
                     code_blocks: &app.code_blocks,
                     dormant_preview: &app.dormant_preview,
                     naming_in_progress: naming_ms,
@@ -11202,5 +11716,42 @@ mod tests {
         assert!(wrapped.ends_with(b"\x1b[201~\r"));
         let inner = &wrapped[6..wrapped.len() - 7];
         assert!(!inner.windows(6).any(|w| w == b"\x1b[201~" || w == b"\x1b[200~"));
+    }
+
+    #[test]
+    fn workspace_profile_sanitized_preserves_external_flag_and_clamps_layout() {
+        let p = WorkspaceProfile {
+            name: "  Multi-Agent  ".into(),
+            saved_at: 42,
+            sessions: vec![
+                ProfileSessionEntry {
+                    name: "ext-repo".into(),
+                    title: "外部仓库".into(),
+                    harness: "pi".into(),
+                    path: "/tmp/external".into(),
+                    pinned: true,
+                    external: true,
+                },
+                ProfileSessionEntry {
+                    name: "".into(),
+                    title: "invalid".into(),
+                    harness: "pi".into(),
+                    path: "/tmp/bad".into(),
+                    pinned: false,
+                    external: false,
+                },
+            ],
+            active_session: Some("ext-repo".into()),
+            split_session: None,
+            split_ratio_pct: 10,
+            sidebar_visible: true,
+            sidebar_width: 99,
+        }
+        .sanitized();
+        assert_eq!(p.name, "Multi-Agent");
+        assert_eq!(p.sessions.len(), 1);
+        assert!(p.sessions[0].external);
+        assert_eq!(p.split_ratio_pct, 25);
+        assert_eq!(p.sidebar_width, 52);
     }
 }

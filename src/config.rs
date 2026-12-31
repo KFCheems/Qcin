@@ -685,6 +685,18 @@ impl QcinConfig {
         base.join("qcin").join("layout.json")
     }
 
+    pub fn profiles_path() -> PathBuf {
+        let base = dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("state")
+            });
+        base.join("qcin").join("profiles.json")
+    }
+
     pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
         let mut cfg = toml::from_str::<QcinConfig>(&text).map_err(|e| format!("parse toml: {e}"))?;
@@ -990,6 +1002,156 @@ impl UiLayoutState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileSessionEntry {
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    pub harness: String,
+    pub path: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub external: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceProfile {
+    pub name: String,
+    #[serde(default)]
+    pub saved_at: u64,
+    #[serde(default)]
+    pub sessions: Vec<ProfileSessionEntry>,
+    #[serde(default)]
+    pub active_session: Option<String>,
+    #[serde(default)]
+    pub split_session: Option<String>,
+    #[serde(default = "default_split_ratio_pct")]
+    pub split_ratio_pct: u8,
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u16,
+}
+
+impl WorkspaceProfile {
+    pub fn sanitized(mut self) -> Self {
+        self.name = self.name.trim().to_string();
+        self.split_ratio_pct = self.split_ratio_pct.clamp(25, 75);
+        self.sidebar_width = self.sidebar_width.clamp(20, 52);
+        self.sessions
+            .retain(|s| !s.path.trim().is_empty() && !s.name.trim().is_empty());
+        self
+    }
+}
+
+pub fn load_workspace_profiles_from(path: &Path) -> Vec<WorkspaceProfile> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(mut list) = serde_json::from_str::<Vec<WorkspaceProfile>>(&raw) else {
+        return Vec::new();
+    };
+    list.retain(|p| !p.name.trim().is_empty());
+    list.into_iter().map(WorkspaceProfile::sanitized).collect()
+}
+
+pub fn save_workspace_profiles_to(path: &Path, profiles: &[WorkspaceProfile]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create profiles state dir: {e}"))?;
+    }
+    let clean: Vec<WorkspaceProfile> = profiles
+        .iter()
+        .cloned()
+        .map(WorkspaceProfile::sanitized)
+        .filter(|p| !p.name.is_empty())
+        .collect();
+    let json = serde_json::to_string_pretty(&clean)
+        .map_err(|e| format!("serialize workspace profiles: {e}"))?;
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("profiles.json"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, json).map_err(|e| format!("write temp workspace profiles: {e}"))?;
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(path);
+        if let Err(retry_err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "replace workspace profiles: {rename_err}; retry: {retry_err}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Insert or replace a workspace profile by trimmed name (case-insensitive) and move it to top (MRU).
+/// Returns `Some(true)` if an existing profile was updated, `Some(false)` if inserted as new, `None` if name is empty.
+pub fn upsert_workspace_profile(
+    profiles: &mut Vec<WorkspaceProfile>,
+    profile: WorkspaceProfile,
+) -> Option<bool> {
+    let clean = profile.sanitized();
+    if clean.name.is_empty() {
+        return None;
+    }
+    let key = clean.name.to_ascii_lowercase();
+    let replaced = if let Some(pos) = profiles
+        .iter()
+        .position(|p| p.name.trim().to_ascii_lowercase() == key)
+    {
+        profiles.remove(pos);
+        true
+    } else {
+        false
+    };
+    profiles.insert(0, clean);
+    Some(replaced)
+}
+
+pub fn delete_workspace_profile(profiles: &mut Vec<WorkspaceProfile>, name: &str) -> bool {
+    let key = name.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    if let Some(pos) = profiles
+        .iter()
+        .position(|p| p.name.trim().to_ascii_lowercase() == key)
+    {
+        profiles.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn filter_workspace_profiles<'a>(
+    profiles: &'a [WorkspaceProfile],
+    query: &str,
+) -> Vec<(usize, &'a WorkspaceProfile)> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return profiles.iter().enumerate().collect();
+    }
+    profiles
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            p.name.to_ascii_lowercase().contains(&q)
+                || p.sessions.iter().any(|s| {
+                    s.name.to_ascii_lowercase().contains(&q)
+                        || s.title.to_ascii_lowercase().contains(&q)
+                        || s.harness.to_ascii_lowercase().contains(&q)
+                        || s.path.to_ascii_lowercase().contains(&q)
+                })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1218,5 +1380,105 @@ body = "检查所有外部输入校验与路径穿越风险。"
         assert!(!cfg.remove_custom_snippet(&bi.title, &bi.body));
         assert!(cfg.remove_custom_snippet("发布前检查", "运行 cargo clippy 与 cargo test"));
         assert_eq!(cfg.snippets.len(), 1);
+    }
+
+    #[test]
+    fn workspace_profiles_crud_filter_and_atomic_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("qcin-profiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("profiles.json");
+
+        let mut list = load_workspace_profiles_from(&path);
+        assert!(list.is_empty());
+
+        let p1 = WorkspaceProfile {
+            name: "  Rust-Core  ".into(),
+            saved_at: 100,
+            sessions: vec![ProfileSessionEntry {
+                name: "qcin".into(),
+                title: "Qcin 主仓".into(),
+                harness: "pi".into(),
+                path: "/tmp/qcin".into(),
+                pinned: true,
+                external: true,
+            }],
+            active_session: Some("qcin".into()),
+            split_session: None,
+            split_ratio_pct: 99,
+            sidebar_visible: true,
+            sidebar_width: 12,
+        };
+        assert_eq!(upsert_workspace_profile(&mut list, p1), Some(false));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Rust-Core");
+        assert_eq!(list[0].split_ratio_pct, 75);
+        assert_eq!(list[0].sidebar_width, 20);
+
+        let p2 = WorkspaceProfile {
+            name: "Dual-Review".into(),
+            saved_at: 200,
+            sessions: vec![
+                ProfileSessionEntry {
+                    name: "backend".into(),
+                    title: "后端".into(),
+                    harness: "codex".into(),
+                    path: "/tmp/api".into(),
+                    pinned: false,
+                    external: true,
+                },
+                ProfileSessionEntry {
+                    name: "frontend".into(),
+                    title: "前端".into(),
+                    harness: "claude".into(),
+                    path: "/tmp/web".into(),
+                    pinned: true,
+                    external: false,
+                },
+            ],
+            active_session: Some("backend".into()),
+            split_session: Some("frontend".into()),
+            split_ratio_pct: 55,
+            sidebar_visible: false,
+            sidebar_width: 30,
+        };
+        assert_eq!(upsert_workspace_profile(&mut list, p2), Some(false));
+        assert_eq!(list[0].name, "Dual-Review");
+
+        // Case-insensitive overwrite bumps to index 0
+        let p1_upd = WorkspaceProfile {
+            name: "rust-core".into(),
+            saved_at: 300,
+            sessions: list[1].sessions.clone(),
+            active_session: Some("qcin".into()),
+            split_session: None,
+            split_ratio_pct: 50,
+            sidebar_visible: true,
+            sidebar_width: 28,
+        };
+        assert_eq!(upsert_workspace_profile(&mut list, p1_upd), Some(true));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "rust-core");
+        assert_eq!(list[0].saved_at, 300);
+
+        // Filter by harness / name / session title
+        assert_eq!(filter_workspace_profiles(&list, "claude").len(), 1);
+        assert_eq!(filter_workspace_profiles(&list, "qcin").len(), 1);
+        assert_eq!(filter_workspace_profiles(&list, "").len(), 2);
+
+        // Atomic save + reload
+        save_workspace_profiles_to(&path, &list).expect("save profiles");
+        let loaded = load_workspace_profiles_from(&path);
+        assert_eq!(loaded, list);
+
+        // Delete
+        assert!(delete_workspace_profile(&mut list, "DUAL-REVIEW"));
+        assert_eq!(list.len(), 1);
+        assert!(!delete_workspace_profile(&mut list, "missing"));
+
+        // Corrupt JSON -> graceful empty fallback
+        fs::write(&path, "[not-json").expect("write corrupt");
+        assert!(load_workspace_profiles_from(&path).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,7 +1,7 @@
 use crate::changelog::{self, ChangeKind};
 use crate::config::{
-    format_short_path, normalize_theme_id, parse_hex_rgb, CustomThemeConfig, NamingMode,
-    PromptSnippet, QcinConfig,
+    filter_workspace_profiles, format_short_path, normalize_theme_id, parse_hex_rgb,
+    CustomThemeConfig, NamingMode, PromptSnippet, QcinConfig, WorkspaceProfile,
 };
 use crate::gitdiff::{GitCommitEntry, GitDiffSnapshot};
 use crate::harness::{filter_slash_commands, HarnessProfile};
@@ -454,6 +454,7 @@ pub enum PaletteAction {
     OpenGitDiff,
     OpenFilePicker,
     OpenSnippets,
+    OpenProfiles,
     OpenBroadcast,
     ForkActive,
     OpenCodeBlocks,
@@ -654,6 +655,16 @@ pub enum ModalState {
         list_scroll: usize,
         detail_scroll: usize,
         /// Some(10) = close btn, Some(11) = copy btn
+        hover_target: Option<u8>,
+    },
+    WorkspaceProfiles {
+        query: String,
+        selected: usize,
+        scroll: usize,
+        saving: bool,
+        draft_name: String,
+        /// Some(10) = restore/save, Some(11) = new save, Some(12) = overwrite update,
+        /// Some(13) = delete, Some(14) = close/cancel
         hover_target: Option<u8>,
     },
 }
@@ -974,6 +985,12 @@ pub fn filter_palette_entries_with_mru(
             hint: "Alt+S".to_string(),
             category: "操作",
             action: PaletteAction::OpenSnippets,
+        },
+        PaletteEntry {
+            label: "工作区多 Agent 阵型快照 (Workspace Profiles)".to_string(),
+            hint: "Alt+0".to_string(),
+            category: "协作",
+            action: PaletteAction::OpenProfiles,
         },
         PaletteEntry {
             label: "多 Agent 并行群发指令 (Broadcast)".to_string(),
@@ -2016,6 +2033,7 @@ pub struct RenderState<'a> {
     pub recent_palette_actions: &'a [PaletteAction],
     pub snippets: &'a [PromptSnippet],
     pub custom_snippets: &'a [PromptSnippet],
+    pub profiles: &'a [WorkspaceProfile],
     pub code_blocks: &'a [ExtractedCodeBlock],
     pub dormant_preview: &'a [PreviewTurn],
     pub naming_in_progress: Option<u128>,
@@ -2991,6 +3009,96 @@ pub struct SnippetModalRects {
     pub broadcast_btn: Rect,
     pub copy_btn: Rect,
     pub close_btn: Rect,
+}
+
+pub struct ProfileModalRects {
+    pub modal: Rect,
+    pub input: Rect,
+    pub list: Rect,
+    pub preview: Rect,
+    pub restore_btn: Rect,
+    pub save_btn: Rect,
+    pub update_btn: Rect,
+    pub delete_btn: Rect,
+    pub close_btn: Rect,
+}
+
+pub fn profile_modal_rects(frame: Rect) -> ProfileModalRects {
+    let modal = centered_rect(82, 78, frame);
+    let modal_right = modal.x.saturating_add(modal.width);
+    let modal_bottom = modal.y.saturating_add(modal.height);
+    let inner_x = modal.x.saturating_add(1).min(modal_right);
+    let inner_w = modal.width.saturating_sub(2);
+    let right_edge = inner_x.saturating_add(inner_w).min(modal_right);
+    let input_y = modal.y.saturating_add(1).min(modal_bottom);
+    let input_h = if input_y < modal_bottom {
+        1.min(modal.height.saturating_sub(2))
+    } else {
+        0
+    };
+    let input = Rect::new(inner_x, input_y, inner_w, input_h);
+
+    let body_y = modal.y.saturating_add(3).min(modal_bottom);
+    let body_h = modal_bottom.saturating_sub(body_y.saturating_add(3));
+    let (list, preview) = if inner_w >= 62 {
+        let left_w = ((inner_w as u32 * 40) / 100) as u16;
+        let left_w = left_w.clamp(22.min(inner_w), 38.min(inner_w));
+        let lr = Rect::new(inner_x, body_y, left_w, body_h);
+        let rx = inner_x.saturating_add(left_w + 1).min(right_edge);
+        let rw = right_edge.saturating_sub(rx);
+        let pr = Rect::new(rx, body_y, rw, body_h);
+        (lr, pr)
+    } else {
+        let top_h = (body_h / 2).max(3.min(body_h));
+        let lr = Rect::new(inner_x, body_y, inner_w, top_h);
+        let by = body_y.saturating_add(top_h + 1).min(modal_bottom);
+        let bh = body_h.saturating_sub(top_h + 1);
+        let pr = Rect::new(inner_x, by, inner_w, bh);
+        (lr, pr)
+    };
+
+    let btn_y = modal
+        .y
+        .saturating_add(modal.height.saturating_sub(2))
+        .min(modal_bottom);
+    let btn_h = if btn_y < modal_bottom && modal.height >= 4 {
+        1
+    } else {
+        0
+    };
+    let close_w = 10.min(inner_w);
+    let close_x = right_edge
+        .saturating_sub(close_w + 1)
+        .max(inner_x)
+        .min(right_edge);
+    let close_w = close_w.min(right_edge.saturating_sub(close_x));
+    let close_btn = Rect::new(close_x, btn_y, close_w, if close_w > 0 { btn_h } else { 0 });
+
+    let left_limit = close_x.saturating_sub(1);
+    let mut cx = inner_x.saturating_add(1).min(left_limit);
+    let mut next_btn = |want: u16| -> Rect {
+        let avail = left_limit.saturating_sub(cx);
+        let w = want.min(avail);
+        let r = Rect::new(cx, btn_y, w, if w > 0 { btn_h } else { 0 });
+        cx = cx.saturating_add(w.saturating_add(1)).min(left_limit);
+        r
+    };
+    let restore_btn = next_btn(12);
+    let save_btn = next_btn(14);
+    let update_btn = next_btn(12);
+    let delete_btn = next_btn(10);
+
+    ProfileModalRects {
+        modal,
+        input,
+        list,
+        preview,
+        restore_btn,
+        save_btn,
+        update_btn,
+        delete_btn,
+        close_btn,
+    }
 }
 
 pub fn snippet_modal_rects(frame: Rect) -> SnippetModalRects {
@@ -3991,6 +4099,25 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 *selected,
                 *list_scroll,
                 *detail_scroll,
+                *hover_target,
+            );
+        }
+        ModalState::WorkspaceProfiles {
+            query,
+            selected,
+            scroll,
+            saving,
+            draft_name,
+            hover_target,
+        } => {
+            draw_workspace_profiles_modal(
+                frame,
+                query,
+                state.profiles,
+                *selected,
+                *scroll,
+                *saving,
+                draft_name,
                 *hover_target,
             );
         }
@@ -6722,6 +6849,7 @@ fn draw_help_modal(frame: &mut Frame) {
         ("Enter / Shift+Enter", "0ms 秒启或执行命令 / 休眠态唤醒 / 换行"),
         ("Alt+N", "新建草稿会话（旧会话在后台继续运行）"),
         ("Alt+1 ~ Alt+9", "数字键一键直达左侧第 1~9 个会话"),
+        ("Alt+0", "工作区多 Agent 阵型快照（保存/一键还原会话组、目录与分屏布局）"),
         ("Alt+Tab / Alt+`", "在最近两个活跃会话之间极速闪切 (MRU)"),
         ("Alt+J / Alt+K", "上下切换会话（休眠会话仅预览不启动进程）"),
         ("Alt+G / Alt+/", "切换会话筛选（全部/活跃/置顶）/ 实时搜索"),
@@ -9088,6 +9216,261 @@ fn draw_file_picker_modal(
         ))),
         close_btn,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_workspace_profiles_modal(
+    frame: &mut Frame,
+    query: &str,
+    profiles: &[WorkspaceProfile],
+    selected: usize,
+    scroll: usize,
+    saving: bool,
+    draft_name: &str,
+    hover_target: Option<u8>,
+) {
+    let r = profile_modal_rects(frame.area());
+    frame.render_widget(Clear, r.modal);
+
+    let filtered = filter_workspace_profiles(profiles, query);
+    let title_str = if saving {
+        " ◈ 保存当前工作区阵型快照 · Enter 确认保存 · Esc 取消 ".to_string()
+    } else {
+        format!(
+            " ◈ 工作区多 Agent 阵型快照 ({}/{}) · Enter 还原 · Alt+S 保存当前 · Alt+U 覆盖 · Del 删除 · Esc 关闭 ",
+            filtered.len(),
+            profiles.len()
+        )
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal().accent_cyan))
+        .style(Style::default().bg(pal().bg_modal()))
+        .title(Span::styled(
+            title_str,
+            Style::default()
+                .fg(pal().accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, r.modal);
+
+    let iw = r.input.width as usize;
+    if saving {
+        let (clipped, _) = truncate_display_width(draft_name, iw.saturating_sub(18));
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    " 阵型名称: ",
+                    Style::default()
+                        .fg(pal().status_working)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    clipped,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+            ]))
+            .style(Style::default().bg(pal().bg_selected)),
+            r.input,
+        );
+    } else {
+        let (clipped_q, _) = truncate_display_width(query, iw.saturating_sub(14));
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" 筛选快照: ", Style::default().fg(pal().text_muted)),
+                Span::styled(
+                    clipped_q,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("▏", Style::default().fg(pal().accent_cyan)),
+            ]))
+            .style(Style::default().bg(pal().bg_surface)),
+            r.input,
+        );
+    }
+
+    let list_h = r.list.height as usize;
+    let lw = r.list.width as usize;
+    let mut list_lines: Vec<Line> = Vec::new();
+    if filtered.is_empty() {
+        list_lines.push(Line::from(Span::styled(
+            if profiles.is_empty() {
+                "  (尚无快照，按 Alt+S 或点击 [+ 保存当前])"
+            } else {
+                "  (无匹配阵型快照)"
+            },
+            Style::default().fg(pal().text_muted),
+        )));
+    } else {
+        for (row_idx, (_, p)) in filtered.iter().enumerate().skip(scroll).take(list_h) {
+            let is_sel = row_idx == selected;
+            let bg = if is_sel {
+                pal().bg_selected
+            } else {
+                pal().bg_header
+            };
+            let split_tag = if p.split_session.is_some() { " ⇄" } else { "" };
+            let count_tag = format!(" {}会话{}", p.sessions.len(), split_tag);
+            let count_w = truncate_display_width(&count_tag, usize::MAX).1;
+            let (name_s, _) = truncate_display_width(&p.name, lw.saturating_sub(count_w + 4));
+            list_lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▶ " } else { "   " },
+                    Style::default().fg(pal().accent_cyan).bg(bg),
+                ),
+                Span::styled(
+                    name_s,
+                    Style::default()
+                        .fg(pal().text_main)
+                        .bg(bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    count_tag,
+                    Style::default().fg(pal().accent_violet).bg(bg),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(list_lines).style(Style::default().bg(pal().bg_header)),
+        r.list,
+    );
+
+    let pw = r.preview.width as usize;
+    let mut preview_lines: Vec<Line> = Vec::new();
+    if let Some((_, p)) = filtered.get(selected) {
+        let time_str = if p.saved_at > 0 {
+            format_relative_time(p.saved_at)
+        } else {
+            "刚刚".to_string()
+        };
+        preview_lines.push(Line::from(vec![
+            Span::styled(
+                format!(" ◈ {} ", p.name),
+                Style::default()
+                    .fg(pal().accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("· {} · 侧栏{}({}列)", time_str, if p.sidebar_visible { "展开" } else { "折叠" }, p.sidebar_width),
+                Style::default().fg(pal().text_muted),
+            ),
+        ]));
+        let active_str = p.active_session.as_deref().unwrap_or("(草稿页)");
+        let split_str = match p.split_session.as_deref() {
+            Some(s) => format!(" · ⇄ 分屏: {s} ({}%/{}%)", p.split_ratio_pct, 100u8.saturating_sub(p.split_ratio_pct)),
+            None => " · 单栏视图".to_string(),
+        };
+        preview_lines.push(Line::from(vec![
+            Span::styled(" ● 主窗: ", Style::default().fg(pal().status_working)),
+            Span::styled(active_str.to_string(), Style::default().fg(pal().text_main).add_modifier(Modifier::BOLD)),
+            Span::styled(split_str, Style::default().fg(pal().accent_violet)),
+        ]));
+        preview_lines.push(Line::from(Span::styled(
+            " ────────────────────────────────────",
+            Style::default().fg(pal().border_dim),
+        )));
+        for s in &p.sessions {
+            let exists = std::path::Path::new(&s.path).is_dir();
+            let pin_s = if s.pinned { "★ " } else { "  " };
+            let title = if s.title.trim().is_empty() {
+                &s.name
+            } else {
+                &s.title
+            };
+            let short_p = format_short_path(std::path::Path::new(&s.path));
+            let prefix = format!(" {pin_s}[{}] {title} ", s.harness);
+            let avail_p = pw.saturating_sub(truncate_display_width(&prefix, usize::MAX).1 + 4);
+            let (clip_p, _) = truncate_display_width(&short_p, avail_p);
+            preview_lines.push(Line::from(vec![
+                Span::styled(
+                    format!(" {pin_s}"),
+                    Style::default().fg(pal().status_blocked),
+                ),
+                Span::styled(
+                    format!("[{}] ", s.harness),
+                    Style::default().fg(pal().accent_violet),
+                ),
+                Span::styled(
+                    format!("{title} "),
+                    Style::default()
+                        .fg(pal().text_main)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    if exists { "✓ " } else { "✕ " },
+                    Style::default().fg(if exists {
+                        pal().status_working
+                    } else {
+                        pal().accent_pink
+                    }),
+                ),
+                Span::styled(clip_p, Style::default().fg(pal().text_muted)),
+            ]));
+        }
+    } else {
+        preview_lines.push(Line::from(Span::styled(
+            "  保存当前所有会话、目录挂载、置顶状态与双栏分屏配对为命名阵型。",
+            Style::default().fg(pal().text_muted),
+        )));
+        preview_lines.push(Line::from(Span::styled(
+            "  还原时自动复用已有会话，安全挂载外部目录，绝不删除任何文件。",
+            Style::default().fg(pal().text_muted),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(preview_lines)
+            .style(Style::default().bg(pal().bg_surface))
+            .wrap(Wrap { trim: false }),
+        r.preview,
+    );
+
+    let has_sel = filtered.get(selected).is_some();
+    let render_btn = |frame: &mut Frame, rect: Rect, label: &str, active: bool, hovered: bool, accent: Color| {
+        if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        let (fg, bg) = if !active {
+            (pal().text_muted, pal().bg_panel)
+        } else if hovered {
+            (pal().fg_on_accent(), pal().accent_cyan)
+        } else {
+            (pal().fg_on_accent(), accent)
+        };
+        let (clipped, _) = truncate_display_width(label, rect.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clipped,
+                Style::default()
+                    .fg(fg)
+                    .bg(bg)
+                    .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() }),
+            ))),
+            rect,
+        );
+    };
+
+    if saving {
+        render_btn(frame, r.restore_btn, " [↵ 确认保存] ", true, hover_target == Some(10), pal().status_working);
+        render_btn(frame, r.close_btn, " [Esc 取消] ", true, hover_target == Some(14), pal().bg_selected);
+    } else {
+        render_btn(frame, r.restore_btn, " [↵ 还原阵型] ", has_sel, hover_target == Some(10), pal().status_working);
+        render_btn(frame, r.save_btn, " [+ 保存当前] ", true, hover_target == Some(11), pal().accent_violet);
+        render_btn(frame, r.update_btn, " [↻ 覆盖更新] ", has_sel, hover_target == Some(12), pal().status_idle);
+        render_btn(frame, r.delete_btn, " [✕ 删除] ", has_sel, hover_target == Some(13), pal().accent_pink);
+        render_btn(frame, r.close_btn, " [Esc 关闭] ", true, hover_target == Some(14), pal().bg_selected);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11914,5 +12297,22 @@ mod tests {
             format_osc_progress_badge(OscProgress::Paused(150), false).as_deref(),
             Some(" ⏸100%")
         );
+    }
+
+    #[test]
+    fn profile_modal_rects_never_overlap_across_widths() {
+        for w in 24u16..=180 {
+            let r = profile_modal_rects(Rect::new(0, 0, w, 30));
+            let btns = [r.restore_btn, r.save_btn, r.update_btn, r.delete_btn, r.close_btn];
+            for pair in btns.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if a.width > 0 && b.width > 0 {
+                    assert!(
+                        a.x + a.width <= b.x,
+                        "overlap at width {w}: {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
     }
 }
