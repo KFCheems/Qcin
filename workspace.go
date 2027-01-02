@@ -132,12 +132,12 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 						}),
 					).Children(func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.Icon(func() *ui.SVG {
+							ui.Image(func() ui.ImageSource {
 								if act := a.findSession(a.activeID.Get()); act != nil {
-									return harnessIcon(act.Harness.Get())
+									return harnessBrandSVG(act.Harness.Get())
 								}
 								return icoBolt
-							}).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+							}).Fit(ui.Contain).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 							ui.Text(func() string {
 								if act := a.findSession(a.activeID.Get()); act != nil {
 									return harnessStyle(a.pal(), act.Harness.Get()).DisplayName
@@ -531,12 +531,12 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 							}),
 						).Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-								ui.Icon(func() *ui.SVG {
+								ui.Image(func() ui.ImageSource {
 									if sess := a.findSession(idSig.Get()); sess != nil {
-										return harnessIcon(sess.Harness.Get())
+										return harnessBrandSVG(sess.Harness.Get())
 									}
 									return icoBolt
-								}).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+								}).Fit(ui.Contain).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 								ui.Text(func() string {
 									if sess := a.findSession(idSig.Get()); sess != nil {
 										return harnessStyle(a.pal(), sess.Harness.Get()).DisplayName
@@ -664,6 +664,7 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 					s.MaxWidth(420),
 					s.Padding(26),
 					s.Radius(24),
+					s.Overflow(s.Clip),
 					s.Gap(14),
 					s.Align(s.Center),
 					s.BorderWidth(1),
@@ -676,24 +677,32 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 					}),
 				).
 				Children(func() {
+					// Soft blended official brand logo watermark in bottom-right corner
+					ui.Image(func() ui.ImageSource {
+						return harnessBrandSVG(sess.Harness.Get())
+					}).Fit(ui.Contain).IgnoreInput(true).Style(
+						s.Position(s.Absolute),
+						s.Right(-20),
+						s.Bottom(-24),
+						s.Width(124),
+						s.Height(124),
+						s.Opacity(0.11),
+					)
+
 					ui.Box().Style(
-						s.Width(56),
-						s.Height(56),
-						s.Radius(18),
+						s.Width(64),
+						s.Height(64),
+						s.Radius(20),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Dynamic(func() s.Attr {
 							b := harnessStyle(a.pal(), sess.Harness.Get())
-							return s.Of(
-								ui.GradientFill(ui.LinearGradient{From: b.Primary, To: b.Primary2, Angle: 135, Oklab: true}),
-								s.TextColor(s.Hex("#FFFFFF")),
-								s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: b.Primary.Alpha(0.34)}),
-							)
+							return s.Background(b.SoftBg)
 						}),
 					).Children(func() {
-						ui.Icon(func() *ui.SVG {
-							return harnessIcon(sess.Harness.Get())
-						}).Style(s.Width(27), s.Height(27), s.NoShrink(true))
+						ui.Image(func() ui.ImageSource {
+							return harnessBrandSVG(sess.Harness.Get())
+						}).Fit(ui.Contain).Style(s.Width(38), s.Height(38), s.NoShrink(true))
 					})
 
 					ui.Column().Style(s.Align(s.Center), s.Gap(5), s.Width(s.Fill)).Children(func() {
@@ -728,7 +737,7 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 								}),
 							).Children(func() {
 								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-									ui.Icon(func() *ui.SVG { return harnessIcon(sess.Harness.Get()) }).Style(s.Width(11), s.Height(11))
+									ui.Image(func() ui.ImageSource { return harnessBrandSVG(sess.Harness.Get()) }).Fit(ui.Contain).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 									ui.Text(func() string { return harnessStyle(a.pal(), sess.Harness.Get()).DisplayName }).Style(s.FontSize(10), s.FontWeight(s.Semibold))
 								})
 							})

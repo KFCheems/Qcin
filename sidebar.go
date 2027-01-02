@@ -680,9 +680,7 @@ func (a *qcinApp) sessionRow(ctx *ui.Context, filtered *ui.Memo[[]*Session], ite
 						}),
 					).Children(func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.Icon(func() *ui.SVG {
-								return harnessIcon(item.Harness.Get())
-							}).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+							ui.Image(func() ui.ImageSource { return harnessBrandSVG(item.Harness.Get()) }).Fit(ui.Contain).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 							ui.Text(func() string { return shortHarnessLabel(item.Harness.Get()) }).
 								Style(s.FontSize(10), s.FontWeight(s.Semibold), s.NoWrap(true))
 						})

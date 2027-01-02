@@ -413,38 +413,38 @@ func harnessStyle(p uiPalette, harness string) harnessBrand {
 	case "pi":
 		return harnessBrand{
 			DisplayName: "Pi",
-			Primary:     s.Hex("#059669"),
-			Primary2:    s.Hex("#10B981"),
-			SoftBg:      s.RGBA(16, 185, 129, 0.11),
-			IconBg:      s.RGBA(16, 185, 129, 0.16),
-			Border:      s.RGBA(5, 150, 105, 0.40),
+			Primary:     s.Hex("#2B7A9E"),
+			Primary2:    s.Hex("#4D9ABF"),
+			SoftBg:      s.RGBA(77, 154, 191, 0.10),
+			IconBg:      s.RGBA(77, 154, 191, 0.14),
+			Border:      s.RGBA(77, 154, 191, 0.44),
 		}
 	case "claude":
 		return harnessBrand{
 			DisplayName: "Claude",
 			Primary:     s.Hex("#D97757"),
 			Primary2:    s.Hex("#C25938"),
-			SoftBg:      s.RGBA(217, 119, 87, 0.12),
-			IconBg:      s.RGBA(217, 119, 87, 0.17),
+			SoftBg:      s.RGBA(217, 119, 87, 0.10),
+			IconBg:      s.RGBA(217, 119, 87, 0.15),
 			Border:      s.RGBA(217, 119, 87, 0.44),
 		}
 	case "codex":
 		return harnessBrand{
 			DisplayName: "Codex",
-			Primary:     s.Hex("#0284C7"),
-			Primary2:    s.Hex("#0D9488"),
-			SoftBg:      s.RGBA(2, 132, 199, 0.11),
-			IconBg:      s.RGBA(2, 132, 199, 0.15),
-			Border:      s.RGBA(2, 132, 199, 0.40),
+			Primary:     s.Hex("#434DF5"),
+			Primary2:    s.Hex("#7A9DFF"),
+			SoftBg:      s.RGBA(74, 85, 245, 0.09),
+			IconBg:      s.RGBA(74, 85, 245, 0.14),
+			Border:      s.RGBA(74, 85, 245, 0.40),
 		}
 	case "opencode":
 		return harnessBrand{
 			DisplayName: "OpenCode",
-			Primary:     s.Hex("#7C3AED"),
-			Primary2:    s.Hex("#6366F1"),
-			SoftBg:      s.RGBA(124, 58, 237, 0.11),
-			IconBg:      s.RGBA(124, 58, 237, 0.15),
-			Border:      s.RGBA(124, 58, 237, 0.40),
+			Primary:     s.Hex("#27272A"),
+			Primary2:    s.Hex("#52525B"),
+			SoftBg:      s.RGBA(39, 39, 42, 0.075),
+			IconBg:      s.RGBA(39, 39, 42, 0.11),
+			Border:      s.RGBA(39, 39, 42, 0.30),
 		}
 	default:
 		return harnessBrand{

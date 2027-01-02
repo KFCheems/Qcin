@@ -170,9 +170,9 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Border), s.TextColor(b.Primary), pillShadowFor(p))
 								}),
 							).Children(func() {
-								ui.Icon(func() *ui.SVG {
-									return harnessIcon(a.draftHarness.Get())
-								}).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+								ui.Image(func() ui.ImageSource {
+									return harnessBrandSVG(a.draftHarness.Get())
+								}).Fit(ui.Contain).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 								ui.Text(func() string {
 									hc := a.cfg.Harness(a.draftHarness.Get())
 									return "$ " + hc.Cmd
@@ -200,13 +200,15 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 										Label("CLI " + name).
 										Style(
 											s.Grow(1),
-											s.MinWidth(132),
-											s.Padding(10, 11),
+											s.MinWidth(134),
+											s.Height(84),
+											s.Padding(11, 13),
 											s.Radius(18),
+											s.Overflow(s.Clip),
 											s.BorderWidth(1.5),
 											s.Cursor(s.CursorPointer),
 											ui.Animate(trFast),
-											s.Hover(s.Y(-1)),
+											s.Hover(s.Y(-1.5)),
 											s.Pressed(s.Scale(0.98), s.Y(0)),
 											s.Dynamic(func() s.Attr {
 												p := a.pal()
@@ -215,83 +217,101 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 													return s.Of(
 														s.Background(b.SoftBg),
 														s.BorderColor(b.Border),
-														s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: b.Primary.Alpha(0.20)}),
+														s.Shadow(s.BoxShadow{Y: 5, Blur: 16, Color: b.Primary.Alpha(0.18)}),
 													)
 												}
 												return s.Of(
 													s.Background(p.card),
 													s.BorderColor(p.border),
 													pillShadowFor(p),
-													s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(b.Border))),
+													s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(b.Border), s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: b.Primary.Alpha(0.12)}))),
 												)
 											}),
 										).
 										OnClick(func() { a.draftHarness.Set(name) }).
 										Children(func() {
-											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(9)).Children(func() {
-												// 32x32 rounded squircle brand logo emblem
-												ui.Box().Style(
-													s.Width(32),
-													s.Height(32),
-													s.NoShrink(true),
-													s.Radius(11),
-													s.Align(s.Center),
-													s.Justify(s.Center),
+											// 1. Soft radial brand aura wash
+											ui.Box().IgnoreInput(true).Style(
+												s.Position(s.Absolute),
+												s.Insets(0),
+												s.Dynamic(func() s.Attr {
+													b := harnessStyle(a.pal(), name)
+													alpha := float32(0.07)
+													if a.draftHarness.Get() == name {
+														alpha = 0.16
+													}
+													return ui.GradientFill(ui.RadialGradient{
+														Center: ui.Point{X: 0.90, Y: 0.92},
+														Radius: 120,
+														Oklab:  true,
+														Stops: []ui.GradientStop{
+															{At: 0, Color: b.Primary.Alpha(alpha)},
+															{At: 1, Color: b.Primary.Alpha(0)},
+														},
+													})
+												}),
+											)
+
+											// 2. Oversized blended official brand logo watermark inside the card
+											ui.Image(harnessBrandSVG(name)).
+												Fit(ui.Contain).
+												IgnoreInput(true).
+												Style(
+													s.Position(s.Absolute),
+													s.Right(-10),
+													s.Bottom(-12),
+													s.Width(64),
+													s.Height(64),
 													ui.Animate(trFast),
 													s.Dynamic(func() s.Attr {
-														p := a.pal()
-														b := harnessStyle(p, name)
 														if a.draftHarness.Get() == name {
-															return s.Of(
-																ui.GradientFill(ui.LinearGradient{From: b.Primary, To: b.Primary2, Angle: 135, Oklab: true}),
-																s.TextColor(s.Hex("#FFFFFF")),
-																s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: b.Primary.Alpha(0.35)}),
-															)
+															return s.Of(s.Opacity(0.24), s.Scale(1.06))
 														}
-														return s.Of(
-															s.Background(b.IconBg),
-															s.TextColor(b.Primary),
-														)
+														return s.Of(s.Opacity(0.13), s.Scale(1.0))
 													}),
-												).Children(func() {
-													ui.Icon(harnessIcon(name)).Style(s.Width(17), s.Height(17), s.NoShrink(true))
-												})
+												)
 
-												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-													ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
-														ui.Text(func() string {
-															return harnessStyle(a.pal(), name).DisplayName
-														}).Style(
-															s.FontSize(13),
-															s.FontWeight(s.Bold),
-															s.NoWrap(true),
+											// 3. Foreground: unboxed full-color official logo + title/subtitle
+											ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+												ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
+													ui.Image(harnessBrandSVG(name)).
+														Fit(ui.Contain).
+														Style(s.Width(24), s.Height(24), s.NoShrink(true))
+													ui.Show(func() bool { return a.draftHarness.Get() == name }, func() {
+														ui.Box().Style(
+															s.Width(18),
+															s.Height(18),
+															s.NoShrink(true),
+															s.Radius(999),
+															s.Align(s.Center),
+															s.Justify(s.Center),
 															s.Dynamic(func() s.Attr {
-																p := a.pal()
-																b := harnessStyle(p, name)
-																if a.draftHarness.Get() == name {
-																	return s.TextColor(b.Primary)
-																}
-																return s.TextColor(p.text)
+																b := harnessStyle(a.pal(), name)
+																return s.Of(s.Background(b.Primary), s.TextColor(s.Hex("#FFFFFF")))
 															}),
-														)
-														ui.Show(func() bool { return a.draftHarness.Get() == name }, func() {
-															ui.Box().Style(
-																s.Width(18),
-																s.Height(18),
-																s.NoShrink(true),
-																s.Radius(999),
-																s.Align(s.Center),
-																s.Justify(s.Center),
-																s.Dynamic(func() s.Attr {
-																	b := harnessStyle(a.pal(), name)
-																	return s.Of(s.Background(b.Primary), s.TextColor(s.Hex("#FFFFFF")))
-																}),
-															).Children(func() {
-																ui.Icon(icoCheck).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-															})
+														).Children(func() {
+															ui.Icon(icoCheck).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 														})
 													})
-													ui.Text(hc.Cmd + " · " + modeHint).Style(
+												})
+
+												ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(1)).Children(func() {
+													ui.Text(func() string {
+														return harnessStyle(a.pal(), name).DisplayName
+													}).Style(
+														s.FontSize(13),
+														s.FontWeight(s.Bold),
+														s.NoWrap(true),
+														s.Dynamic(func() s.Attr {
+															p := a.pal()
+															b := harnessStyle(p, name)
+															if a.draftHarness.Get() == name {
+																return s.TextColor(b.Primary)
+															}
+															return s.TextColor(p.text)
+														}),
+													)
+													ui.Text(hc.Cmd+" · "+modeHint).Style(
 														s.FontSize(10),
 														s.NoWrap(true),
 														s.MaxLines(1),

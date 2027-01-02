@@ -417,20 +417,20 @@ func (a *qcinApp) commandPaletteView(ctx *ui.Context) {
 										}
 									})
 											} else if entry.Harness != "" {
-												ui.Box().Style(
-													s.Width(26),
-													s.Height(26),
-													s.NoShrink(true),
-													s.Radius(9),
-													s.Align(s.Center),
-													s.Justify(s.Center),
-													s.Dynamic(func() s.Attr {
-														b := harnessStyle(a.pal(), entry.Harness)
-														return s.Of(s.Background(b.IconBg), s.TextColor(b.Primary))
-													}),
-												).Children(func() {
-													ui.Icon(harnessIcon(entry.Harness)).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-												})
+													ui.Box().Style(
+														s.Width(26),
+														s.Height(26),
+														s.NoShrink(true),
+														s.Radius(9),
+														s.Align(s.Center),
+														s.Justify(s.Center),
+														s.Dynamic(func() s.Attr {
+															b := harnessStyle(a.pal(), entry.Harness)
+															return s.Background(b.SoftBg)
+														}),
+													).Children(func() {
+														ui.Image(harnessBrandSVG(entry.Harness)).Fit(ui.Contain).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+													})
 											} else if entry.HasDot {
 												ui.Box().Style(
 													s.Width(18),

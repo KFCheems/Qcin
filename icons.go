@@ -1,6 +1,8 @@
 package main
 
 import (
+	_ "embed"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -8,12 +10,6 @@ import (
 func parseIcon(body string) *ui.SVG {
 	return ui.MustParseSVG([]byte(
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`,
-	))
-}
-
-func parseRawSVG(doc string) *ui.SVG {
-	return ui.MustParseSVG([]byte(
-		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">` + doc + `</svg>`,
 	))
 }
 
@@ -66,51 +62,31 @@ var (
 	icoGauge       = parseIcon(`<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>`)
 	icoShieldCheck = parseIcon(`<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>`)
 
-	// Custom Agent CLI Brand Logos
-	// 1. Pi — geometric rounded π emblem
-	icoLogoPi = parseIcon(`<path d="M5.5 9.2c1.6-2.2 4.3-3.2 6.9-3.2 2.9 0 5.1 1.2 6.1 3.1"/><path d="M9.2 7.2 8.2 18.2"/><path d="M14.6 7.1 13.9 15.6c-.25 2 1.15 2.9 3.4 2.4"/>`)
+	// Official Agent CLI Brand Logos (embedded from upstream brand assets)
+	//go:embed assets/logos/pi.svg
+	logoPiSVG []byte
 
-	// 2. Claude — 12-spoke organic Anthropic starburst
-	icoLogoClaude = parseRawSVG(
-		`<g fill="currentColor">` +
-			`<circle cx="12" cy="12" r="2.9"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(30 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(60 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(90 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(120 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(150 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(180 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(210 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(240 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(270 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(300 12 12)"/>` +
-			`<rect x="10.85" y="2.1" width="2.3" height="6.5" rx="1.15" transform="rotate(330 12 12)"/>` +
-			`</g>`,
-	)
+	//go:embed assets/logos/claude.svg
+	logoClaudeSVG []byte
 
-	// 3. Codex (OpenAI) — 6-petal interlocking blossom knot with hollow hexagonal core
-	icoLogoCodex = parseIcon(
-		`<g stroke-width="1.75">` +
-			`<path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/>` +
-			`<g transform="rotate(60 12 12)"><path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/></g>` +
-			`<g transform="rotate(120 12 12)"><path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/></g>` +
-			`<g transform="rotate(180 12 12)"><path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/></g>` +
-			`<g transform="rotate(240 12 12)"><path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/></g>` +
-			`<g transform="rotate(300 12 12)"><path d="M12 5.2 14.6 9.7 12 14.2 9.4 9.7Z"/></g>` +
-			`</g>`,
-	)
+	//go:embed assets/logos/codex.svg
+	logoCodexSVG []byte
 
-	// 4. OpenCode — geometric nested rounded frame + top bar + inner solid block
-	icoLogoOpenCode = parseRawSVG(
-		`<rect x="3.5" y="3.5" width="17" height="17" rx="4.8" fill="none" stroke="currentColor" stroke-width="2.1"/>` +
-			`<path d="M8.6 8h6.8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>` +
-			`<rect x="8.6" y="11" width="6.8" height="5.4" rx="1.5" fill="currentColor"/>`,
-	)
+	//go:embed assets/logos/opencode.svg
+	logoOpenCodeSVG []byte
+
+	// 1. Pi — official pi.dev 3-color Bauhaus monogram
+	// 2. Claude — official Anthropic terracotta starburst
+	// 3. Codex — official OpenAI Codex violet-cobalt blossom + terminal chevron
+	// 4. OpenCode — official opencode.ai brand mark
+	icoLogoPi       = ui.MustParseSVG(logoPiSVG)
+	icoLogoClaude   = ui.MustParseSVG(logoClaudeSVG)
+	icoLogoCodex    = ui.MustParseSVG(logoCodexSVG)
+	icoLogoOpenCode = ui.MustParseSVG(logoOpenCodeSVG)
 )
 
-// harnessIcon returns the bespoke brand logo SVG for each Coding Agent CLI.
-func harnessIcon(name string) *ui.SVG {
+// harnessBrandSVG returns the official full-color brand logo SVG for each Coding Agent CLI.
+func harnessBrandSVG(name string) *ui.SVG {
 	switch name {
 	case "pi":
 		return icoLogoPi
@@ -123,6 +99,11 @@ func harnessIcon(name string) *ui.SVG {
 	default:
 		return icoBolt
 	}
+}
+
+// harnessIcon returns the official brand logo SVG for each Coding Agent CLI.
+func harnessIcon(name string) *ui.SVG {
+	return harnessBrandSVG(name)
 }
 
 // Pre-built template menu icons created once at startup (never on menu open).

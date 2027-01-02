@@ -84,6 +84,14 @@ func TestHarnessBrandLogosAndStyles(t *testing.T) {
 		}
 		seenIcons[ic] = true
 
+		brand := harnessBrandSVG(name)
+		if brand == nil {
+			t.Fatalf("harnessBrandSVG(%q) returned nil", name)
+		}
+		if u := brand.Unsupported(); len(u) != 0 {
+			t.Errorf("harnessBrandSVG(%q) has unsupported SVG features: %v", name, u)
+		}
+
 		b := harnessStyle(p, name)
 		if b.DisplayName == "" || !b.Primary.IsSet() || !b.SoftBg.IsSet() || !b.Border.IsSet() {
 			t.Errorf("harnessStyle(%q) missing required tokens: %+v", name, b)
