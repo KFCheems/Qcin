@@ -5,3 +5,6 @@ mygo_windows_*.syso
 qcin-gui
 *.test
 build/
+/dist/
+/.agents/
+/.claude/

@@ -7,7 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ghosttyThemePresets holds the light-only Ghostty themes Qcin GUI offers.
+// ghosttyThemePresets holds the Ghostty themes Qcin GUI offers. Light and dark
+// themes are paired by visual family so switching appearance keeps the look.
 var ghosttyThemePresets = []string{
 	"Catppuccin Latte",
 	"Claude Light",
@@ -15,12 +16,18 @@ var ghosttyThemePresets = []string{
 	"TokyoNight Day",
 	"Apple System Colors Light",
 	"Nord Light",
+	"Catppuccin Mocha",
+	"Claude Dark",
+	"Rose Pine",
+	"TokyoNight",
+	"Apple System Colors",
+	"Nord",
 }
 
 const defaultThemeName = "Catppuccin Latte"
 
 // uiPalette holds semantic surface, glass, glow, typography, and accent tokens
-// synchronized with the active light Ghostty terminal theme.
+// synchronized with the active light or dark Ghostty terminal theme.
 type uiPalette struct {
 	dark           bool
 	name           string
@@ -329,6 +336,313 @@ func paletteForTheme(themeName string) uiPalette {
 			glowSecondary:  s.RGBA(110, 99, 155, 0.13),
 			shadowTint:     s.RGBA(48, 56, 72, 0.11),
 		}
+
+	case "Catppuccin Mocha":
+		return uiPalette{
+			dark:           true,
+			name:           "Catppuccin Mocha",
+			tag:            "深夜",
+			frameBg:        s.Hex("#11111B"),
+			terminalBg:     s.Hex("#1E1E2E"),
+			canvas:         s.Hex("#181825"),
+			sidebar:        s.Hex("#181825"),
+			header:         s.Hex("#1E1E2E"),
+			card:           s.Hex("#2A2C3E"),
+			input:          s.Hex("#252738"),
+			inputWell:      s.Hex("#232533"),
+			elevated:       s.Hex("#363A4F"),
+			hover:          s.RGBA(205, 214, 244, 0.06),
+			pressed:        s.RGBA(205, 214, 244, 0.12),
+			border:         s.RGBA(205, 214, 244, 0.10),
+			borderStrong:   s.RGBA(205, 214, 244, 0.18),
+			borderTopLight: s.RGBA(255, 255, 255, 0.10),
+			text:           s.Hex("#CDD6F4"),
+			textSecondary:  s.Hex("#BAC2DE"),
+			textMuted:      s.Hex("#9399B2"),
+			accent:         s.Hex("#89B4FA"),
+			accent2:        s.Hex("#CBA6F7"),
+			accentHover:    s.Hex("#B4BEFE"),
+			accentSoft:     s.RGBA(137, 180, 250, 0.16),
+			accentBorder:   s.RGBA(137, 180, 250, 0.42),
+			accentText:     s.Hex("#11111B"),
+			btnFrom:        s.Hex("#89B4FA"),
+			btnTo:          s.Hex("#A38BF0"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.35),
+			cyan:           s.Hex("#94E2D5"),
+			cyanSoft:       s.RGBA(148, 226, 213, 0.14),
+			green:          s.Hex("#A6E3A1"),
+			greenSoft:      s.RGBA(166, 227, 161, 0.14),
+			amber:          s.Hex("#F9E2AF"),
+			amberSoft:      s.RGBA(249, 226, 175, 0.15),
+			danger:         s.Hex("#F38BA8"),
+			dangerSoft:     s.RGBA(243, 139, 168, 0.14),
+			badgeBg:        s.RGBA(205, 214, 244, 0.10),
+			badgeText:      s.Hex("#BAC2DE"),
+			kbdBg:          s.RGBA(49, 50, 68, 0.95),
+			kbdBorder:      s.RGBA(205, 214, 244, 0.16),
+			kbdText:        s.Hex("#BAC2DE"),
+			cardGlassTint:  s.RGBA(36, 39, 58, 0.86),
+			modalGlassTint: s.RGBA(30, 30, 46, 0.93),
+			scrim:          s.RGBA(0, 0, 0, 0.48),
+			glowPrimary:    s.RGBA(137, 180, 250, 0.15),
+			glowSecondary:  s.RGBA(203, 166, 247, 0.11),
+			shadowTint:     s.RGBA(0, 0, 0, 0.42),
+		}
+	case "Claude Dark":
+		return uiPalette{
+			dark:           true,
+			name:           "Claude Dark",
+			tag:            "暖炭",
+			frameBg:        s.Hex("#1A1917"),
+			terminalBg:     s.Hex("#262624"),
+			canvas:         s.Hex("#20201E"),
+			sidebar:        s.Hex("#1F1E1C"),
+			header:         s.Hex("#262624"),
+			card:           s.Hex("#30302D"),
+			input:          s.Hex("#2B2A27"),
+			inputWell:      s.Hex("#2F2E2B"),
+			elevated:       s.Hex("#3A3935"),
+			hover:          s.RGBA(229, 228, 225, 0.06),
+			pressed:        s.RGBA(229, 228, 225, 0.12),
+			border:         s.RGBA(229, 228, 225, 0.10),
+			borderStrong:   s.RGBA(229, 228, 225, 0.19),
+			borderTopLight: s.RGBA(255, 255, 255, 0.10),
+			text:           s.Hex("#E5E4E1"),
+			textSecondary:  s.Hex("#C2C0B6"),
+			textMuted:      s.Hex("#9A978E"),
+			accent:         s.Hex("#E08768"),
+			accent2:        s.Hex("#D97757"),
+			accentHover:    s.Hex("#F09D80"),
+			accentSoft:     s.RGBA(224, 135, 104, 0.16),
+			accentBorder:   s.RGBA(224, 135, 104, 0.44),
+			accentText:     s.Hex("#1E1D1B"),
+			btnFrom:        s.Hex("#E08768"),
+			btnTo:          s.Hex("#C96445"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.35),
+			cyan:           s.Hex("#6FB7A8"),
+			cyanSoft:       s.RGBA(111, 183, 168, 0.14),
+			green:          s.Hex("#9ACA86"),
+			greenSoft:      s.RGBA(154, 202, 134, 0.14),
+			amber:          s.Hex("#E8C96B"),
+			amberSoft:      s.RGBA(232, 201, 107, 0.15),
+			danger:         s.Hex("#E56B6F"),
+			dangerSoft:     s.RGBA(229, 107, 111, 0.14),
+			badgeBg:        s.RGBA(229, 228, 225, 0.09),
+			badgeText:      s.Hex("#C2C0B6"),
+			kbdBg:          s.RGBA(48, 48, 45, 0.95),
+			kbdBorder:      s.RGBA(229, 228, 225, 0.16),
+			kbdText:        s.Hex("#C2C0B6"),
+			cardGlassTint:  s.RGBA(40, 40, 37, 0.88),
+			modalGlassTint: s.RGBA(32, 32, 30, 0.94),
+			scrim:          s.RGBA(0, 0, 0, 0.50),
+			glowPrimary:    s.RGBA(224, 135, 104, 0.14),
+			glowSecondary:  s.RGBA(154, 202, 134, 0.10),
+			shadowTint:     s.RGBA(0, 0, 0, 0.40),
+		}
+	case "Rose Pine":
+		return uiPalette{
+			dark:           true,
+			name:           "Rose Pine",
+			tag:            "暗玫",
+			frameBg:        s.Hex("#12101A"),
+			terminalBg:     s.Hex("#191724"),
+			canvas:         s.Hex("#1F1D2E"),
+			sidebar:        s.Hex("#16141F"),
+			header:         s.Hex("#1F1D2E"),
+			card:           s.Hex("#26233A"),
+			input:          s.Hex("#211F30"),
+			inputWell:      s.Hex("#26233A"),
+			elevated:       s.Hex("#2D2A42"),
+			hover:          s.RGBA(224, 222, 244, 0.06),
+			pressed:        s.RGBA(224, 222, 244, 0.12),
+			border:         s.RGBA(224, 222, 244, 0.10),
+			borderStrong:   s.RGBA(224, 222, 244, 0.19),
+			borderTopLight: s.RGBA(255, 255, 255, 0.10),
+			text:           s.Hex("#E0DEF4"),
+			textSecondary:  s.Hex("#C5C2DD"),
+			textMuted:      s.Hex("#908CAA"),
+			accent:         s.Hex("#C4A7E7"),
+			accent2:        s.Hex("#EBBCBA"),
+			accentHover:    s.Hex("#D4BCF0"),
+			accentSoft:     s.RGBA(196, 167, 231, 0.16),
+			accentBorder:   s.RGBA(196, 167, 231, 0.44),
+			accentText:     s.Hex("#191724"),
+			btnFrom:        s.Hex("#C4A7E7"),
+			btnTo:          s.Hex("#D782A0"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.34),
+			cyan:           s.Hex("#9CCFD8"),
+			cyanSoft:       s.RGBA(156, 207, 216, 0.14),
+			green:          s.Hex("#8FD1B3"),
+			greenSoft:      s.RGBA(143, 209, 179, 0.14),
+			amber:          s.Hex("#F6C177"),
+			amberSoft:      s.RGBA(246, 193, 119, 0.15),
+			danger:         s.Hex("#EB6F92"),
+			dangerSoft:     s.RGBA(235, 111, 146, 0.14),
+			badgeBg:        s.RGBA(224, 222, 244, 0.09),
+			badgeText:      s.Hex("#C5C2DD"),
+			kbdBg:          s.RGBA(38, 35, 58, 0.96),
+			kbdBorder:      s.RGBA(224, 222, 244, 0.16),
+			kbdText:        s.Hex("#C5C2DD"),
+			cardGlassTint:  s.RGBA(31, 29, 46, 0.88),
+			modalGlassTint: s.RGBA(25, 23, 36, 0.94),
+			scrim:          s.RGBA(0, 0, 0, 0.48),
+			glowPrimary:    s.RGBA(196, 167, 231, 0.15),
+			glowSecondary:  s.RGBA(235, 111, 146, 0.12),
+			shadowTint:     s.RGBA(0, 0, 0, 0.42),
+		}
+	case "TokyoNight":
+		return uiPalette{
+			dark:           true,
+			name:           "TokyoNight",
+			tag:            "霓夜",
+			frameBg:        s.Hex("#13141C"),
+			terminalBg:     s.Hex("#1A1B26"),
+			canvas:         s.Hex("#1E2030"),
+			sidebar:        s.Hex("#16161E"),
+			header:         s.Hex("#1E2030"),
+			card:           s.Hex("#292E42"),
+			input:          s.Hex("#22263A"),
+			inputWell:      s.Hex("#262B40"),
+			elevated:       s.Hex("#32384E"),
+			hover:          s.RGBA(192, 202, 245, 0.06),
+			pressed:        s.RGBA(192, 202, 245, 0.12),
+			border:         s.RGBA(192, 202, 245, 0.10),
+			borderStrong:   s.RGBA(192, 202, 245, 0.19),
+			borderTopLight: s.RGBA(255, 255, 255, 0.10),
+			text:           s.Hex("#C0CAF5"),
+			textSecondary:  s.Hex("#A9B1D6"),
+			textMuted:      s.Hex("#7A82A8"),
+			accent:         s.Hex("#7AA2F7"),
+			accent2:        s.Hex("#BB9AF7"),
+			accentHover:    s.Hex("#9AB8FF"),
+			accentSoft:     s.RGBA(122, 162, 247, 0.16),
+			accentBorder:   s.RGBA(122, 162, 247, 0.44),
+			accentText:     s.Hex("#0F111A"),
+			btnFrom:        s.Hex("#7AA2F7"),
+			btnTo:          s.Hex("#BB9AF7"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.35),
+			cyan:           s.Hex("#7DCFFF"),
+			cyanSoft:       s.RGBA(125, 207, 255, 0.14),
+			green:          s.Hex("#9ECE6A"),
+			greenSoft:      s.RGBA(158, 206, 106, 0.14),
+			amber:          s.Hex("#E0AF68"),
+			amberSoft:      s.RGBA(224, 175, 104, 0.15),
+			danger:         s.Hex("#F7768E"),
+			dangerSoft:     s.RGBA(247, 118, 142, 0.14),
+			badgeBg:        s.RGBA(192, 202, 245, 0.09),
+			badgeText:      s.Hex("#A9B1D6"),
+			kbdBg:          s.RGBA(36, 40, 59, 0.96),
+			kbdBorder:      s.RGBA(192, 202, 245, 0.16),
+			kbdText:        s.Hex("#A9B1D6"),
+			cardGlassTint:  s.RGBA(30, 32, 48, 0.88),
+			modalGlassTint: s.RGBA(26, 27, 38, 0.94),
+			scrim:          s.RGBA(0, 0, 0, 0.50),
+			glowPrimary:    s.RGBA(122, 162, 247, 0.16),
+			glowSecondary:  s.RGBA(187, 154, 247, 0.12),
+			shadowTint:     s.RGBA(0, 0, 0, 0.44),
+		}
+	case "Apple System Colors":
+		return uiPalette{
+			dark:           true,
+			name:           "Apple System Colors",
+			tag:            "墨黑",
+			frameBg:        s.Hex("#141414"),
+			terminalBg:     s.Hex("#1E1E1E"),
+			canvas:         s.Hex("#1C1C1E"),
+			sidebar:        s.Hex("#18181A"),
+			header:         s.Hex("#1C1C1E"),
+			card:           s.Hex("#2C2C2E"),
+			input:          s.Hex("#252527"),
+			inputWell:      s.Hex("#2A2A2C"),
+			elevated:       s.Hex("#3A3A3C"),
+			hover:          s.RGBA(255, 255, 255, 0.06),
+			pressed:        s.RGBA(255, 255, 255, 0.12),
+			border:         s.RGBA(255, 255, 255, 0.10),
+			borderStrong:   s.RGBA(255, 255, 255, 0.20),
+			borderTopLight: s.RGBA(255, 255, 255, 0.12),
+			text:           s.Hex("#F5F5F7"),
+			textSecondary:  s.Hex("#D1D1D6"),
+			textMuted:      s.Hex("#98989D"),
+			accent:         s.Hex("#0A84FF"),
+			accent2:        s.Hex("#BF5AF2"),
+			accentHover:    s.Hex("#409CFF"),
+			accentSoft:     s.RGBA(10, 132, 255, 0.18),
+			accentBorder:   s.RGBA(10, 132, 255, 0.46),
+			accentText:     s.Hex("#FFFFFF"),
+			btnFrom:        s.Hex("#0A84FF"),
+			btnTo:          s.Hex("#5E5CE6"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.38),
+			cyan:           s.Hex("#64D2FF"),
+			cyanSoft:       s.RGBA(100, 210, 255, 0.14),
+			green:          s.Hex("#30D158"),
+			greenSoft:      s.RGBA(48, 209, 88, 0.14),
+			amber:          s.Hex("#FFD60A"),
+			amberSoft:      s.RGBA(255, 214, 10, 0.15),
+			danger:         s.Hex("#FF453A"),
+			dangerSoft:     s.RGBA(255, 69, 58, 0.15),
+			badgeBg:        s.RGBA(255, 255, 255, 0.09),
+			badgeText:      s.Hex("#D1D1D6"),
+			kbdBg:          s.RGBA(44, 44, 46, 0.96),
+			kbdBorder:      s.RGBA(255, 255, 255, 0.16),
+			kbdText:        s.Hex("#D1D1D6"),
+			cardGlassTint:  s.RGBA(36, 36, 38, 0.88),
+			modalGlassTint: s.RGBA(28, 28, 30, 0.94),
+			scrim:          s.RGBA(0, 0, 0, 0.52),
+			glowPrimary:    s.RGBA(10, 132, 255, 0.16),
+			glowSecondary:  s.RGBA(191, 90, 242, 0.12),
+			shadowTint:     s.RGBA(0, 0, 0, 0.46),
+		}
+	case "Nord":
+		return uiPalette{
+			dark:           true,
+			name:           "Nord",
+			tag:            "极夜",
+			frameBg:        s.Hex("#242933"),
+			terminalBg:     s.Hex("#2E3440"),
+			canvas:         s.Hex("#2B313C"),
+			sidebar:        s.Hex("#262C36"),
+			header:         s.Hex("#2E3440"),
+			card:           s.Hex("#3B4252"),
+			input:          s.Hex("#333A46"),
+			inputWell:      s.Hex("#3B4252"),
+			elevated:       s.Hex("#434C5E"),
+			hover:          s.RGBA(216, 222, 233, 0.07),
+			pressed:        s.RGBA(216, 222, 233, 0.13),
+			border:         s.RGBA(216, 222, 233, 0.11),
+			borderStrong:   s.RGBA(216, 222, 233, 0.21),
+			borderTopLight: s.RGBA(255, 255, 255, 0.11),
+			text:           s.Hex("#ECEFF4"),
+			textSecondary:  s.Hex("#D8DEE9"),
+			textMuted:      s.Hex("#9CA7B8"),
+			accent:         s.Hex("#88C0D0"),
+			accent2:        s.Hex("#B48EAD"),
+			accentHover:    s.Hex("#9FD0DF"),
+			accentSoft:     s.RGBA(136, 192, 208, 0.16),
+			accentBorder:   s.RGBA(136, 192, 208, 0.44),
+			accentText:     s.Hex("#1F252E"),
+			btnFrom:        s.Hex("#88C0D0"),
+			btnTo:          s.Hex("#81A1C1"),
+			btnShadow:      s.RGBA(0, 0, 0, 0.34),
+			cyan:           s.Hex("#8FBCBB"),
+			cyanSoft:       s.RGBA(143, 188, 187, 0.14),
+			green:          s.Hex("#A3BE8C"),
+			greenSoft:      s.RGBA(163, 190, 140, 0.14),
+			amber:          s.Hex("#EBCB8B"),
+			amberSoft:      s.RGBA(235, 203, 139, 0.15),
+			danger:         s.Hex("#BF616A"),
+			dangerSoft:     s.RGBA(191, 97, 106, 0.16),
+			badgeBg:        s.RGBA(216, 222, 233, 0.09),
+			badgeText:      s.Hex("#D8DEE9"),
+			kbdBg:          s.RGBA(59, 66, 82, 0.96),
+			kbdBorder:      s.RGBA(216, 222, 233, 0.16),
+			kbdText:        s.Hex("#D8DEE9"),
+			cardGlassTint:  s.RGBA(46, 52, 64, 0.88),
+			modalGlassTint: s.RGBA(36, 41, 51, 0.94),
+			scrim:          s.RGBA(0, 0, 0, 0.44),
+			glowPrimary:    s.RGBA(136, 192, 208, 0.15),
+			glowSecondary:  s.RGBA(180, 142, 173, 0.12),
+			shadowTint:     s.RGBA(0, 0, 0, 0.38),
+		}
 	default: // Catppuccin Latte
 		return uiPalette{
 			dark:           false,
@@ -391,10 +705,47 @@ func paletteSwatches(themeName string) [4]s.Color {
 
 // paletteTag is the short Chinese mood label of a theme.
 func paletteTag(themeName string) string {
-	if tag := paletteForTheme(themeName).tag; tag != "" {
-		return tag
+	p := paletteForTheme(themeName)
+	if p.tag != "" {
+		return p.tag
+	}
+	if p.dark {
+		return "深色"
 	}
 	return "浅色"
+}
+
+// readableOn returns a dark or light text color with contrast against bg.
+func readableOn(bg s.Color) s.Color {
+	lum := 0.299*float32(bg.R) + 0.587*float32(bg.G) + 0.114*float32(bg.B)
+	if lum > 150 {
+		return s.Hex("#111111")
+	}
+	return s.Hex("#FFFFFF")
+}
+
+// themeIsDark reports whether the preset uses the dark appearance.
+func themeIsDark(themeName string) bool {
+	return paletteForTheme(themeName).dark
+}
+
+// themeAppearanceLabel returns the Chinese appearance label for a theme.
+func themeAppearanceLabel(themeName string) string {
+	if themeIsDark(themeName) {
+		return "深色"
+	}
+	return "浅色"
+}
+
+// themePresetsForAppearance lists preset names for one appearance, in order.
+func themePresetsForAppearance(dark bool) []string {
+	out := make([]string, 0, len(ghosttyThemePresets)/2)
+	for _, name := range ghosttyThemePresets {
+		if themeIsDark(name) == dark {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // harnessBrand defines the unmistakable color + emblem identity of each Agent CLI.
@@ -411,6 +762,16 @@ type harnessBrand struct {
 func harnessStyle(p uiPalette, harness string) harnessBrand {
 	switch harness {
 	case "pi":
+		if p.dark {
+			return harnessBrand{
+				DisplayName: "Pi",
+				Primary:     s.Hex("#7CC0DD"),
+				Primary2:    s.Hex("#A7DBF0"),
+				SoftBg:      s.RGBA(124, 192, 221, 0.16),
+				IconBg:      s.RGBA(124, 192, 221, 0.22),
+				Border:      s.RGBA(124, 192, 221, 0.50),
+			}
+		}
 		return harnessBrand{
 			DisplayName: "Pi",
 			Primary:     s.Hex("#2B7A9E"),
@@ -420,6 +781,16 @@ func harnessStyle(p uiPalette, harness string) harnessBrand {
 			Border:      s.RGBA(77, 154, 191, 0.44),
 		}
 	case "claude":
+		if p.dark {
+			return harnessBrand{
+				DisplayName: "Claude",
+				Primary:     s.Hex("#F09272"),
+				Primary2:    s.Hex("#FFB49A"),
+				SoftBg:      s.RGBA(240, 146, 114, 0.16),
+				IconBg:      s.RGBA(240, 146, 114, 0.22),
+				Border:      s.RGBA(240, 146, 114, 0.50),
+			}
+		}
 		return harnessBrand{
 			DisplayName: "Claude",
 			Primary:     s.Hex("#D97757"),
@@ -429,6 +800,16 @@ func harnessStyle(p uiPalette, harness string) harnessBrand {
 			Border:      s.RGBA(217, 119, 87, 0.44),
 		}
 	case "codex":
+		if p.dark {
+			return harnessBrand{
+				DisplayName: "Codex",
+				Primary:     s.Hex("#8B9CFF"),
+				Primary2:    s.Hex("#B4C2FF"),
+				SoftBg:      s.RGBA(139, 156, 255, 0.16),
+				IconBg:      s.RGBA(139, 156, 255, 0.22),
+				Border:      s.RGBA(139, 156, 255, 0.48),
+			}
+		}
 		return harnessBrand{
 			DisplayName: "Codex",
 			Primary:     s.Hex("#434DF5"),
@@ -438,6 +819,16 @@ func harnessStyle(p uiPalette, harness string) harnessBrand {
 			Border:      s.RGBA(74, 85, 245, 0.40),
 		}
 	case "opencode":
+		if p.dark {
+			return harnessBrand{
+				DisplayName: "OpenCode",
+				Primary:     s.Hex("#E4E4E7"),
+				Primary2:    s.Hex("#A1A1AA"),
+				SoftBg:      s.RGBA(228, 228, 231, 0.10),
+				IconBg:      s.RGBA(228, 228, 231, 0.14),
+				Border:      s.RGBA(228, 228, 231, 0.34),
+			}
+		}
 		return harnessBrand{
 			DisplayName: "OpenCode",
 			Primary:     s.Hex("#27272A"),
@@ -467,7 +858,10 @@ func harnessColor(p uiPalette, harness string) (fg, bg s.Color) {
 func mygoThemeFor(themeName string) *ui.Theme {
 	p := paletteForTheme(themeName)
 	base := *ui.LightTheme()
-	base.Dark = false
+	if p.dark {
+		base = *ui.DarkTheme()
+	}
+	base.Dark = p.dark
 	base.Background = p.canvas
 	base.Surface = p.card
 	base.SurfaceHover = p.hover

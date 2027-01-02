@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,7 +86,7 @@ func expandTilde(p string) string {
 	if p == "" {
 		return ""
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
 			if p == "~" {
 				return home
@@ -98,24 +99,31 @@ func expandTilde(p string) string {
 
 func shortPath(p string) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if p == home {
+		if p == home || (runtime.GOOS == "windows" && strings.EqualFold(p, home)) {
 			return "~"
 		}
-		if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+		if samePathPrefix(p, home+string(os.PathSeparator)) {
 			return "~" + p[len(home):]
 		}
 	}
 	return p
 }
 
-// loadQcinConfig reads ~/.config/qcin/config.toml if present, falling back to sensible defaults.
+// loadQcinConfig reads the shared Qcin config.toml from the platform config
+// directory, with a legacy ~/.config fallback for migrated macOS/Windows users.
 func loadQcinConfig() QcinConfig {
 	cfg := defaultQcinConfig()
-	home, err := os.UserHomeDir()
-	if err != nil {
+	dir := appConfigDir()
+	if dir == "" {
 		return cfg
 	}
-	raw, err := os.ReadFile(filepath.Join(home, ".config", "qcin", "config.toml"))
+	primary := filepath.Join(dir, "config.toml")
+	raw, err := os.ReadFile(primary)
+	if err != nil {
+		if legacy := legacyConfigDir(); legacy != "" && legacy != dir {
+			raw, err = os.ReadFile(filepath.Join(legacy, "config.toml"))
+		}
+	}
 	if err != nil {
 		return cfg
 	}
@@ -380,8 +388,30 @@ func makeSlug(title string, existing map[string]bool) string {
 	return slug
 }
 
+// detectGitRoot walks up from dir to find the repository root (.git dir or
+// worktree pointer file). It returns "" for ordinary non-git conversations.
+func detectGitRoot(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(abs, ".git")); err == nil {
+			return abs
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return ""
+		}
+		abs = parent
+	}
+}
+
 func detectGitBranch(dir string) string {
-	if dir == "" {
+	if detectGitRoot(dir) == "" {
 		return ""
 	}
 	cmd := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
@@ -398,14 +428,15 @@ type GUIPrefs struct {
 	Theme        string  `json:"theme,omitempty"`
 	FontSize     float32 `json:"font_size,omitempty"`
 	SidebarWidth float32 `json:"sidebar_width,omitempty"`
+	Density      float32 `json:"density,omitempty"`
 }
 
 func defaultGUIPrefsPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	dir := appConfigDir()
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(home, ".config", "qcin", "gui.json")
+	return filepath.Join(dir, "gui.json")
 }
 
 func loadGUIPrefs(path string) GUIPrefs {

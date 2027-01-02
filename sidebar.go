@@ -43,42 +43,35 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 			// Brand Header (50px fixed height, draggable frameless title area)
 			ui.Row().DragWindow().Style(
 				s.Width(s.Fill),
-				s.Height(50),
+				s.Height(a.scaledF(50)),
 				s.NoShrink(true),
-				s.Padding(0, 14),
+				s.PaddingX(a.scaledF(14)),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
 			).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Box().Style(
-						s.Width(28),
-						s.Height(28),
+				ui.Box().
+					Label("Qcin").
+					Tooltip("Qcin v"+appVersion).
+					Style(
 						s.NoShrink(true),
-						s.Radius(12),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Dynamic(func() s.Attr {
-							p := a.pal()
-							return s.Of(
-								ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-								s.TextColor(p.accentText),
-								s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: p.btnShadow}),
-							)
-						}),
-					).Tooltip("Qcin v" + appVersion).Children(func() {
-						ui.Icon(icoBolt).Style(s.Width(13), s.Height(13))
-					})
-					ui.Text("Qcin").Style(
-						s.FontSize(15),
-						s.FontWeight(s.Bold),
-						s.LetterSpacing(-0.2),
-						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
-					)
+					).Children(func() {
+					ui.Image(func() ui.ImageSource { return qcinWordmarkSource(a.pal().dark) }).
+						Fit(ui.Contain).
+						Style(
+							s.Width(a.scaledF(28*wordmarkAspect)),
+							s.Height(a.scaledF(28)),
+							s.NoShrink(true),
+						)
 				})
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
 					a.iconButton(icoCommand, "打开命令面板", "命令面板 (Alt+K)", false, s.Color{}, func() {
 						a.openCommandPalette()
+					})
+					a.iconButton(icoSettings, "打开设置", "设置 (Alt+,)", false, s.Color{}, func() {
+						a.openSettings()
 					})
 					a.iconButton(icoKeyboard, "打开快捷键面板", "快捷键面板 (Alt+/)", false, s.Color{}, func() {
 						a.helpOpen.Set(true)
@@ -90,19 +83,20 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.NoShrink(true),
-				s.Padding(8, 12, 8, 12),
-				s.Gap(8),
+				s.PaddingX(a.scaledF(12)),
+				s.PaddingY(a.scaledF(8)),
+				s.Gap(a.scaledF(8)),
 			).Children(func() {
 				// Unified action + search row: filter pill + circular New Session + circular Mount Directory
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(a.scaledF(6))).Children(func() {
 					ui.Row().Style(
 						s.Grow(1),
 						s.MinWidth(0),
-						s.Height(34),
-						s.Padding(0, 10),
+						s.Height(a.scaledF(34)),
+						s.PaddingX(a.scaledF(10)),
 						s.Radius(999),
 						s.Align(s.Center),
-						s.Gap(6),
+						s.Gap(a.scaledF(6)),
 						s.BorderWidth(1),
 						ui.Animate(trFast),
 						s.Dynamic(func() s.Attr {
@@ -144,8 +138,8 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 						Label("新建会话").
 						Tooltip("新建 Agent 会话 (Alt+N)").
 						Style(
-							s.Width(34),
-							s.Height(34),
+							s.Width(a.scaledF(34)),
+							s.Height(a.scaledF(34)),
 							s.NoShrink(true),
 							s.Radius(999),
 							s.Align(s.Center),
@@ -172,8 +166,8 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 						Label("挂载目录").
 						Tooltip("挂载本地项目目录（也可直接拖入文件夹）").
 						Style(
-							s.Width(34),
-							s.Height(34),
+							s.Width(a.scaledF(34)),
+							s.Height(a.scaledF(34)),
 							s.NoShrink(true),
 							s.Radius(999),
 							s.Align(s.Center),
@@ -214,9 +208,9 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 				// Iconic segmented pill filter track with live counts
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(3),
+					s.Padding(a.scaledF(3)),
 					s.Radius(999),
-					s.Gap(2),
+					s.Gap(a.scaledF(2)),
 					s.BorderWidth(1),
 					s.Dynamic(func() s.Attr {
 						p := a.pal()
@@ -239,16 +233,17 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 				ui.ScrollView().Style(
 					s.Width(s.Fill),
 					s.Height(s.Fill),
-					s.Padding(6, 10, 16, 10),
+					s.Dynamic(func() s.Attr { return s.Padding(a.scaled(6), a.scaled(10), a.scaled(16), a.scaled(10)) }),
 				).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(a.scaledF(4))).Children(func() {
 						ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 							ui.Column().Style(
 								s.Width(s.Fill),
-								s.Padding(20, 14),
+								s.PaddingX(a.scaledF(14)),
+								s.PaddingY(a.scaledF(20)),
 								s.Radius(18),
 								s.Align(s.Center),
-								s.Gap(7),
+								s.Gap(a.scaledF(7)),
 								s.BorderWidth(1),
 								s.Dynamic(func() s.Attr {
 									p := a.pal()
@@ -306,8 +301,33 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 							})
 						})
 
-						ui.For(filtered, func(item *Session) string { return item.ID }, func(item *Session) {
-							a.sessionRow(ctx, filtered, item)
+						projectGroups := func() []projectSessionGroup {
+							groups, _ := partitionSessions(filtered.Get(), func(sess *Session) string { return sess.GitRoot.Get() })
+							return groups
+						}
+						chatSessions := func() []*Session {
+							_, chats := partitionSessions(filtered.Get(), func(sess *Session) string { return sess.GitRoot.Get() })
+							return chats
+						}
+
+						ui.Show(func() bool { return len(projectGroups()) > 0 }, func() {
+							a.sidebarSectionLabel(icoFolderGit, "项目组", func() int { return len(projectGroups()) })
+							ui.For(projectGroups, func(group projectSessionGroup) string { return group.Root }, func(group projectSessionGroup) {
+								a.projectGroupCard(ctx, filtered, group)
+							})
+						})
+
+						ui.Show(func() bool { return len(chatSessions()) > 0 }, func() {
+							ui.Column().Style(
+								s.Width(s.Fill),
+								s.PaddingLeft(a.scaledF(4)),
+								s.Gap(a.scaledF(4)),
+							).Children(func() {
+								a.sidebarSectionLabel(icoChat, "普通对话", func() int { return len(chatSessions()) })
+								ui.For(chatSessions, func(item *Session) string { return item.ID }, func(item *Session) {
+									a.sessionRow(ctx, filtered, item)
+								})
+							})
 						})
 					})
 				})
@@ -336,17 +356,17 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 			// Bottom footer (38px fixed height, airy pill controls)
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Height(38),
+				s.Height(a.scaledF(38)),
 				s.NoShrink(true),
-				s.Padding(0, 12),
+				s.PaddingX(a.scaledF(12)),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Gap(6),
+				s.Gap(a.scaledF(6)),
 			).Children(func() {
 				ui.ButtonBase().
 					Ref(&themeAnchor).
 					Label("切换主题").
-					Tooltip("选择浅色 Ghostty 配色主题").
+					Tooltip("选择 Ghostty 配色主题（浅色 / 深色）").
 					Style(
 						s.Height(28),
 						s.Padding(0, 10),
@@ -369,6 +389,9 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 						}),
 					).
 					OnClick(func() {
+						if !a.themePopoverOpen.Peek() {
+							a.themeTabDark.Set(a.pal().dark)
+						}
 						a.themePopoverOpen.Set(!a.themePopoverOpen.Peek())
 					}).
 					Children(func() {
@@ -445,14 +468,190 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 	a.themePickerPopover(themeAnchor)
 }
 
+func (a *qcinApp) sidebarSectionLabel(svg *ui.SVG, label string, count func() int) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.PaddingX(a.scaledF(8)),
+		s.PaddingY(a.scaledF(4)),
+		s.Align(s.Center),
+		s.Gap(a.scaledF(6)),
+	).Children(func() {
+		ui.Icon(svg).Style(
+			s.Width(11),
+			s.Height(11),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+		)
+		ui.Text(label).Style(
+			s.Grow(1),
+			s.FontSize(10),
+			s.FontWeight(s.Bold),
+			s.LetterSpacing(0.4),
+			s.NoWrap(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+		)
+		ui.Text(func() string { return strconv.Itoa(count()) }).Style(
+			s.FontSize(10),
+			s.FontWeight(s.Medium),
+			s.NoWrap(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted.Alpha(0.78)) }),
+		)
+	})
+}
+
+func (a *qcinApp) projectGroupCard(ctx *ui.Context, filtered *ui.Memo[[]*Session], group projectSessionGroup) {
+	collapsed := func() bool {
+		return slices.Contains(a.collapsedProject.Get(), group.Root)
+	}
+	iconSig := a.projectIconSignal(ctx, group.Root)
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(a.scaledF(3)),
+		s.Gap(a.scaledF(3)),
+		s.Radius(16),
+		s.BorderWidth(1),
+		ui.Animate(trFast),
+		s.Dynamic(func() s.Attr {
+			p := a.pal()
+			active, split := a.activeID.Get(), a.splitID.Get()
+			for _, sess := range group.Sessions {
+				if sess.ID == active || sess.ID == split {
+					return s.Of(s.Background(p.card.Alpha(0.78)), s.BorderColor(p.accentBorder))
+				}
+			}
+			return s.Of(s.Background(p.card.Alpha(0.42)), s.BorderColor(p.border))
+		}),
+	).Children(func() {
+		ui.ButtonBase().
+			Label("项目组 "+group.Name).
+			Tooltip(group.Root+" · 折叠 / 展开项目组").
+			Style(
+				s.Width(s.Fill),
+				s.Height(a.scaledF(32)),
+				s.PaddingX(a.scaledF(6)),
+				s.Radius(12),
+				s.Align(s.Center),
+				s.Gap(a.scaledF(6)),
+				s.Cursor(s.CursorPointer),
+				ui.Animate(trFast),
+				s.Dynamic(func() s.Attr {
+					p := a.pal()
+					return s.Of(
+						s.Background(s.Transparent),
+						s.Hover(s.Background(p.hover)),
+					)
+				}),
+			).
+			OnClick(func() { a.toggleProjectGroup(group.Root) }).
+			Children(func() {
+				ui.Icon(func() *ui.SVG {
+					if collapsed() {
+						return icoChevronRight
+					}
+					return icoChevronDown
+				}).Style(
+					s.Width(11),
+					s.Height(11),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+				)
+				ui.Show(func() bool { return iconSig.Get() != nil }, func() {
+					ui.Box().Style(
+						s.Width(22),
+						s.Height(22),
+						s.NoShrink(true),
+						s.Radius(7),
+						s.Overflow(s.Clip),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.BorderWidth(1),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.card), s.BorderColor(p.border))
+						}),
+					).Children(func() {
+						ui.Image(func() ui.ImageSource { return iconSig.Get() }).
+							Fit(ui.Contain).
+							Style(s.Width(20), s.Height(20), s.NoShrink(true))
+					})
+				})
+				ui.Show(func() bool { return iconSig.Get() == nil }, func() {
+					ui.Box().Style(
+						s.Width(22),
+						s.Height(22),
+						s.NoShrink(true),
+						s.Radius(7),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.BorderWidth(1),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							_, bg, border := projectTileTone(p, group.Root)
+							return s.Of(s.Background(bg), s.BorderColor(border))
+						}),
+					).Children(func() {
+						ui.Text(projectInitial(group.Name)).Style(
+							s.FontSize(11),
+							s.FontWeight(s.Bold),
+							s.NoWrap(true),
+							s.Dynamic(func() s.Attr {
+								fg, _, _ := projectTileTone(a.pal(), group.Root)
+								return s.TextColor(fg)
+							}),
+						)
+					})
+				})
+				ui.Text(group.Name).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Overflow(s.Clip),
+					s.MaxLines(1),
+					s.Ellipsis("…"),
+					s.FontSize(12),
+					s.FontWeight(s.Semibold),
+					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+				)
+				ui.Box().Style(
+					s.MinWidth(18),
+					s.Height(18),
+					s.Padding(0, 5),
+					s.NoShrink(true),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						p := a.pal()
+						return s.Of(s.Background(p.inputWell), s.TextColor(p.textMuted))
+					}),
+				).Children(func() {
+					ui.Text(strconv.Itoa(len(group.Sessions))).Style(
+						s.FontSize(10),
+						s.FontWeight(s.Medium),
+						s.NoWrap(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+				})
+			})
+
+		ui.Show(func() bool { return !collapsed() }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(a.scaledF(3))).Children(func() {
+				ui.For(func() []*Session { return group.Sessions }, func(sess *Session) string { return sess.ID }, func(sess *Session) {
+					a.sessionRow(ctx, filtered, sess)
+				})
+			})
+		})
+	})
+}
+
 func (a *qcinApp) filterSegment(label, tooltip string, icon *ui.SVG, dotColor func(uiPalette) s.Color, mode filterMode, count func() int) {
 	ui.ButtonBase().
 		Label(label).
 		Tooltip(tooltip).
 		Style(
 			s.Grow(1),
-			s.Height(26),
-			s.Padding(0, 6),
+			s.Height(a.scaledF(26)),
+			s.PaddingX(a.scaledF(6)),
 			s.Radius(999),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -584,7 +783,7 @@ func (a *qcinApp) sessionRow(ctx *ui.Context, filtered *ui.Memo[[]*Session], ite
 			ui.Box().Style(
 				s.Width(4),
 				s.NoShrink(true),
-				s.Margin(11, 0, 11, 5),
+				s.Dynamic(func() s.Attr { return s.Margin(a.scaled(11), 0, a.scaled(11), a.scaled(5)) }),
 				s.Radius(999),
 				s.Dynamic(func() s.Attr {
 					p := a.pal()
@@ -605,11 +804,11 @@ func (a *qcinApp) sessionRow(ctx *ui.Context, filtered *ui.Memo[[]*Session], ite
 			ui.Column().Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.Padding(8, 8, 8, 7),
-				s.Gap(4),
+				s.Dynamic(func() s.Attr { return s.Padding(a.scaled(8), a.scaled(8), a.scaled(8), a.scaled(7)) }),
+				s.Gap(a.scaledF(4)),
 			).Children(func() {
 				// Line 1: status halo dot + title + unread pip + index + harness badge
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(a.scaledF(6))).Children(func() {
 					// Status dot with subtle halo when active/attention
 					ui.Box().Style(
 						s.Width(10),
@@ -697,19 +896,19 @@ func (a *qcinApp) sessionRow(ctx *ui.Context, filtered *ui.Memo[[]*Session], ite
 							return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Primary.Alpha(0.28)))
 						}),
 					).Children(func() {
-						ui.Image(func() ui.ImageSource { return harnessBrandSVG(item.Harness.Get()) }).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+						ui.Image(func() ui.ImageSource { return harnessBrandSVGFor(item.Harness.Get(), a.pal().dark) }).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.NoShrink(true))
 					})
 				})
 
 				// Line 2: visual metadata (dormant moon / folder mount / branch / relative time) & hover-reveal actions
-				ui.Row().Style(s.Width(s.Fill), s.Height(20), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(a.scaledF(20)), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(a.scaledF(4))).Children(func() {
 					ui.Row().Style(
 						s.Grow(1),
 						s.MinWidth(0),
 						s.Overflow(s.Clip),
 						s.Align(s.Center),
-						s.Gap(5),
-						s.PaddingLeft(16),
+						s.Gap(a.scaledF(5)),
+						s.PaddingLeft(a.scaledF(16)),
 					).Children(func() {
 						ui.Show(func() bool { return item.Status.Get() == StatusDormant }, func() {
 							ui.Icon(icoMoon).Style(

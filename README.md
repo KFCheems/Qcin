@@ -23,3 +23,19 @@ CGO_ENABLED=0 go test ./...
 go tool mygo dev        # live reload
 go tool mygo build      # package native app
 ```
+
+## 多系统支持
+
+Qcin GUI 基于 MyGo 的纯 Go 原生 UI，无 CGO、无 Electron / WebView 运行时，可在 Linux、macOS 和 Windows 上编译与运行：
+
+- **配置目录**：跟随各系统标准配置目录（Linux `$XDG_CONFIG_HOME` / `~/.config`，macOS `~/Library/Application Support`，Windows `%AppData%`），与 Qcin TUI 共用 `qcin/config.toml`。
+- **图标适配**：Linux/Windows 使用 128px 窗口图标适配任务栏，macOS Dock 使用 512px 图标；浅色/深色主题自动切换。
+- **快捷键**：Linux/Windows 使用 `Alt+*`；macOS 同时支持 `⌘` 和 `Alt`，并保留 `Ctrl/Esc/Tab` 向 CLI 透传。
+- **文件与路径**：兼容 `~/` 与 `~\` 路径展开，Windows 路径比较不区分大小写；项目图标识别支持多平台目录结构。
+- **构建与发布**：CI 在 Ubuntu / macOS / Windows 上执行 vet、测试和编译；推送 `v*` 标签后自动构建 Linux amd64/arm64、macOS 通用包和 Windows amd64 安装包并上传到 GitHub Release。
+
+```bash
+go tool mygo build -platform linux/amd64,linux/arm64
+go tool mygo build -platform darwin/universal
+go tool mygo build -platform windows/amd64
+```

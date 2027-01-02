@@ -40,10 +40,14 @@ type qcinApp struct {
 	splitRatio    *ui.Signal[float32]
 	subshellRatio *ui.Signal[float32]
 
-	searchQuery *ui.Signal[string]
-	filter      *ui.Signal[filterMode]
-	themeName   *ui.Signal[string]
-	fontSize    *ui.Signal[float32]
+	searchQuery  *ui.Signal[string]
+	filter       *ui.Signal[filterMode]
+	themeName    *ui.Signal[string]
+	themeTabDark *ui.Signal[bool]
+	fontSize     *ui.Signal[float32]
+	density      *ui.Signal[float64]
+
+	projectIcons *projectIconStore
 
 	// Draft launcher signals
 	draftTitle   *ui.Signal[string]
@@ -75,6 +79,8 @@ type qcinApp struct {
 	cmdQuery         *ui.Signal[string]
 	cmdIndex         *ui.Signal[int]
 	themePopoverOpen *ui.Signal[bool]
+	settingsOpen     *ui.Signal[bool]
+	collapsedProject *ui.Signal[[]string]
 	fileDragHover    *ui.Signal[bool]
 
 	uiCtx       *ui.Context
@@ -114,7 +120,10 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		searchQuery:      ui.NewSignal(""),
 		filter:           ui.NewSignal(filterAll),
 		themeName:        ui.NewSignal(theme),
+		themeTabDark:     ui.NewSignal(paletteForTheme(theme).dark),
 		fontSize:         ui.NewSignal(defaultTermFontSize),
+		density:          ui.NewSignal(defaultDensity),
+		projectIcons:     newProjectIconStore(),
 		draftTitle:       ui.NewSignal(""),
 		draftPrompt:      ui.NewSignal(""),
 		draftHarness:     ui.NewSignal(defaultHarness),
@@ -136,6 +145,8 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		cmdQuery:         ui.NewSignal(""),
 		cmdIndex:         ui.NewSignal(0),
 		themePopoverOpen: ui.NewSignal(false),
+		settingsOpen:     ui.NewSignal(false),
+		collapsedProject: ui.NewSignalFunc([]string{}, slices.Equal),
 		fileDragHover:    ui.NewSignal(false),
 		maximized:        ui.NewSignal(false),
 	}
@@ -153,6 +164,7 @@ func (a *qcinApp) persistPrefs() {
 		Theme:        a.themeName.Peek(),
 		FontSize:     a.fontSize.Peek(),
 		SidebarWidth: a.sidebarWidth.Peek(),
+		Density:      float32(a.density.Peek()),
 	})
 }
 
@@ -248,7 +260,41 @@ func (a *qcinApp) filteredListSnapshot() []*Session {
 		}
 		out = append(out, sess)
 	}
-	return out
+	return orderSessionsForDisplay(out, func(sess *Session) string { return sess.GitRoot.Peek() })
+}
+
+func (a *qcinApp) toggleProjectGroup(root string) {
+	if root == "" {
+		return
+	}
+	cur := a.collapsedProject.Peek()
+	next := make([]string, 0, len(cur)+1)
+	for _, r := range cur {
+		if r != root {
+			next = append(next, r)
+		}
+	}
+	if !slices.Contains(cur, root) {
+		next = append(next, root)
+	}
+	a.collapsedProject.Set(next)
+}
+
+func (a *qcinApp) expandProjectGroup(root string) {
+	if root == "" {
+		return
+	}
+	cur := a.collapsedProject.Peek()
+	if !slices.Contains(cur, root) {
+		return
+	}
+	next := make([]string, 0, len(cur))
+	for _, r := range cur {
+		if r != root {
+			next = append(next, r)
+		}
+	}
+	a.collapsedProject.Set(next)
 }
 
 func (a *qcinApp) selectByIndex(ctx *ui.Context, idx int) {
@@ -449,6 +495,7 @@ func (a *qcinApp) launchFromDraft(ctx *ui.Context) {
 	}
 
 	sess := newSessionFromMeta(a.cfg.WorkspaceDir, meta)
+	a.expandProjectGroup(sess.GitRoot.Peek())
 	cur := a.sessions.Peek()
 	next := make([]*Session, 0, len(cur)+1)
 	next = append(next, sess)
@@ -503,6 +550,7 @@ func (a *qcinApp) selectSession(ctx *ui.Context, id string) {
 	if sess == nil {
 		return
 	}
+	a.expandProjectGroup(sess.GitRoot.Peek())
 	a.activeID.Set(id)
 	a.splitFocused.Set(false)
 	sess.Unread.Set(false)
@@ -522,6 +570,7 @@ func (a *qcinApp) openInSplit(ctx *ui.Context, id string) {
 		a.notify("该会话已在主窗格中显示")
 		return
 	}
+	a.expandProjectGroup(sess.GitRoot.Peek())
 	a.splitID.Set(id)
 	a.splitFocused.Set(true)
 	if sess.Term.Peek() == nil {
@@ -667,9 +716,13 @@ func (a *qcinApp) toggleSubshell(ctx *ui.Context) {
 	th, err := terminal.GhosttyTheme(a.themeName.Peek())
 	if err != nil {
 		th = terminal.LightTheme()
+		if themeIsDark(a.themeName.Peek()) {
+			th = terminal.DarkTheme()
+		}
 	}
 	t, err := terminal.New(terminal.Options{
 		Dir:              dir,
+		Env:              terminalEnvForTheme(a.themeName.Peek()),
 		Theme:            th,
 		DarkTheme:        th,
 		Transparent:      true,
@@ -724,11 +777,27 @@ func (a *qcinApp) injectSubshellToAgent() {
 	a.notify(fmt.Sprintf("已注入临时终端 %d 行输出至 Agent（终端保持后台运行）", n))
 }
 
+func (a *qcinApp) syncWindowIcon(themeName string) {
+	dark := paletteForTheme(themeName).dark
+	if a.win != nil {
+		if err := a.win.SetIcon(qcinIconPNG(dark)); err != nil {
+			log.Printf("设置窗口图标失败: %v", err)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if err := mygo.App.Dock.SetIcon(qcinDockIconPNG(dark)); err != nil {
+			log.Printf("设置 Dock 图标失败: %v", err)
+		}
+	}
+}
+
 func (a *qcinApp) applyTheme(next string) {
 	if !slices.Contains(ghosttyThemePresets, next) {
 		next = ghosttyThemePresets[0]
 	}
 	a.themeName.Set(next)
+	a.themeTabDark.Set(paletteForTheme(next).dark)
+	a.syncWindowIcon(next)
 	if a.uiCtx != nil {
 		a.uiCtx.SetTheme(mygoThemeFor(next))
 	}
@@ -749,6 +818,31 @@ func (a *qcinApp) cycleTheme() {
 	idx := slices.Index(ghosttyThemePresets, cur)
 	next := ghosttyThemePresets[(idx+1)%len(ghosttyThemePresets)]
 	a.applyTheme(next)
+}
+
+func (a *qcinApp) resetPreferences() {
+	theme := defaultThemeName
+	a.themeName.Set(theme)
+	a.themeTabDark.Set(paletteForTheme(theme).dark)
+	a.syncWindowIcon(theme)
+	if a.uiCtx != nil {
+		a.uiCtx.SetTheme(mygoThemeFor(theme))
+	}
+	for _, sess := range a.sessions.Peek() {
+		sess.ApplyTheme(theme)
+		sess.ApplyFontSize(defaultTermFontSize)
+	}
+	if sub := a.subshellTerm.Peek(); sub != nil {
+		if th, err := terminal.GhosttyTheme(theme); err == nil {
+			sub.SetTheme(th, th)
+		}
+		sub.SetFont(terminal.Font{Size: defaultTermFontSize})
+	}
+	a.fontSize.Set(defaultTermFontSize)
+	a.sidebarWidth.Set(280)
+	a.density.Set(defaultDensity)
+	a.persistPrefs()
+	a.notify("已恢复默认设置")
 }
 
 func (a *qcinApp) setFontSize(sz float32) {
@@ -799,8 +893,8 @@ func (a *qcinApp) iconButton(svg *ui.SVG, label, tooltip string, active bool, ho
 	btn := ui.ButtonBase().
 		Label(label).
 		Style(
-			s.Width(30),
-			s.Height(30),
+			s.Width(a.scaledF(30)),
+			s.Height(a.scaledF(30)),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -914,8 +1008,8 @@ func (a *qcinApp) rowActionIcon(svg *ui.SVG, label string, hoverColor func(uiPal
 	ui.ButtonBase().
 		Label(label).
 		Style(
-			s.Width(24),
-			s.Height(24),
+			s.Width(a.scaledF(24)),
+			s.Height(a.scaledF(24)),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -1017,31 +1111,32 @@ func (a *qcinApp) view() {
 	}
 
 	// Window shortcuts: Qcin strictly uses Alt+* so 100% of Ctrl+*, Esc, Tab pass through to the CLI.
-	ui.Shortcut(ui.Alt, ui.KeyB, func() { a.sidebarOpen.Set(!a.sidebarOpen.Peek()) })
-	ui.Shortcut(ui.Alt, ui.KeyN, func() { a.activeID.Set("") })
-	ui.Shortcut(ui.Alt, ui.KeyT, func() { a.toggleSubshell(ctx) })
-	ui.Shortcut(ui.Alt, ui.KeyBackslash, func() { a.toggleSplit(ctx) })
-	ui.Shortcut(ui.Alt, ui.KeyF, func() { a.findOpen.Set(!a.findOpen.Peek()) })
-	ui.Shortcut(ui.Alt, ui.KeyPeriod, func() { a.relaySplitOutput() })
-	ui.Shortcut(ui.Alt, ui.KeySlash, func() { a.helpOpen.Set(!a.helpOpen.Peek()) })
-	ui.Shortcut(ui.Alt, ui.KeyUp, func() { a.stepSession(ctx, -1) })
-	ui.Shortcut(ui.Alt, ui.KeyDown, func() { a.stepSession(ctx, 1) })
-	ui.Shortcut(ui.Alt, ui.KeyR, func() {
+	bindAppShortcut(ui.KeyB, func() { a.sidebarOpen.Set(!a.sidebarOpen.Peek()) })
+	bindAppShortcut(ui.KeyN, func() { a.activeID.Set("") })
+	bindAppShortcut(ui.KeyT, func() { a.toggleSubshell(ctx) })
+	bindAppShortcut(ui.KeyBackslash, func() { a.toggleSplit(ctx) })
+	bindAppShortcut(ui.KeyF, func() { a.findOpen.Set(!a.findOpen.Peek()) })
+	bindAppShortcut(ui.KeyPeriod, func() { a.relaySplitOutput() })
+	bindAppShortcut(ui.KeySlash, func() { a.helpOpen.Set(!a.helpOpen.Peek()) })
+	bindAppShortcut(ui.KeyComma, func() { a.toggleSettings() })
+	bindAppShortcut(ui.KeyUp, func() { a.stepSession(ctx, -1) })
+	bindAppShortcut(ui.KeyDown, func() { a.stepSession(ctx, 1) })
+	bindAppShortcut(ui.KeyR, func() {
 		if focused := a.focusedSession(); focused != nil {
 			a.restartSession(ctx, focused)
 		}
 	})
-	ui.Shortcut(ui.Alt, ui.KeyK, func() { a.openCommandPalette() })
-	ui.Shortcut(ui.Alt, ui.KeyP, func() { a.openCommandPalette() })
-	ui.Shortcut(ui.Alt, ui.KeyBracketLeft, func() { a.focusSplitPane(false) })
-	ui.Shortcut(ui.Alt, ui.KeyBracketRight, func() { a.focusSplitPane(true) })
-	ui.Shortcut(ui.Alt, ui.KeyEqual, func() { a.adjustFontSize(1) })
-	ui.Shortcut(ui.Alt, ui.KeyMinus, func() { a.adjustFontSize(-1) })
-	ui.Shortcut(ui.Alt, ui.Key0, func() { a.setFontSize(defaultTermFontSize) })
+	bindAppShortcut(ui.KeyK, func() { a.openCommandPalette() })
+	bindAppShortcut(ui.KeyP, func() { a.openCommandPalette() })
+	bindAppShortcut(ui.KeyBracketLeft, func() { a.focusSplitPane(false) })
+	bindAppShortcut(ui.KeyBracketRight, func() { a.focusSplitPane(true) })
+	bindAppShortcut(ui.KeyEqual, func() { a.adjustFontSize(1) })
+	bindAppShortcut(ui.KeyMinus, func() { a.adjustFontSize(-1) })
+	bindAppShortcut(ui.Key0, func() { a.setFontSize(defaultTermFontSize) })
 	numKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for i, k := range numKeys {
 		idx := i
-		ui.Shortcut(ui.Alt, k, func() { a.selectByIndex(ctx, idx) })
+		bindAppShortcut(k, func() { a.selectByIndex(ctx, idx) })
 	}
 
 	// Reactive FindBar wiring -> active Ghostty terminal search
@@ -1133,7 +1228,7 @@ func (a *qcinApp) view() {
 			}
 			out = append(out, sess)
 		}
-		return out
+		return orderSessionsForDisplay(out, func(sess *Session) string { return sess.GitRoot.Get() })
 	}, func(a, b []*Session) bool { return slices.Equal(a, b) })
 
 	// Quick recent mounted project dirs memo (up to 4 unique external paths)
@@ -1201,6 +1296,7 @@ func (a *qcinApp) view() {
 				a.renameDialogView()
 				a.deleteDialogView()
 				a.helpDialogView()
+				a.settingsDialogView()
 				a.fileDropOverlayView()
 				a.toastViewportView()
 			})
@@ -1211,17 +1307,21 @@ func main() {
 	cfg := loadQcinConfig()
 	app := newQcinApp(cfg)
 	app.prefsPath = defaultGUIPrefsPath()
-	if prefs := loadGUIPrefs(app.prefsPath); prefs.Theme != "" || prefs.FontSize > 0 || prefs.SidebarWidth > 0 {
+	if prefs := loadGUIPrefs(app.prefsPath); prefs.Theme != "" || prefs.FontSize > 0 || prefs.SidebarWidth > 0 || prefs.Density > 0 {
 		if prefs.Theme != "" && slices.Contains(ghosttyThemePresets, prefs.Theme) {
 			app.themeName.Set(prefs.Theme)
 		} else {
 			app.themeName.Set(defaultThemeName)
 		}
+		app.themeTabDark.Set(paletteForTheme(app.themeName.Peek()).dark)
 		if prefs.FontSize > 0 {
 			app.fontSize.Set(clampFontSize(prefs.FontSize))
 		}
 		if prefs.SidebarWidth >= 236 && prefs.SidebarWidth <= 392 {
 			app.sidebarWidth.Set(prefs.SidebarWidth)
+		}
+		if prefs.Density > 0 {
+			app.density.Set(float64(clampDensity(prefs.Density)))
 		}
 	}
 
@@ -1248,10 +1348,10 @@ func main() {
 			{
 				Label: "File",
 				Submenu: []*mygo.MenuItem{
-					{Label: "New Agent Session", Accelerator: "Alt+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "New Agent Session", Accelerator: appMenuAccelerator("Alt+N"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.activeID.Set("")
 					}},
-					{Label: "Command Palette", Accelerator: "Alt+K", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Command Palette", Accelerator: appMenuAccelerator("Alt+K"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.openCommandPalette()
 					}},
 					mygo.Separator(),
@@ -1262,26 +1362,26 @@ func main() {
 			{
 				Label: "View",
 				Submenu: []*mygo.MenuItem{
-					{Label: "Toggle Sidebar", Accelerator: "Alt+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Toggle Sidebar", Accelerator: appMenuAccelerator("Alt+B"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.sidebarOpen.Set(!app.sidebarOpen.Peek())
 					}},
-					{Label: "Toggle Split View", Accelerator: "Alt+\\", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Toggle Split View", Accelerator: appMenuAccelerator("Alt+\\"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.toggleSplit(app.uiCtx)
 					}},
 					{Label: "Swap Split Panes", Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.swapSplitPanes()
 					}},
-					{Label: "Toggle Subshell", Accelerator: "Alt+T", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Toggle Subshell", Accelerator: appMenuAccelerator("Alt+T"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.toggleSubshell(app.uiCtx)
 					}},
 					mygo.Separator(),
-					{Label: "Zoom In", Accelerator: "Alt+=", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Zoom In", Accelerator: appMenuAccelerator("Alt+="), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.adjustFontSize(1)
 					}},
-					{Label: "Zoom Out", Accelerator: "Alt+-", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Zoom Out", Accelerator: appMenuAccelerator("Alt+-"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.adjustFontSize(-1)
 					}},
-					{Label: "Reset Zoom", Accelerator: "Alt+0", Click: func(*mygo.MenuItem, *mygo.Window) {
+					{Label: "Reset Zoom", Accelerator: appMenuAccelerator("Alt+0"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.setFontSize(defaultTermFontSize)
 					}},
 					mygo.Separator(),
@@ -1310,6 +1410,7 @@ func main() {
 			Content:           ui.View(app.view),
 		})
 		app.win = win
+		app.syncWindowIcon(app.themeName.Peek())
 		win.OnMaximize(func() { app.maximized.Set(true) })
 		win.OnUnmaximize(func() { app.maximized.Set(false) })
 		win.OnClose(func(_ *mygo.CloseEvent) {

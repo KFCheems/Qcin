@@ -56,6 +56,39 @@ func clampFontSize(sz float32) float32 {
 	return sz
 }
 
+// terminalEnvForTheme tells CLI programs that inspect COLORFGBG the terminal
+// background appearance, matching the active light or dark Ghostty palette.
+func terminalEnvForTheme(themeName string) []string {
+	if themeIsDark(themeName) {
+		return []string{"COLORFGBG=15;0"}
+	}
+	return []string{"COLORFGBG=0;15"}
+}
+
+// isPiHarness matches Pi and wrapper commands such as pi-pure.
+func isPiHarness(harness, cmd string) bool {
+	if strings.EqualFold(strings.TrimSpace(harness), "pi") {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
+	return base == "pi" || strings.HasPrefix(base, "pi-")
+}
+
+// piThemeArgs pins Pi to its built-in system theme so it derives readable
+// colors from the active light or dark Ghostty palette instead of a configured
+// mismatched theme. An explicit --use-theme in harness extra_args always wins.
+func piThemeArgs(harness string, hc HarnessConfig) []string {
+	if !isPiHarness(harness, hc.Cmd) {
+		return nil
+	}
+	for _, arg := range hc.ExtraArgs {
+		if arg == "--use-theme" || strings.HasPrefix(arg, "--use-theme=") {
+			return nil
+		}
+	}
+	return []string{"--use-theme", "system"}
+}
+
 // SessionStartHooks carries configuration and callbacks for starting a live PTY.
 type SessionStartHooks struct {
 	Cfg              QcinConfig
@@ -82,6 +115,7 @@ type Session struct {
 	TermTitle  *ui.Signal[string]
 	Harness    *ui.Signal[string]
 	Status     *ui.Signal[SessionStatus]
+	GitRoot    *ui.Signal[string]
 	GitBranch  *ui.Signal[string]
 	Cwd        *ui.Signal[string]
 	Pinned     *ui.Signal[bool]
@@ -122,6 +156,7 @@ func newSessionFromMeta(workspaceDir string, m SessionMeta) *Session {
 		TermTitle:       ui.NewSignal(""),
 		Harness:         ui.NewSignal(harness),
 		Status:          ui.NewSignal(StatusDormant),
+		GitRoot:         ui.NewSignal(detectGitRoot(workDir)),
 		GitBranch:       ui.NewSignal(""),
 		Cwd:             ui.NewSignal(workDir),
 		Pinned:          ui.NewSignal(m.Pinned),
@@ -153,13 +188,59 @@ func (s *Session) RefreshGitBranchAsync(ctx *ui.Context) {
 		dir = s.WorkDir
 	}
 	go func() {
+		root := detectGitRoot(dir)
 		br := detectGitBranch(dir)
 		if ctx != nil {
 			ctx.Post(func() {
+				s.GitRoot.Set(root)
 				s.GitBranch.Set(br)
 			})
 		}
 	}()
+}
+
+// projectSessionGroup collects sessions working in the same Git repository.
+type projectSessionGroup struct {
+	Root     string
+	Name     string
+	Sessions []*Session
+}
+
+// partitionSessions separates Git-backed project groups from ordinary chats.
+// Project order follows first occurrence in list.
+func partitionSessions(list []*Session, rootOf func(*Session) string) ([]projectSessionGroup, []*Session) {
+	var projects []projectSessionGroup
+	index := make(map[string]int)
+	var chats []*Session
+	for _, sess := range list {
+		root := rootOf(sess)
+		if root == "" {
+			chats = append(chats, sess)
+			continue
+		}
+		if i, ok := index[root]; ok {
+			projects[i].Sessions = append(projects[i].Sessions, sess)
+			continue
+		}
+		index[root] = len(projects)
+		projects = append(projects, projectSessionGroup{
+			Root:     root,
+			Name:     filepath.Base(root),
+			Sessions: []*Session{sess},
+		})
+	}
+	return projects, chats
+}
+
+// orderSessionsForDisplay flattens grouped sessions so shortcut indices match
+// the sidebar's visual order: project groups first, ordinary chats after.
+func orderSessionsForDisplay(list []*Session, rootOf func(*Session) string) []*Session {
+	projects, chats := partitionSessions(list, rootOf)
+	out := make([]*Session, 0, len(list))
+	for _, g := range projects {
+		out = append(out, g.Sessions...)
+	}
+	return append(out, chats...)
 }
 
 func summarizeProgramStatuses(statuses []terminal.ProgramStatus) (state terminal.ProgramState, summary string, progress int, hasProgress bool) {
@@ -238,6 +319,7 @@ func (s *Session) Start(ctx *ui.Context, hooks SessionStartHooks) error {
 	hc := hooks.Cfg.Harness(s.Harness.Peek())
 	cmdArgs := []string{hc.Cmd}
 	cmdArgs = append(cmdArgs, hc.ExtraArgs...)
+	cmdArgs = append(cmdArgs, piThemeArgs(s.Harness.Peek(), hc)...)
 	if hooks.Resume && len(hc.ResumeArgs) > 0 {
 		cmdArgs = append(cmdArgs, hc.ResumeArgs...)
 	}
@@ -253,6 +335,9 @@ func (s *Session) Start(ctx *ui.Context, hooks SessionStartHooks) error {
 	th, err := terminal.GhosttyTheme(hooks.ThemeName)
 	if err != nil {
 		th = terminal.LightTheme()
+		if themeIsDark(hooks.ThemeName) {
+			th = terminal.DarkTheme()
+		}
 	}
 
 	fontSize := clampFontSize(hooks.FontSize)
@@ -260,6 +345,7 @@ func (s *Session) Start(ctx *ui.Context, hooks SessionStartHooks) error {
 	term, err := terminal.New(terminal.Options{
 		Command:          cmdArgs,
 		Dir:              s.WorkDir,
+		Env:              terminalEnvForTheme(hooks.ThemeName),
 		Theme:            th,
 		DarkTheme:        th,
 		Transparent:      true,

@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platforms: linux/amd64,linux/arm64
+          - os: macos-latest
+            platforms: darwin/universal
+          - os: windows-latest
+            platforms: windows/amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build packages
+        env:
+          CGO_ENABLED: "0"
+        run: go tool mygo build -platform "${{ matrix.platforms }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qcin-gui-${{ matrix.os }}
+          path: dist/**
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --generate-notes --draft
+          find artifacts -type f -print
+          find artifacts -type f -exec gh release upload "$tag" {} + --clobber

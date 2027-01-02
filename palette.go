@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -189,6 +190,15 @@ func (a *qcinApp) buildCommandEntries(ctx *ui.Context, query string) []cmdEntry 
 			Icon:     icoKeyboard,
 			Run:      func() { a.helpOpen.Set(true) },
 		},
+		{
+			ID:       "act:settings",
+			Group:    "操作",
+			Title:    "打开设置",
+			Subtitle: "主题配色与终端字体",
+			Shortcut: "Alt+,",
+			Icon:     icoSettings,
+			Run:      func() { a.openSettings() },
+		},
 	}
 	for _, act := range actions {
 		if match(act.Title, act.Subtitle, act.Shortcut, "action", "操作") {
@@ -196,16 +206,23 @@ func (a *qcinApp) buildCommandEntries(ctx *ui.Context, query string) []cmdEntry 
 		}
 	}
 
-	// Themes (light-only, with mood tags)
+	// Themes (light & dark families, with mood tags)
 	for _, name := range ghosttyThemePresets {
 		thName := name
 		tag := paletteTag(thName)
-		if match(thName, tag, "theme", "主题", "浅色", "color", "配色") {
+		appearance := themeAppearanceLabel(thName)
+		appearanceEn := "light"
+		group := "浅色主题"
+		if themeIsDark(thName) {
+			appearanceEn = "dark"
+			group = "深色主题"
+		}
+		if match(thName, tag, "theme", "主题", "浅色", "深色", appearance, appearanceEn, "color", "配色") {
 			entries = append(entries, cmdEntry{
 				ID:          "theme:" + thName,
-				Group:       "浅色主题",
+				Group:       group,
 				Title:       "切换主题：" + thName,
-				Subtitle:    tag + " · 浅色 · 同步 Ghostty 终端色彩",
+				Subtitle:    tag + " · " + appearance + " · 同步 Ghostty 终端色彩",
 				Swatches:    paletteSwatches(thName),
 				HasSwatches: true,
 				Run: func() {
@@ -402,35 +419,35 @@ func (a *qcinApp) commandPaletteView(ctx *ui.Context) {
 								Children(func() {
 									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 										ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
-								if entry.HasSwatches {
-									ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
-										for _, sw := range entry.Swatches {
-											col := sw
-											ui.Box().Style(
-												s.Width(9),
-												s.Height(9),
-												s.Radius(5),
-												s.Background(col),
-												s.BorderWidth(1),
-												s.BorderColor(s.RGBA(128, 128, 128, 0.28)),
-											)
-										}
-									})
+											if entry.HasSwatches {
+												ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
+													for _, sw := range entry.Swatches {
+														col := sw
+														ui.Box().Style(
+															s.Width(9),
+															s.Height(9),
+															s.Radius(5),
+															s.Background(col),
+															s.BorderWidth(1),
+															s.BorderColor(s.RGBA(128, 128, 128, 0.28)),
+														)
+													}
+												})
 											} else if entry.Harness != "" {
-													ui.Box().Style(
-														s.Width(26),
-														s.Height(26),
-														s.NoShrink(true),
-														s.Radius(9),
-														s.Align(s.Center),
-														s.Justify(s.Center),
-														s.Dynamic(func() s.Attr {
-															b := harnessStyle(a.pal(), entry.Harness)
-															return s.Background(b.SoftBg)
-														}),
-													).Children(func() {
-														ui.Image(harnessBrandSVG(entry.Harness)).Fit(ui.Contain).Style(s.Width(16), s.Height(16), s.NoShrink(true))
-													})
+												ui.Box().Style(
+													s.Width(26),
+													s.Height(26),
+													s.NoShrink(true),
+													s.Radius(9),
+													s.Align(s.Center),
+													s.Justify(s.Center),
+													s.Dynamic(func() s.Attr {
+														b := harnessStyle(a.pal(), entry.Harness)
+														return s.Background(b.SoftBg)
+													}),
+												).Children(func() {
+													ui.Image(func() ui.ImageSource { return harnessBrandSVGFor(entry.Harness, a.pal().dark) }).Fit(ui.Contain).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+												})
 											} else if entry.HasDot {
 												ui.Box().Style(
 													s.Width(18),
@@ -522,6 +539,180 @@ func (a *qcinApp) commandPaletteView(ctx *ui.Context) {
 	})
 }
 
+func (a *qcinApp) openSettings() {
+	a.themeTabDark.Set(a.pal().dark)
+	a.settingsOpen.Set(true)
+}
+
+func (a *qcinApp) toggleSettings() {
+	if a.settingsOpen.Peek() {
+		a.settingsOpen.Set(false)
+		return
+	}
+	a.openSettings()
+}
+
+func (a *qcinApp) themeAppearanceTabs() {
+	tabs := []struct {
+		label string
+		dark  bool
+		icon  *ui.SVG
+	}{
+		{"浅色", false, icoSun},
+		{"深色", true, icoMoon},
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(3),
+		s.Radius(999),
+		s.Gap(2),
+		s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			p := a.pal()
+			return s.Of(s.Background(p.inputWell), s.BorderColor(p.border))
+		}),
+	).Children(func() {
+		for _, tab := range tabs {
+			dark := tab.dark
+			ui.ButtonBase().
+				Label("主题分组 "+tab.label).
+				Tooltip(tab.label+"主题").
+				Style(
+					s.Grow(1),
+					s.Height(26),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.BorderWidth(1),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(trFast),
+					s.Dynamic(func() s.Attr {
+						p := a.pal()
+						if a.themeTabDark.Get() == dark {
+							return s.Of(
+								s.Background(p.card),
+								s.BorderColor(p.accentBorder),
+								s.TextColor(p.text),
+								pillShadowFor(p),
+							)
+						}
+						return s.Of(
+							s.Background(s.Transparent),
+							s.BorderColor(s.Transparent),
+							s.TextColor(p.textMuted),
+							s.Hover(s.Of(s.Background(p.hover), s.TextColor(p.textSecondary))),
+						)
+					}),
+				).
+				OnClick(func() { a.themeTabDark.Set(dark) }).
+				Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+						ui.Icon(tab.icon).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+						ui.Text(tab.label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+					})
+				})
+		}
+	})
+}
+
+func (a *qcinApp) themePickerList(labelPrefix string, closePopover bool) {
+	a.themeAppearanceTabs()
+	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.For(func() []string {
+			return themePresetsForAppearance(a.themeTabDark.Get())
+		}, func(name string) string { return name }, func(name string) {
+			a.themeChoiceRow(labelPrefix+name, name, closePopover)
+		})
+	})
+}
+
+func (a *qcinApp) themeChoiceRow(accessibleLabel, thName string, closePopover bool) {
+	sw := paletteSwatches(thName)
+	tag := paletteTag(thName)
+	ui.ButtonBase().
+		Label(accessibleLabel).
+		Style(
+			s.Width(s.Fill),
+			s.Height(36),
+			s.Padding(0, 9),
+			s.Radius(12),
+			s.Align(s.Center),
+			s.BorderWidth(1),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(trFast),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if a.themeName.Get() == thName {
+					return s.Of(s.Background(p.accentSoft), s.BorderColor(p.accentBorder))
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.BorderColor(s.Transparent),
+					s.Hover(s.Background(p.hover)),
+				)
+			}),
+		).
+		OnClick(func() {
+			a.applyTheme(thName)
+			if closePopover {
+				a.themePopoverOpen.Set(false)
+			}
+		}).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
+						for _, col := range sw {
+							c := col
+							ui.Box().Style(
+								s.Width(8),
+								s.Height(8),
+								s.Radius(999),
+								s.Background(c),
+								s.BorderWidth(1),
+								s.BorderColor(s.RGBA(128, 128, 128, 0.25)),
+							)
+						}
+					})
+					ui.Text(thName).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Medium),
+						s.MaxLines(1),
+						s.Ellipsis("…"),
+						s.Overflow(s.Clip),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							if a.themeName.Get() == thName {
+								return s.TextColor(p.text)
+							}
+							return s.TextColor(p.textSecondary)
+						}),
+					)
+				})
+
+				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(5)).Children(func() {
+					ui.Box().Style(
+						s.Padding(1, 6),
+						s.Radius(999),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.badgeBg), s.TextColor(p.textMuted))
+						}),
+					).Children(func() {
+						ui.Text(tag).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.NoWrap(true))
+					})
+					ui.Show(func() bool { return a.themeName.Get() == thName }, func() {
+						ui.Icon(icoCheck).Style(
+							s.Width(13),
+							s.Height(13),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().accentHover) }),
+						)
+					})
+				})
+			})
+		})
+}
+
 func (a *qcinApp) themePickerPopover(anchor ui.Element) {
 	ui.PopoverBase(anchor, a.themePopoverOpen, func(panel ui.Element) {
 		panel.
@@ -562,91 +753,7 @@ func (a *qcinApp) themePickerPopover(anchor ui.Element) {
 					)
 				})
 
-				for _, name := range ghosttyThemePresets {
-					thName := name
-					sw := paletteSwatches(thName)
-					tag := paletteTag(thName)
-					ui.ButtonBase().
-						Label("主题 " + thName).
-						Style(
-							s.Width(s.Fill),
-							s.Height(36),
-							s.Padding(0, 9),
-							s.Radius(12),
-							s.Align(s.Center),
-							s.BorderWidth(1),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(trFast),
-							s.Dynamic(func() s.Attr {
-								p := a.pal()
-								if a.themeName.Get() == thName {
-									return s.Of(s.Background(p.accentSoft), s.BorderColor(p.accentBorder))
-								}
-								return s.Of(
-									s.Background(s.Transparent),
-									s.BorderColor(s.Transparent),
-									s.Hover(s.Background(p.hover)),
-								)
-							}),
-						).
-						OnClick(func() {
-							a.applyTheme(thName)
-							a.themePopoverOpen.Set(false)
-						}).
-						Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-									ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
-										for _, col := range sw {
-											c := col
-											ui.Box().Style(
-												s.Width(8),
-												s.Height(8),
-												s.Radius(999),
-												s.Background(c),
-												s.BorderWidth(1),
-												s.BorderColor(s.RGBA(128, 128, 128, 0.25)),
-											)
-										}
-									})
-									ui.Text(thName).Style(
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.MaxLines(1),
-										s.Ellipsis("…"),
-										s.Overflow(s.Clip),
-										s.Dynamic(func() s.Attr {
-											p := a.pal()
-											if a.themeName.Get() == thName {
-												return s.TextColor(p.text)
-											}
-											return s.TextColor(p.textSecondary)
-										}),
-									)
-								})
-
-								ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(5)).Children(func() {
-									ui.Box().Style(
-										s.Padding(1, 6),
-										s.Radius(999),
-										s.Dynamic(func() s.Attr {
-											p := a.pal()
-											return s.Of(s.Background(p.badgeBg), s.TextColor(p.textMuted))
-										}),
-									).Children(func() {
-										ui.Text(tag).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.NoWrap(true))
-									})
-									ui.Show(func() bool { return a.themeName.Get() == thName }, func() {
-										ui.Icon(icoCheck).Style(
-											s.Width(13),
-											s.Height(13),
-											s.Dynamic(func() s.Attr { return s.TextColor(a.pal().accentHover) }),
-										)
-									})
-								})
-							})
-						})
-				}
+				a.themePickerList("主题 ", true)
 			})
 	}, ui.Placement{
 		Side:           ui.SideTop,
@@ -1055,7 +1162,7 @@ func (a *qcinApp) deleteDialogView() {
 							p := a.pal()
 							return s.Of(
 								s.Background(p.danger),
-								s.TextColor(s.Hex("#FFFFFF")),
+								s.TextColor(readableOn(p.danger)),
 								s.Hover(s.Opacity(0.9)),
 							)
 						}),
@@ -1152,6 +1259,7 @@ func (a *qcinApp) helpDialogView() {
 				{"Alt+R", "重启当前聚焦的 Agent 会话"},
 				{"Alt+= / - / 0", "放大 / 缩小 / 重置终端字体大小"},
 				{"Alt+/", "打开 / 关闭此快捷键面板"},
+				{"Alt+,", "打开 / 关闭设置面板"},
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				for _, r := range rows {
@@ -1187,6 +1295,258 @@ func (a *qcinApp) helpDialogView() {
 					OnClick(func() { a.helpOpen.Set(false) }).
 					Children(func() {
 						ui.Text("知道了").Style(s.FontSize(12), s.FontWeight(s.Bold))
+					})
+			})
+		})
+	})
+}
+
+func (a *qcinApp) settingsDialogView() {
+	ui.DialogBase(a.settingsOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			ui.Animate(trModal),
+			s.Enter(s.Opacity(0)),
+			s.Exit(s.Opacity(0)),
+			s.Dynamic(func() s.Attr { return s.Background(a.pal().scrim) }),
+		).Material(glass.Blur{Radius: 5})
+
+		panel.
+			MaterialFunc(func() ui.Material {
+				p := a.pal()
+				return glass.Glass{Style: glass.Regular, Clarity: 0.24, Tint: p.modalGlassTint}
+			}).
+			Style(
+				s.Width(452),
+				s.Padding(22),
+				s.Radius(22),
+				s.BorderWidth(1),
+				s.Gap(14),
+				ui.Animate(trModal),
+				s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(6)),
+				s.Exit(s.Opacity(0), s.Scale(0.96), s.Y(4)),
+				s.Dynamic(func() s.Attr {
+					p := a.pal()
+					return s.Of(
+						modalShadowFor(p),
+						ui.BorderGradient(ui.LinearGradient{From: p.borderTopLight, To: p.borderStrong, Angle: 180}),
+					)
+				}),
+			).Children(func() {
+			// Header
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(9)).Children(func() {
+					ui.Box().Style(
+						s.Width(30),
+						s.Height(30),
+						s.Radius(10),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.accentSoft), s.TextColor(p.accentHover))
+						}),
+					).Children(func() {
+						ui.Icon(icoSettings).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+					})
+					ui.Text("设置").Style(
+						s.FontSize(15),
+						s.FontWeight(s.Bold),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+					)
+				})
+				ui.ButtonBase().
+					Label("关闭设置").
+					Tooltip("关闭设置 (Esc)").
+					Style(
+						s.Width(28),
+						s.Height(28),
+						s.NoShrink(true),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(p.textMuted),
+								s.Hover(s.Of(s.Background(p.hover), s.TextColor(p.text))),
+							)
+						}),
+					).
+					OnClick(func() { a.settingsOpen.Set(false) }).
+					Children(func() {
+						ui.Icon(icoClose).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+					})
+			})
+
+			// Theme picker
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icoPalette).Style(
+							s.Width(13),
+							s.Height(13),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+						ui.Text("主题配色").Style(
+							s.FontSize(11),
+							s.FontWeight(s.Semibold),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+						)
+					})
+					ui.Text(func() string { return a.themeName.Get() }).Style(
+						s.FontSize(10),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+				})
+
+				a.themePickerList("设置主题 ", false)
+			})
+
+			// Layout density
+			ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icoGauge).Style(
+							s.Width(13),
+							s.Height(13),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+						ui.Text("界面紧凑度").Style(
+							s.FontSize(11),
+							s.FontWeight(s.Semibold),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+						)
+					})
+					ui.Text(func() string {
+						v := a.density.Get()
+						return fmt.Sprintf("%s · %d%%", densityLabel(v), int(v+0.5))
+					}).Style(
+						s.FontSize(10),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+				})
+				ui.Slider(a.density, 1, 100).
+					Label("界面紧凑度").
+					OnChange(func() { a.persistPrefs() }).
+					Style(s.Width(s.Fill))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.PaddingX(a.scaledF(2))).Children(func() {
+					ui.Text("紧凑").Style(s.FontSize(9), s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted.Alpha(0.8)) }))
+					ui.Text("标准").Style(s.FontSize(9), s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted.Alpha(0.8)) }))
+					ui.Text("宽松").Style(s.FontSize(9), s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted.Alpha(0.8)) }))
+				})
+			})
+
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(1),
+				s.Dynamic(func() s.Attr { return s.Background(a.pal().border) }),
+			)
+
+			// Terminal font size
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Icon(icoTerminal).Style(
+						s.Width(13),
+						s.Height(13),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+					ui.Text("终端字体").Style(
+						s.FontSize(11),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
+					)
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					a.iconButton(icoMinus, "设置减小字体", "减小终端字体", false, s.Color{}, func() {
+						a.adjustFontSize(-1)
+					})
+					ui.Box().Style(
+						s.Grow(1),
+						s.Height(32),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(s.Background(p.inputWell), s.BorderWidth(1), s.BorderColor(p.border))
+						}),
+					).Children(func() {
+						ui.Text(func() string {
+							return fmt.Sprintf("%.1fpx", a.fontSize.Get())
+						}).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Semibold),
+							s.NoWrap(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+						)
+					})
+					a.iconButton(icoPlus, "设置增大字体", "放大终端字体", false, s.Color{}, func() {
+						a.adjustFontSize(1)
+					})
+					a.iconButton(icoRefresh, "设置重置字体", "恢复默认 13.5px 字号", false, s.Color{}, func() {
+						a.setFontSize(defaultTermFontSize)
+					})
+				})
+			})
+
+			// Footer actions
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.PaddingTop(2)).Children(func() {
+				ui.ButtonBase().
+					Label("恢复默认设置").
+					Style(
+						s.Height(34),
+						s.Padding(0, 11),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.BorderWidth(1),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								s.Background(s.Transparent),
+								s.BorderColor(p.border),
+								s.TextColor(p.textMuted),
+								s.Hover(s.Of(s.Background(p.card), s.TextColor(p.text), s.BorderColor(p.borderStrong))),
+							)
+						}),
+					).
+					OnClick(func() { a.resetPreferences() }).
+					Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+							ui.Icon(icoRefresh).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+							ui.Text("恢复默认").Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+						})
+					})
+
+				ui.ButtonBase().
+					Label("完成设置").
+					Style(
+						s.Height(34),
+						s.Padding(0, 16),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							p := a.pal()
+							return s.Of(
+								ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
+								s.TextColor(p.accentText),
+								s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Color: p.btnShadow}),
+							)
+						}),
+					).
+					OnClick(func() { a.settingsOpen.Set(false) }).
+					Children(func() {
+						ui.Text("完成").Style(s.FontSize(12), s.FontWeight(s.Bold), s.NoWrap(true))
 					})
 			})
 		})

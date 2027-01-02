@@ -14,7 +14,7 @@ func (a *qcinApp) mainWorkspaceView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Padding(8, 8, 4, 4),
+		s.Dynamic(func() s.Attr { return s.Padding(a.scaled(8), a.scaled(8), a.scaled(4), a.scaled(4)) }),
 		s.Dynamic(func() s.Attr { return s.Background(a.pal().frameBg) }),
 	).Children(func() {
 		ui.Column().
@@ -68,12 +68,12 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 		DragWindow().
 		Style(
 			s.Width(s.Fill),
-			s.Height(48),
+			s.Height(a.scaledF(48)),
 			s.NoShrink(true),
-			s.Padding(0, 14),
+			s.PaddingX(a.scaledF(14)),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
-			s.Gap(10),
+			s.Gap(a.scaledF(10)),
 			s.BorderWidth(0, 0, 1, 0),
 			s.Dynamic(func() s.Attr {
 				p := a.pal()
@@ -82,7 +82,7 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 		).
 		Children(func() {
 			// Left: Sidebar toggle + Active session title + Harness / Branch / Cwd chips
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(a.scaledF(8))).Children(func() {
 				a.iconButton(icoSidebar, "切换侧栏", "折叠 / 展开侧栏 (Alt+B)", false, s.Color{}, func() {
 					a.sidebarOpen.Set(!a.sidebarOpen.Peek())
 				})
@@ -136,7 +136,7 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					).Children(func() {
 						ui.Image(func() ui.ImageSource {
 							if act := a.findSession(a.activeID.Get()); act != nil {
-								return harnessBrandSVG(act.Harness.Get())
+								return harnessBrandSVGFor(act.Harness.Get(), a.pal().dark)
 							}
 							return icoBolt
 						}).Fit(ui.Contain).Style(s.Width(14), s.Height(14), s.NoShrink(true))
@@ -151,8 +151,8 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					ui.Row().Style(
 						s.NoShrink(true),
 						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(2, 8),
+						s.Gap(a.scaledF(4)),
+						s.Dynamic(func() s.Attr { return s.Padding(a.scaled(2), a.scaled(8)) }),
 						s.Radius(999),
 						s.Dynamic(func() s.Attr {
 							p := a.pal()
@@ -175,8 +175,8 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 						Label("复制工作目录").
 						Tooltip("点击复制工作目录路径").
 						Style(
-							s.Height(26),
-							s.Padding(0, 9),
+							s.Height(a.scaledF(26)),
+							s.PaddingX(a.scaledF(9)),
 							s.Radius(999),
 							s.Align(s.Center),
 							s.Cursor(s.CursorPointer),
@@ -220,7 +220,7 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 			})
 
 			// Right: Command palette trigger + crisp pill toolbar actions
-			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(a.scaledF(6))).Children(func() {
 				// Compact Command Palette pill trigger (icon + Alt+K keycap)
 				ui.ButtonBase().
 					Label("命令面板").
@@ -449,12 +449,12 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 				// Plump 36px split pane header
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Height(36),
+					s.Height(a.scaledF(36)),
 					s.NoShrink(true),
-					s.Padding(0, 10),
+					s.PaddingX(a.scaledF(10)),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
-					s.Gap(8),
+					s.Gap(a.scaledF(8)),
 					s.BorderWidth(0, 0, 1, 0),
 					s.Dynamic(func() s.Attr {
 						p := a.pal()
@@ -517,7 +517,7 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 						).Children(func() {
 							ui.Image(func() ui.ImageSource {
 								if sess := a.findSession(idSig.Get()); sess != nil {
-									return harnessBrandSVG(sess.Harness.Get())
+									return harnessBrandSVGFor(sess.Harness.Get(), a.pal().dark)
 								}
 								return icoBolt
 							}).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.NoShrink(true))
@@ -656,7 +656,7 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 				Children(func() {
 					// Soft blended official brand logo watermark in bottom-right corner
 					ui.Image(func() ui.ImageSource {
-						return harnessBrandSVG(sess.Harness.Get())
+						return harnessBrandSVGFor(sess.Harness.Get(), a.pal().dark)
 					}).Fit(ui.Contain).IgnoreInput(true).Style(
 						s.Position(s.Absolute),
 						s.Right(-20),
@@ -678,7 +678,7 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 						}),
 					).Children(func() {
 						ui.Image(func() ui.ImageSource {
-							return harnessBrandSVG(sess.Harness.Get())
+							return harnessBrandSVGFor(sess.Harness.Get(), a.pal().dark)
 						}).Fit(ui.Contain).Style(s.Width(38), s.Height(38), s.NoShrink(true))
 					})
 
@@ -831,9 +831,9 @@ func (a *qcinApp) subshellDrawerView(ctx *ui.Context) {
 			Children(func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Height(38),
+					s.Height(a.scaledF(38)),
 					s.NoShrink(true),
-					s.Padding(0, 10),
+					s.PaddingX(a.scaledF(10)),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
 					s.BorderWidth(0, 0, 1, 0),
@@ -903,19 +903,19 @@ func (a *qcinApp) subshellDrawerView(ctx *ui.Context) {
 func (a *qcinApp) statusRailView() {
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Height(38),
+		s.Height(a.scaledF(38)),
 		s.NoShrink(true),
-		s.Padding(0, 14),
+		s.PaddingX(a.scaledF(14)),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(10),
+		s.Gap(a.scaledF(10)),
 		s.Dynamic(func() s.Attr {
 			p := a.pal()
 			return s.Of(s.Background(p.header), s.BorderColor(p.border))
 		}),
 	).Children(func() {
 		// Left: Live OSC 7501 ProgramStatus telemetry or passive status hint
-		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(a.scaledF(8))).Children(func() {
 			ui.Show(func() bool { return a.findSession(a.activeID.Get()) != nil }, func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
 					ui.Box().Style(

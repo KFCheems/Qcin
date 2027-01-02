@@ -51,6 +51,14 @@ var promptStarters = []promptStarter{
 
 func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]string]) {
 	harnesses := a.cfg.HarnessNames()
+	titleWidth := ui.NewMemo(func() float32 {
+		text := a.draftTitle.Get()
+		if text == "" {
+			text = "名称…"
+		}
+		w := ui.ShapeText(text, s.FontSize(13), 0).Width
+		return min(max(w+44, 112), 340)
+	})
 
 	ui.Box().Style(
 		s.Width(s.Fill),
@@ -108,8 +116,9 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 				s.MinHeight(s.Fill),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Padding(28, 24),
-				s.Gap(16),
+				s.PaddingX(a.scaledF(24)),
+				s.PaddingY(a.scaledF(28)),
+				s.Gap(a.scaledF(16)),
 			).Children(func() {
 				// Liquid Glass Composer Card (plump concentric rounded shell)
 				ui.Column().
@@ -123,10 +132,10 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 					}).
 					Style(
 						s.Width(s.Fill),
-						s.MaxWidth(680),
-						s.Padding(26),
-						s.Radius(24),
-						s.Gap(18),
+						s.MaxWidth(640),
+						s.Padding(a.scaledF(22)),
+						s.Radius(22),
+						s.Gap(a.scaledF(14)),
 						s.BorderWidth(1),
 						s.Dynamic(func() s.Attr {
 							p := a.pal()
@@ -141,55 +150,18 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 						}),
 					).
 					Children(func() {
-						// Compact hero header: brand bolt emblem + live agent command pill (zero explanatory prose)
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-							ui.Box().Style(
-								s.Width(36),
-								s.Height(36),
-								s.NoShrink(true),
-								s.Radius(13),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Dynamic(func() s.Attr {
-									p := a.pal()
-									return s.Of(
-										ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-										s.TextColor(p.accentText),
-										s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: p.btnShadow}),
-									)
-								}),
-							).Tooltip("新建 Coding Agent 会话").Children(func() {
-								ui.Icon(icoBolt).Style(s.Width(17), s.Height(17))
-							})
-
-							// Live command preview pill with active agent's official brand logo
-							ui.Row().Style(
-								s.NoShrink(true),
-								s.Height(30),
-								s.Padding(0, 11),
-								s.Radius(999),
-								s.Align(s.Center),
-								s.Gap(6),
-								s.BorderWidth(1),
-								ui.Animate(trFast),
-								s.Dynamic(func() s.Attr {
-									p := a.pal()
-									b := harnessStyle(p, a.draftHarness.Get())
-									return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Border), s.TextColor(b.Primary), pillShadowFor(p))
-								}),
-							).Children(func() {
-								ui.Image(func() ui.ImageSource {
-									return harnessBrandSVG(a.draftHarness.Get())
-								}).Fit(ui.Contain).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-								ui.Text(func() string {
-									hc := a.cfg.Harness(a.draftHarness.Get())
-									return "$ " + hc.Cmd
-								}).Style(s.FontSize(11), s.FontWeight(s.Bold), s.NoWrap(true))
-							})
-						})
-
-						// Agent CLI brand cards (official logo blended cleanly into card surface)
-						ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Wrap(true)).Children(func() {
+						// Compact agent selector track
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(a.scaledF(3)),
+							s.Radius(16),
+							s.Gap(a.scaledF(3)),
+							s.BorderWidth(1),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								return s.Of(s.Background(p.inputWell), s.BorderColor(p.border))
+							}),
+						).Children(func() {
 							for _, h := range harnesses {
 								name := h
 								hc := a.cfg.Harness(name)
@@ -198,135 +170,64 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									modeHint = "paste"
 								}
 								ui.ButtonBase().
-									Label("CLI " + name).
-									Tooltip(hc.Cmd + " · " + modeHint).
+									Label("CLI "+name).
+									Tooltip(hc.Cmd+" · "+modeHint).
 									Style(
 										s.Grow(1),
-										s.MinWidth(134),
-										s.Height(74),
-										s.Padding(11, 12),
-										s.Radius(18),
-										s.Overflow(s.Clip),
-										s.BorderWidth(1.5),
+										s.MinWidth(0),
+										s.Height(a.scaledF(38)),
+										s.PaddingX(a.scaledF(8)),
+										s.Radius(13),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Gap(a.scaledF(7)),
+										s.BorderWidth(1),
 										s.Cursor(s.CursorPointer),
 										ui.Animate(trFast),
-										s.Hover(s.Y(-1.5)),
-										s.Pressed(s.Scale(0.98), s.Y(0)),
+										s.Pressed(s.Scale(0.98)),
 										s.Dynamic(func() s.Attr {
 											p := a.pal()
 											b := harnessStyle(p, name)
 											if a.draftHarness.Get() == name {
 												return s.Of(
-													s.Background(b.SoftBg),
+													s.Background(p.card),
 													s.BorderColor(b.Border),
-													s.Shadow(s.BoxShadow{Y: 5, Blur: 16, Color: b.Primary.Alpha(0.18)}),
+													s.TextColor(b.Primary),
+													s.Shadow(s.BoxShadow{Y: 1, Blur: 5, Color: p.shadowTint.Alpha(0.7)}),
 												)
 											}
 											return s.Of(
-												s.Background(p.card),
-												s.BorderColor(p.border),
-												pillShadowFor(p),
-												s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(b.Border), s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: b.Primary.Alpha(0.12)}))),
+												s.Background(s.Transparent),
+												s.BorderColor(s.Transparent),
+												s.TextColor(p.textSecondary),
+												s.Hover(s.Of(s.Background(p.card.Alpha(0.55)), s.TextColor(p.text))),
 											)
 										}),
 									).
 									OnClick(func() { a.draftHarness.Set(name) }).
 									Children(func() {
-										// 1. Soft radial brand aura wash
-										ui.Box().IgnoreInput(true).Style(
-											s.Position(s.Absolute),
-											s.Insets(0),
-											s.Dynamic(func() s.Attr {
-												b := harnessStyle(a.pal(), name)
-												alpha := float32(0.07)
-												if a.draftHarness.Get() == name {
-													alpha = 0.16
-												}
-												return ui.GradientFill(ui.RadialGradient{
-													Center: ui.Point{X: 0.90, Y: 0.92},
-													Radius: 120,
-													Oklab:  true,
-													Stops: []ui.GradientStop{
-														{At: 0, Color: b.Primary.Alpha(alpha)},
-														{At: 1, Color: b.Primary.Alpha(0)},
-													},
-												})
-											}),
-										)
-
-										// 2. Oversized blended official brand logo watermark inside the card
-										ui.Image(harnessBrandSVG(name)).
+										ui.Image(func() ui.ImageSource { return harnessBrandSVGFor(name, a.pal().dark) }).
 											Fit(ui.Contain).
-											IgnoreInput(true).
-											Style(
-												s.Position(s.Absolute),
-												s.Right(-10),
-												s.Bottom(-12),
-												s.Width(64),
-												s.Height(64),
-												ui.Animate(trFast),
-												s.Dynamic(func() s.Attr {
-													if a.draftHarness.Get() == name {
-														return s.Of(s.Opacity(0.24), s.Scale(1.06))
-													}
-													return s.Of(s.Opacity(0.13), s.Scale(1.0))
-												}),
-											)
-
-										// 3. Foreground: unboxed full-color official logo + brand name + selection check
-										ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
-											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
-												ui.Image(harnessBrandSVG(name)).
-													Fit(ui.Contain).
-													Style(s.Width(24), s.Height(24), s.NoShrink(true))
-												ui.Show(func() bool { return a.draftHarness.Get() == name }, func() {
-													ui.Box().Style(
-														s.Width(18),
-														s.Height(18),
-														s.NoShrink(true),
-														s.Radius(999),
-														s.Align(s.Center),
-														s.Justify(s.Center),
-														s.Dynamic(func() s.Attr {
-															b := harnessStyle(a.pal(), name)
-															return s.Of(s.Background(b.Primary), s.TextColor(s.Hex("#FFFFFF")))
-														}),
-													).Children(func() {
-														ui.Icon(icoCheck).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-													})
-												})
-											})
-
-											ui.Text(func() string {
-												return harnessStyle(a.pal(), name).DisplayName
-											}).Style(
-												s.FontSize(13),
-												s.FontWeight(s.Bold),
-												s.NoWrap(true),
-												s.Dynamic(func() s.Attr {
-													p := a.pal()
-													b := harnessStyle(p, name)
-													if a.draftHarness.Get() == name {
-														return s.TextColor(b.Primary)
-													}
-													return s.TextColor(p.text)
-												}),
-											)
-										})
+											Style(s.Width(18), s.Height(18), s.NoShrink(true))
+										ui.Text(func() string { return harnessStyle(a.pal(), name).DisplayName }).Style(
+											s.FontSize(12),
+											s.FontWeight(s.Semibold),
+											s.NoWrap(true),
+										)
 									})
 							}
 						})
 
 						// Session title pill + circular directory picker (zero text labels)
-						ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(a.scaledF(7))).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(a.scaledF(8)), s.Align(s.Center)).Children(func() {
 								ui.TextInput(a.draftTitle).
 									Placeholder("名称…").
 									OnSubmit(func() { a.launchFromDraft(ctx) }).
 									Style(
-										s.Grow(1),
-										s.Height(38),
-										s.Padding(0, 16),
+										s.Width(titleWidth),
+										s.Height(a.scaledF(38)),
+										s.PaddingX(a.scaledF(14)),
 										s.Radius(999),
 										s.FontSize(13),
 										s.BorderWidth(1),
@@ -347,7 +248,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									Tooltip("选择外部项目目录（留空创建在 ~/QcinSpace，也可直接拖入文件夹）").
 									Style(
 										s.NoShrink(true),
-										s.Height(38),
+										s.Height(a.scaledF(38)),
 										s.Radius(999),
 										s.Align(s.Center),
 										s.Justify(s.Center),
@@ -358,14 +259,14 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 											p := a.pal()
 											if a.draftDir.Get() != "" {
 												return s.Of(
-													s.Padding(0, 14),
+													s.Padding(0, a.scaled(14)),
 													s.Background(p.cyanSoft),
 													s.BorderColor(p.cyan.Alpha(0.55)),
 													s.TextColor(p.cyan),
 												)
 											}
 											return s.Of(
-												s.Width(38),
+												s.Width(a.scaled(38)),
 												s.Padding(0),
 												s.Background(p.card.Alpha(0.88)),
 												s.BorderColor(p.border),
@@ -407,36 +308,34 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 
 							// Quick-pick recent external project directories
 							ui.Show(func() bool { return len(recentDirs.Get()) > 0 }, func() {
-								ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.PaddingTop(2)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Gap(a.scaledF(6)), s.Wrap(true), s.PaddingTop(a.scaledF(2))).Children(func() {
 									ui.For(recentDirs, func(d string) string { return d }, func(dir string) {
 										d := dir
 										ui.ButtonBase().
 											Tooltip(shortPath(d)).
 											Style(
-												s.Height(26),
-												s.Padding(0, 10),
+												s.Height(a.scaledF(22)),
+												s.PaddingX(a.scaledF(6)),
 												s.Radius(999),
 												s.Align(s.Center),
-												s.BorderWidth(1),
 												s.Cursor(s.CursorPointer),
 												ui.Animate(trFast),
 												s.Dynamic(func() s.Attr {
 													p := a.pal()
 													if a.draftDir.Get() == d {
-														return s.Of(s.Background(p.cyanSoft), s.BorderColor(p.cyan.Alpha(0.55)), s.TextColor(p.cyan))
+														return s.Of(s.Background(p.cyanSoft), s.TextColor(p.cyan))
 													}
 													return s.Of(
-														s.Background(p.card.Alpha(0.65)),
-														s.BorderColor(p.border),
-														s.TextColor(p.textSecondary),
-														s.Hover(s.Of(s.Background(p.card), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+														s.Background(s.Transparent),
+														s.TextColor(p.textMuted),
+														s.Hover(s.Of(s.Background(p.hover), s.TextColor(p.textSecondary))),
 													)
 												}),
 											).
 											OnClick(func() { a.draftDir.Set(d) }).
 											Children(func() {
 												ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-													ui.Icon(icoFolder).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+													ui.Icon(icoFolder).Style(s.Width(10), s.Height(10), s.NoShrink(true))
 													ui.Text(filepath.Base(d)).Style(s.FontSize(11), s.NoWrap(true))
 												})
 											})
@@ -445,39 +344,42 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 							})
 						})
 
-						// Prompt composer + 5 visual agents.md starter chips
-						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+						// Prompt composer + compact starter toolbar
+						ui.Column().Style(s.Width(s.Fill), s.Gap(a.scaledF(7))).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(a.scaledF(5))).Children(func() {
 								for _, st := range promptStarters {
 									item := st
 									ui.ButtonBase().
+										Label(item.Label).
 										Tooltip(item.Prompt).
 										Style(
-											s.Height(26),
-											s.Padding(0, 9),
+											s.Width(a.scaledF(26)),
+											s.Height(a.scaledF(26)),
 											s.Radius(999),
 											s.Align(s.Center),
-											s.BorderWidth(1),
+											s.Justify(s.Center),
 											s.Cursor(s.CursorPointer),
 											ui.Animate(trFast),
-											s.Hover(s.Y(-0.5)),
-											s.Pressed(s.Scale(0.97), s.Y(0)),
+											s.Pressed(s.Scale(0.94)),
 											s.Dynamic(func() s.Attr {
 												p := a.pal()
+												tint := item.Tint
+												if p.dark {
+													tint = tint.Mix(s.Hex("#FFFFFF"), 0.30)
+												}
 												if a.draftPrompt.Get() == item.Prompt {
 													return s.Of(
-														s.Background(item.Tint.Alpha(0.19)),
-														s.BorderColor(item.Tint.Alpha(0.65)),
-														s.TextColor(item.Tint),
-														s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: item.Tint.Alpha(0.20)}),
+														s.Background(tint.Alpha(0.20)),
+														s.TextColor(tint),
+														s.BorderWidth(1),
+														s.BorderColor(tint.Alpha(0.55)),
+														s.Shadow(s.BoxShadow{Y: 1, Blur: 5, Color: tint.Alpha(0.18)}),
 													)
 												}
 												return s.Of(
-													s.Background(item.Tint.Alpha(0.10)),
-													s.BorderColor(item.Tint.Alpha(0.28)),
-													s.TextColor(item.Tint),
-													pillShadowFor(p),
-													s.Hover(s.Of(s.Background(p.card), s.BorderColor(item.Tint.Alpha(0.55)), s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: item.Tint.Alpha(0.22)}))),
+													s.Background(tint.Alpha(0.09)),
+													s.TextColor(tint),
+													s.Hover(s.Of(s.Background(tint.Alpha(0.16)), s.BorderWidth(1), s.BorderColor(tint.Alpha(0.35)))),
 												)
 											}),
 										).
@@ -485,24 +387,22 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 											a.draftPrompt.Set(item.Prompt)
 										}).
 										Children(func() {
-											ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-												ui.Icon(item.Icon).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-												ui.Text(item.Label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
-											})
+											ui.Icon(item.Icon).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 										})
 								}
 							})
 
 							ui.TextArea(a.draftPrompt).
 								Placeholder("Prompt…").
-								Lines(4, 9).
+								Lines(1, 9).
 								OnSubmit(func() { a.launchFromDraft(ctx) }).
 								Style(
 									s.Width(s.Fill),
-									s.Padding(14, 16),
-									s.Radius(18),
+									s.MinHeight(0),
+									s.Dynamic(func() s.Attr { return s.Padding(a.scaled(10), a.scaled(14)) }),
+									s.Radius(14),
 									s.FontSize(13),
-									s.LineHeight(1.55),
+									s.LineHeight(1.5),
 									s.BorderWidth(1),
 									ui.Animate(trFast),
 									s.Dynamic(func() s.Attr {
@@ -522,12 +422,12 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 							s.Width(s.Fill),
 							s.Align(s.Center),
 							s.Justify(s.SpaceBetween),
-							s.Gap(12),
-							s.PaddingTop(4),
+							s.Gap(a.scaledF(12)),
+							s.PaddingTop(a.scaledF(4)),
 							s.BorderWidth(1, 0, 0, 0),
 							s.Dynamic(func() s.Attr { return s.BorderColor(a.pal().border) }),
 						).Children(func() {
-							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(5)).Tooltip("外部目录仅挂载引用，移除时绝不改动本地文件").Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(a.scaledF(5))).Tooltip("外部目录仅挂载引用，移除时绝不改动本地文件").Children(func() {
 								ui.Icon(icoFolder).Style(
 									s.Width(12),
 									s.Height(12),
@@ -559,43 +459,34 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 								Label("启动会话").
 								Tooltip("启动 Coding Agent 会话 (Ctrl+Enter)").
 								Style(
+									s.Width(a.scaledF(40)),
+									s.Height(a.scaledF(40)),
 									s.NoShrink(true),
-									s.Height(40),
-									s.Padding(0, 18),
 									s.Radius(999),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
 									ui.Animate(trFast),
 									s.Hover(s.Y(-1)),
-									s.Pressed(s.Scale(0.98), s.Y(0)),
+									s.Pressed(s.Scale(0.95), s.Y(0)),
 									s.Dynamic(func() s.Attr {
 										p := a.pal()
 										return s.Of(
 											ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
 											s.TextColor(p.accentText),
-											s.Shadow(s.BoxShadow{Y: 5, Blur: 18, Color: p.btnShadow}),
+											s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: p.btnShadow}),
 										)
 									}),
 								).
 								OnClick(func() { a.launchFromDraft(ctx) }).
 								Children(func() {
-									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-										ui.Icon(icoPlay).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-										ui.Box().Style(
-											s.Padding(2, 8),
-											s.Radius(999),
-											s.Background(s.RGBA(255, 255, 255, 0.22)),
-										).Children(func() {
-											ui.Text("Ctrl+↵").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(s.Hex("#FFFFFF")))
-										})
-									})
+									ui.Icon(icoPlay).Style(s.Width(15), s.Height(15), s.NoShrink(true))
 								})
 						})
 					})
-				})
 			})
 		})
+	})
 }
 
 func (a *qcinApp) kbdCap(text string) {
