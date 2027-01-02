@@ -37,6 +37,39 @@ func (s SessionStatus) Label() string {
 	}
 }
 
+const (
+	defaultTermFontSize float32 = 13.5
+	minTermFontSize     float32 = 9.0
+	maxTermFontSize     float32 = 26.0
+)
+
+func clampFontSize(sz float32) float32 {
+	if sz <= 0 {
+		return defaultTermFontSize
+	}
+	if sz < minTermFontSize {
+		return minTermFontSize
+	}
+	if sz > maxTermFontSize {
+		return maxTermFontSize
+	}
+	return sz
+}
+
+// SessionStartHooks carries configuration and callbacks for starting a live PTY.
+type SessionStartHooks struct {
+	Cfg              QcinConfig
+	ThemeName        string
+	FontSize         float32
+	InitialPrompt    string
+	Resume           bool
+	OnNotify         func(msg string)
+	OnAttention      func(sess *Session, reason string)
+	OnSearch         func(sess *Session, st terminal.SearchStatus)
+	OnZoom           func(z terminal.Zoom) bool
+	BuildContextMenu func(sess *Session, m *ui.Menu)
+}
+
 // Session represents one Coding Agent workspace slot with fine-grained MyGo signals
 // and an on-demand libghostty-vt GPU terminal instance.
 type Session struct {
@@ -46,6 +79,7 @@ type Session struct {
 	CreatedAt  int64
 
 	Title      *ui.Signal[string]
+	TermTitle  *ui.Signal[string]
 	Harness    *ui.Signal[string]
 	Status     *ui.Signal[SessionStatus]
 	GitBranch  *ui.Signal[string]
@@ -53,6 +87,12 @@ type Session struct {
 	Pinned     *ui.Signal[bool]
 	Unread     *ui.Signal[bool]
 	LastActive *ui.Signal[int64]
+
+	// OSC 7501 Program Status telemetry
+	ProgState       *ui.Signal[terminal.ProgramState]
+	ProgSummary     *ui.Signal[string]
+	ProgProgress    *ui.Signal[int]
+	ProgHasProgress *ui.Signal[bool]
 
 	// Term holds the live libghostty-vt instance (nil when dormant).
 	Term *ui.Signal[*terminal.Terminal]
@@ -74,19 +114,24 @@ func newSessionFromMeta(workspaceDir string, m SessionMeta) *Session {
 		harness = "pi"
 	}
 	return &Session{
-		ID:         m.Name,
-		WorkDir:    workDir,
-		CustomPath: m.CustomPath,
-		CreatedAt:  m.CreatedAt,
-		Title:      ui.NewSignal(title),
-		Harness:    ui.NewSignal(harness),
-		Status:     ui.NewSignal(StatusDormant),
-		GitBranch:  ui.NewSignal(""),
-		Cwd:        ui.NewSignal(workDir),
-		Pinned:     ui.NewSignal(m.Pinned),
-		Unread:     ui.NewSignal(false),
-		LastActive: ui.NewSignal(m.LastActiveAt),
-		Term:       ui.NewSignal[*terminal.Terminal](nil),
+		ID:              m.Name,
+		WorkDir:         workDir,
+		CustomPath:      m.CustomPath,
+		CreatedAt:       m.CreatedAt,
+		Title:           ui.NewSignal(title),
+		TermTitle:       ui.NewSignal(""),
+		Harness:         ui.NewSignal(harness),
+		Status:          ui.NewSignal(StatusDormant),
+		GitBranch:       ui.NewSignal(""),
+		Cwd:             ui.NewSignal(workDir),
+		Pinned:          ui.NewSignal(m.Pinned),
+		Unread:          ui.NewSignal(false),
+		LastActive:      ui.NewSignal(m.LastActiveAt),
+		ProgState:       ui.NewSignal[terminal.ProgramState](0),
+		ProgSummary:     ui.NewSignal(""),
+		ProgProgress:    ui.NewSignal(0),
+		ProgHasProgress: ui.NewSignal(false),
+		Term:            ui.NewSignal[*terminal.Terminal](nil),
 	}
 }
 
@@ -117,15 +162,72 @@ func (s *Session) RefreshGitBranchAsync(ctx *ui.Context) {
 	}()
 }
 
+func summarizeProgramStatuses(statuses []terminal.ProgramStatus) (state terminal.ProgramState, summary string, progress int, hasProgress bool) {
+	if len(statuses) == 0 {
+		return 0, "", 0, false
+	}
+	// Pick the highest priority record: Blocked > Error > Working > Done > Idle.
+	priority := func(st terminal.ProgramState) int {
+		switch st {
+		case terminal.ProgramBlocked:
+			return 5
+		case terminal.ProgramError:
+			return 4
+		case terminal.ProgramWorking:
+			return 3
+		case terminal.ProgramDone:
+			return 2
+		case terminal.ProgramIdle:
+			return 1
+		default:
+			return 0
+		}
+	}
+	best := statuses[0]
+	for _, rec := range statuses[1:] {
+		if priority(rec.State) > priority(best.State) {
+			best = rec
+		}
+	}
+	label := strings.TrimSpace(best.Title)
+	if label == "" {
+		label = strings.TrimSpace(best.Message)
+	}
+	if label == "" && best.Kind != "" {
+		switch best.Kind {
+		case "permission":
+			label = "等待权限确认"
+		case "question":
+			label = "等待回答"
+		case "auth":
+			label = "等待认证"
+		default:
+			label = best.Kind
+		}
+	}
+	if label == "" {
+		switch best.State {
+		case terminal.ProgramWorking:
+			label = "执行中"
+		case terminal.ProgramBlocked:
+			label = "等待处理"
+		case terminal.ProgramDone:
+			label = "已完成"
+		case terminal.ProgramError:
+			label = "发生错误"
+		case terminal.ProgramIdle:
+			label = "就绪"
+		}
+	}
+	r := []rune(label)
+	if len(r) > 42 {
+		label = string(r[:42]) + "…"
+	}
+	return best.State, label, best.Progress, best.HasProgress
+}
+
 // Start launches the configured Coding Agent CLI inside a real libghostty-vt PTY.
-func (s *Session) Start(
-	ctx *ui.Context,
-	cfg QcinConfig,
-	themeName string,
-	initialPrompt string,
-	resume bool,
-	onNotify func(msg string),
-) error {
+func (s *Session) Start(ctx *ui.Context, hooks SessionStartHooks) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -133,14 +235,14 @@ func (s *Session) Start(
 		return nil
 	}
 	_ = os.MkdirAll(s.WorkDir, 0o755)
-	hc := cfg.Harness(s.Harness.Peek())
+	hc := hooks.Cfg.Harness(s.Harness.Peek())
 	cmdArgs := []string{hc.Cmd}
 	cmdArgs = append(cmdArgs, hc.ExtraArgs...)
-	if resume && len(hc.ResumeArgs) > 0 {
+	if hooks.Resume && len(hc.ResumeArgs) > 0 {
 		cmdArgs = append(cmdArgs, hc.ResumeArgs...)
 	}
 	pastePrompt := ""
-	if p := strings.TrimSpace(initialPrompt); p != "" {
+	if p := strings.TrimSpace(hooks.InitialPrompt); p != "" {
 		if hc.PromptMode == "paste" {
 			pastePrompt = p
 		} else {
@@ -148,10 +250,12 @@ func (s *Session) Start(
 		}
 	}
 
-	th, err := terminal.GhosttyTheme(themeName)
+	th, err := terminal.GhosttyTheme(hooks.ThemeName)
 	if err != nil {
-		th = terminal.DarkTheme()
+		th = terminal.LightTheme()
 	}
+
+	fontSize := clampFontSize(hooks.FontSize)
 
 	term, err := terminal.New(terminal.Options{
 		Command:          cmdArgs,
@@ -160,9 +264,17 @@ func (s *Session) Start(
 		DarkTheme:        th,
 		Transparent:      true,
 		ShellIntegration: true,
-		Font:             terminal.Font{Size: 13.5},
-		Padding:          terminal.Padding{X: 12, Y: 10},
-		MinimumContrast:  1.2,
+		Font:             terminal.Font{Size: fontSize},
+		Padding:          terminal.Padding{X: 14, Y: 10},
+		MinimumContrast:  1.25,
+		OnTitle: func(title string) {
+			if ctx == nil {
+				return
+			}
+			ctx.Post(func() {
+				s.TermTitle.Set(strings.TrimSpace(title))
+			})
+		},
 		OnDirChange: func(dir string) {
 			if ctx == nil || dir == "" {
 				return
@@ -193,20 +305,102 @@ func (s *Session) Start(
 				}
 			})
 		},
+		OnProgramStatus: func(statuses []terminal.ProgramStatus) {
+			if ctx == nil {
+				return
+			}
+			state, summary, prog, hasProg := summarizeProgramStatuses(statuses)
+			ctx.Post(func() {
+				prev := s.ProgState.Peek()
+				s.ProgState.Set(state)
+				s.ProgSummary.Set(summary)
+				s.ProgProgress.Set(prog)
+				s.ProgHasProgress.Set(hasProg)
+				switch state {
+				case terminal.ProgramWorking:
+					s.Status.Set(StatusRunning)
+				case terminal.ProgramBlocked:
+					s.Status.Set(StatusAttention)
+					if prev != terminal.ProgramBlocked && hooks.OnAttention != nil {
+						hooks.OnAttention(s, summary)
+					}
+				case terminal.ProgramError:
+					s.Status.Set(StatusAttention)
+					if prev != terminal.ProgramError && hooks.OnAttention != nil {
+						hooks.OnAttention(s, summary)
+					}
+				case terminal.ProgramDone:
+					s.Status.Set(StatusIdle)
+					if prev != terminal.ProgramDone && hooks.OnAttention != nil {
+						hooks.OnAttention(s, summary)
+					}
+				case terminal.ProgramIdle:
+					s.Status.Set(StatusIdle)
+				}
+			})
+		},
+		OnBell: func() {
+			if ctx == nil {
+				return
+			}
+			ctx.Post(func() {
+				if hooks.OnAttention != nil {
+					hooks.OnAttention(s, "终端响铃提醒")
+				}
+			})
+		},
+		OnNotify: func(title, body string) {
+			if ctx == nil {
+				return
+			}
+			msg := strings.TrimSpace(title)
+			if b := strings.TrimSpace(body); b != "" {
+				if msg != "" {
+					msg += ": " + b
+				} else {
+					msg = b
+				}
+			}
+			if msg == "" {
+				msg = "收到新通知"
+			}
+			ctx.Post(func() {
+				if hooks.OnAttention != nil {
+					hooks.OnAttention(s, msg)
+				}
+			})
+		},
 		OnExit: func(code int) {
 			if ctx == nil {
 				return
 			}
 			ctx.Post(func() {
 				s.Status.Set(StatusExited)
-				if onNotify != nil {
-					onNotify(fmt.Sprintf("会话「%s」已退出 (code=%d)", s.Title.Peek(), code))
+				s.ProgState.Set(0)
+				s.ProgSummary.Set("")
+				s.ProgHasProgress.Set(false)
+				reason := fmt.Sprintf("会话「%s」已退出 (code=%d)", s.Title.Peek(), code)
+				if hooks.OnAttention != nil {
+					hooks.OnAttention(s, reason)
+				} else if hooks.OnNotify != nil {
+					hooks.OnNotify(reason)
 				}
 			})
 		},
+		OnSearch: func(st terminal.SearchStatus) {
+			if hooks.OnSearch != nil {
+				hooks.OnSearch(s, st)
+			}
+		},
+		OnZoom: hooks.OnZoom,
+		ContextMenu: func(m *ui.Menu) {
+			if hooks.BuildContextMenu != nil {
+				hooks.BuildContextMenu(s, m)
+			}
+		},
 		OnCopy: func(_ string, _ terminal.CopySource) {
-			if onNotify != nil {
-				onNotify("已复制到剪贴板")
+			if hooks.OnNotify != nil {
+				hooks.OnNotify("已复制到剪贴板")
 			}
 		},
 		OpenLink: func(link string) bool {
@@ -244,6 +438,9 @@ func (s *Session) Sleep() {
 		s.Term.Set(nil)
 	}
 	s.Status.Set(StatusDormant)
+	s.ProgState.Set(0)
+	s.ProgSummary.Set("")
+	s.ProgHasProgress.Set(false)
 }
 
 func (s *Session) ApplyTheme(themeName string) {
@@ -254,7 +451,35 @@ func (s *Session) ApplyTheme(themeName string) {
 	}
 }
 
-// TailOutput returns the last non-empty lines of the terminal screen/scrollback
+func (s *Session) ApplyFontSize(sz float32) {
+	if t := s.Term.Peek(); t != nil {
+		t.SetFont(terminal.Font{Size: clampFontSize(sz)})
+	}
+}
+
+// formatRelativeTime renders a compact timestamp for sidebar rows.
+func formatRelativeTime(ts int64, now time.Time) string {
+	if ts <= 0 {
+		return ""
+	}
+	diff := now.Unix() - ts
+	if diff < 60 {
+		return "刚刚"
+	}
+	if diff < 3600 {
+		return fmt.Sprintf("%dm", diff/60)
+	}
+	if diff < 86400 {
+		return fmt.Sprintf("%dh", diff/3600)
+	}
+	days := diff / 86400
+	if days < 30 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return time.Unix(ts, 0).Format("01/02")
+}
+
+// extractTerminalTail returns the last non-empty lines of the terminal screen/scrollback
 // formatted as a fenced markdown block for cross-Agent handoff or subshell injection.
 func extractTerminalTail(t *terminal.Terminal, maxLines, maxChars int) (string, int) {
 	if t == nil {

@@ -74,7 +74,7 @@ func defaultQcinConfig() QcinConfig {
 	return QcinConfig{
 		WorkspaceDir:     expandTilde("~/QcinSpace"),
 		DefaultHarness:   "pi",
-		Theme:            "Catppuccin Mocha",
+		Theme:            defaultThemeName,
 		WallpaperOpacity: 90,
 		Harnesses:        defaultHarnesses(),
 	}
@@ -390,4 +390,49 @@ func detectGitBranch(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// GUIPrefs stores GUI-only preferences in ~/.config/qcin/gui.json so we never
+// mutate the shared ~/.config/qcin/config.toml owned by Qcin TUI.
+type GUIPrefs struct {
+	Theme        string  `json:"theme,omitempty"`
+	FontSize     float32 `json:"font_size,omitempty"`
+	SidebarWidth float32 `json:"sidebar_width,omitempty"`
+}
+
+func defaultGUIPrefsPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "qcin", "gui.json")
+}
+
+func loadGUIPrefs(path string) GUIPrefs {
+	if path == "" {
+		return GUIPrefs{}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return GUIPrefs{}
+	}
+	var p GUIPrefs
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return GUIPrefs{}
+	}
+	return p
+}
+
+func saveGUIPrefs(path string, p GUIPrefs) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o644)
 }

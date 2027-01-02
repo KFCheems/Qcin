@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,6 +38,98 @@ prompt_mode = "arg"
 	}
 	if got := cfg.Harnesses["codex"].ResumeArgs; len(got) != 2 || got[0] != "resume" || got[1] != "--last" {
 		t.Fatalf("unexpected codex resume_args: %#v", got)
+	}
+}
+
+func TestAllThemesAreLightAndValidInGhostty(t *testing.T) {
+	if len(ghosttyThemePresets) == 0 {
+		t.Fatal("expected at least one light theme preset")
+	}
+	for _, name := range ghosttyThemePresets {
+		p := paletteForTheme(name)
+		if p.dark {
+			t.Errorf("theme %q must be light, got dark=true", name)
+		}
+		th, err := terminal.GhosttyTheme(name)
+		if err != nil || th == nil {
+			t.Errorf("terminal.GhosttyTheme(%q) failed: %v", name, err)
+		}
+		mt := mygoThemeFor(name)
+		if mt.Dark {
+			t.Errorf("mygoThemeFor(%q).Dark must be false", name)
+		}
+	}
+
+	// Legacy dark theme in config must fall back cleanly to light default.
+	cfg := defaultQcinConfig()
+	cfg.Theme = "Catppuccin Mocha"
+	app := newQcinApp(cfg)
+	if app.themeName.Peek() != defaultThemeName {
+		t.Fatalf("expected legacy dark theme fallback to %q, got %q", defaultThemeName, app.themeName.Peek())
+	}
+}
+
+func TestHarnessBrandLogosAndStyles(t *testing.T) {
+	p := paletteForTheme(defaultThemeName)
+	names := []string{"pi", "claude", "codex", "opencode"}
+	seenIcons := make(map[*ui.SVG]bool)
+	seenColors := make(map[[3]uint8]bool)
+	for _, name := range names {
+		ic := harnessIcon(name)
+		if ic == nil {
+			t.Fatalf("harnessIcon(%q) returned nil", name)
+		}
+		if seenIcons[ic] {
+			t.Errorf("harnessIcon(%q) shares icon with another agent", name)
+		}
+		seenIcons[ic] = true
+
+		b := harnessStyle(p, name)
+		if b.DisplayName == "" || !b.Primary.IsSet() || !b.SoftBg.IsSet() || !b.Border.IsSet() {
+			t.Errorf("harnessStyle(%q) missing required tokens: %+v", name, b)
+		}
+		rgb := [3]uint8{b.Primary.R, b.Primary.G, b.Primary.B}
+		if seenColors[rgb] {
+			t.Errorf("harnessStyle(%q) shares primary color with another agent", name)
+		}
+		seenColors[rgb] = true
+	}
+	if fallback := harnessIcon("custom-agent"); fallback == nil {
+		t.Error("harnessIcon fallback returned nil")
+	}
+}
+
+func TestGUIPrefsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "qcin", "gui.json")
+	want := GUIPrefs{Theme: "TokyoNight Day", FontSize: 15, SidebarWidth: 300}
+	if err := saveGUIPrefs(path, want); err != nil {
+		t.Fatalf("saveGUIPrefs failed: %v", err)
+	}
+	got := loadGUIPrefs(path)
+	if got != want {
+		t.Fatalf("round-trip mismatch: got %+v want %+v", got, want)
+	}
+	if empty := loadGUIPrefs(filepath.Join(t.TempDir(), "missing.json")); empty != (GUIPrefs{}) {
+		t.Fatalf("expected zero GUIPrefs for missing file, got %+v", empty)
+	}
+}
+
+func TestFormatRelativeTime(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	cases := []struct {
+		ts   int64
+		want string
+	}{
+		{0, ""},
+		{now.Unix() - 10, "刚刚"},
+		{now.Unix() - 180, "3m"},
+		{now.Unix() - 7200, "2h"},
+		{now.Unix() - 86400*4, "4d"},
+	}
+	for _, tc := range cases {
+		if got := formatRelativeTime(tc.ts, now); got != tc.want {
+			t.Errorf("formatRelativeTime(%d) = %q, want %q", tc.ts, got, tc.want)
+		}
 	}
 }
 
@@ -91,6 +184,14 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 		t.Fatalf("expected recent external dir quick chip beta-proj")
 	}
 
+	// 1-click prompt starter chip populates draftPrompt
+	if err := tt.Click("架构评审"); err != nil {
+		t.Fatalf("click prompt starter chip failed: %v", err)
+	}
+	if app.draftPrompt.Peek() == "" {
+		t.Fatalf("expected prompt starter to populate draftPrompt")
+	}
+
 	// Quick-pick recent directory chip and clear it
 	if err := tt.Click("beta-proj"); err != nil {
 		t.Fatalf("click recent dir chip failed: %v", err)
@@ -139,12 +240,67 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 		t.Fatalf("expected renamed title, got %q", s1.Title.Peek())
 	}
 
-	// Cycle through all themes (including Catppuccin Latte light theme) and back
-	for range ghosttyThemePresets {
+	// Theme Picker Popover: switch across light themes and back to default
+	for _, target := range []string{"Claude Light", "Rose Pine Dawn", "Apple System Colors Light", "Catppuccin Latte"} {
 		if err := tt.Click("切换主题"); err != nil {
-			t.Fatalf("click theme switcher failed: %v", err)
+			t.Fatalf("open theme popover failed: %v", err)
+		}
+		if !app.themePopoverOpen.Peek() {
+			t.Fatalf("expected theme popover open")
+		}
+		if err := tt.Click("主题 " + target); err != nil {
+			t.Fatalf("select theme %s failed: %v", target, err)
+		}
+		if app.themeName.Peek() != target {
+			t.Fatalf("expected theme %s, got %s", target, app.themeName.Peek())
 		}
 	}
+
+	// Command Palette open, filter, close
+	if err := tt.Click("打开命令面板"); err != nil {
+		t.Fatalf("open command palette failed: %v", err)
+	}
+	if !app.cmdOpen.Peek() {
+		t.Fatalf("expected command palette open")
+	}
+	app.cmdQuery.Set("Nord")
+	tt.Frame()
+	if !tt.HasText("切换主题：Nord Light") {
+		t.Fatalf("expected Nord Light theme entry in command palette")
+	}
+	app.cmdOpen.Set(false)
+	tt.Frame()
+
+	// Terminal font zoom controls
+	if err := tt.Click("放大终端字体"); err != nil {
+		t.Fatalf("click zoom in failed: %v", err)
+	}
+	if app.fontSize.Peek() != defaultTermFontSize+1 {
+		t.Fatalf("expected fontSize %v, got %v", defaultTermFontSize+1, app.fontSize.Peek())
+	}
+	if err := tt.Click("缩小终端字体"); err != nil {
+		t.Fatalf("click zoom out failed: %v", err)
+	}
+	if err := tt.Click("重置终端字体"); err != nil {
+		t.Fatalf("click reset zoom failed: %v", err)
+	}
+	if app.fontSize.Peek() != defaultTermFontSize {
+		t.Fatalf("expected default fontSize %v, got %v", defaultTermFontSize, app.fontSize.Peek())
+	}
+
+	// Split & Swap Panes state test
+	app.activeID.Set(s1.ID)
+	app.splitID.Set(s2.ID)
+	tt.Frame()
+	if err := tt.Click("交换左右窗格"); err != nil {
+		t.Fatalf("click swap split panes failed: %v", err)
+	}
+	if app.activeID.Peek() != s2.ID || app.splitID.Peek() != s1.ID {
+		t.Fatalf("expected swapped panes (%s, %s), got (%s, %s)", s2.ID, s1.ID, app.activeID.Peek(), app.splitID.Peek())
+	}
+	app.splitID.Set("")
+	app.activeID.Set("")
+	tt.Frame()
 
 	// Open and close help modal via accessible label
 	if err := tt.Click("打开快捷键面板"); err != nil {
