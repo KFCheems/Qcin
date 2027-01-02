@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/KFCheems/Qcin/actions/workflows/ci.yml"><img src="https://github.com/KFCheems/Qcin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://kfcheems.github.io/Qcin/"><img src="https://img.shields.io/badge/Website-kfcheems.github.io%2FQcin-6d5dfc" alt="Website"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3+-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/MyGo-1.0.0--beta.18-ff6b35" alt="MyGo">
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-2ea44f" alt="Platforms">

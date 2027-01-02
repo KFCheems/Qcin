@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qcin GUI — GPU 原生 Coding Agent 工作区</title>
+  <meta name="description" content="Qcin GUI 是面向 Pi、Claude、Codex、OpenCode 的纯 Go GPU 原生 Coding Agent 工作区，基于 MyGo Native UI 与 Ghostty 终端核心，零 Electron、零 WebView、零 CGO。">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f7fb" id="meta-theme-color">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Qcin GUI — GPU 原生 Coding Agent 工作区">
+  <meta property="og:description" content="打开即用：为 Pi、Claude、Codex、OpenCode 打造的原生 GPU 工作区。MyGo Native UI + Ghostty libghostty-vt，零 Electron / WebView / CGO。">
+  <meta property="og:url" content="https://kfcheems.github.io/Qcin/">
+  <meta property="og:image" content="https://kfcheems.github.io/Qcin/screenshot.png">
+  <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Qcin GUI — GPU 原生 Coding Agent 工作区">
+  <meta name="twitter:description" content="打开即用：面向 Pi、Claude、Codex、OpenCode 的原生 GPU Coding Agent 工作区。">
+  <meta name="twitter:image" content="https://kfcheems.github.io/Qcin/screenshot.png">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+  <script>
+    (function () {
+      var theme;
+      try { theme = localStorage.getItem('qcin-theme'); } catch (e) {}
+      if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      var root = document.documentElement;
+      root.dataset.theme = theme;
+      root.classList.add('js');
+      var meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', theme === 'dark' ? '#070a13' : '#f6f7fb');
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <div class="bg-fx" aria-hidden="true">
+    <div class="bg-grid"></div>
+    <div class="orb orb-a"></div>
+    <div class="orb orb-b"></div>
+    <div class="orb orb-c"></div>
+  </div>
+
+  <header class="site-header" id="top">
+    <div class="nav-shell">
+      <a class="brand" href="#top" aria-label="Qcin GUI 首页">
+        <img class="theme-img" src="wordmark-light.png" data-light-src="wordmark-light.png" data-dark-src="wordmark-dark.png" alt="Qcin" width="98" height="44">
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">特性</a>
+        <a href="#showcase">界面</a>
+        <a href="#templates">模板</a>
+        <a href="#start">开始</a>
+        <a href="#download">下载</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="icon-btn" href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener" aria-label="在 GitHub 查看 Qcin">
+          <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.2-.02-2.18-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        </a>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="切换到深色主题" title="切换到深色主题" aria-pressed="false">
+          <svg class="icon-moon" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="badge"><span class="badge-dot" aria-hidden="true"></span>Qcin GUI v0.1.0 · 全新原生 GPU 工作区</span>
+          <h1>
+            <span class="h1-line">打开即用</span>
+            <span class="h1-grad">GPU 原生 Coding Agent 工作区</span>
+          </h1>
+          <p class="hero-sub">为 Pi · Claude · Codex · OpenCode 打造的原生桌面工作区。基于 Go、MyGo Native UI 与 Ghostty <code>libghostty-vt</code>，零 Electron、零 WebView、零 CGO，把注意力全部留给 Agent。</p>
+          <ul class="meta-pills" aria-label="平台与许可">
+            <li>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              Linux · macOS · Windows
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v5c0 5 3.4 8 8 9 4.6-1 8-4 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+              MIT License
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13.5 6l-3 12"/></svg>
+              Go 1.27+
+            </li>
+          </ul>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#download">
+              下载 Qcin GUI
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.2-.02-2.18-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              GitHub 源码
+            </a>
+          </div>
+        </div>
+
+        <div class="hero-media">
+          <div class="frame-glow" aria-hidden="true"></div>
+          <figure class="app-frame">
+            <div class="app-frame-top">
+              <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="app-frame-title">Qcin GUI · 启动器</span>
+              <span class="app-frame-tag">MyGo Native UI</span>
+            </div>
+            <img class="theme-img app-shot" src="screenshot.png" data-light-src="screenshot.png" data-dark-src="screenshot-dark.png" alt="Qcin GUI 启动器界面：左侧是项目组与会话列表，中央是 Pi、Claude、Codex、OpenCode 选择器与提示词输入框" width="1280" height="820" fetchpriority="high">
+          </figure>
+          <div class="float-chip chip-a">
+            <span class="chip-ico ico-violet" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>
+            <span><strong>GPU 渲染</strong><small>Vulkan · Metal · Direct3D</small></span>
+          </div>
+          <div class="float-chip chip-b">
+            <span class="chip-ico ico-cyan" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5M12 19h7"/></svg></span>
+            <span><strong>Ghostty 终端核心</strong><small>libghostty-vt</small></span>
+          </div>
+          <div class="float-chip chip-c">
+            <span class="chip-ico ico-amber" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></span>
+            <span><strong>Alt+* 无损透传</strong><small>Ctrl / Esc / Tab 直达 Agent</small></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="agents" aria-label="支持的 Coding Agent">
+      <div class="container agents-inner">
+        <p class="agents-title reveal">一个工作区，四个 Coding Agent</p>
+        <div class="agent-row reveal">
+          <div class="agent-pill"><span class="agent-logo"><img src="logos/pi.svg" alt="" width="26" height="26"></span>Pi</div>
+          <div class="agent-pill"><span class="agent-logo"><img src="logos/claude.svg" alt="" width="26" height="26"></span>Claude</div>
+          <div class="agent-pill"><span class="agent-logo"><img src="logos/codex.svg" alt="" width="26" height="26"></span>Codex</div>
+          <div class="agent-pill"><span class="agent-logo"><img class="theme-img" src="logos/opencode.svg" data-light-src="logos/opencode.svg" data-dark-src="logos/opencode-light.svg" alt="" width="26" height="26"></span>OpenCode</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats" aria-label="关键指标">
+      <div class="container">
+        <div class="stats-card reveal">
+          <div class="stat"><strong>≈44 MB</strong><span>空闲内存占用</span></div>
+          <div class="stat"><strong>0%</strong><span>空闲 CPU</span></div>
+          <div class="stat"><strong>4</strong><span>Agents 开箱即用</span></div>
+          <div class="stat"><strong>12</strong><span>套 Ghostty 主题</span></div>
+          <div class="stat"><strong>3</strong><span>桌面平台</span></div>
+          <div class="stat"><strong>0</strong><span>CGO 依赖</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">核心特性</span>
+          <h2>为长时间 Agent 会话而生的原生工作区</h2>
+          <p>不是把网页塞进桌面壳，而是用原生 GPU 绘制每一个窗口、每一行终端与每一次按键响应。</p>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card span-2 reveal">
+            <div class="feature-icon tile-violet" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12h8M12 8v8"/></svg>
+            </div>
+            <h3>GPU 原生界面 + Liquid Glass</h3>
+            <p>基于 <a href="https://mygo.run/zh" target="_blank" rel="noopener">MyGo Native UI</a> 直接绘制窗口、毛玻璃、阴影与动效：Linux 使用 Vulkan，macOS 使用 Metal，Windows 使用 Direct3D。没有 Electron、没有 WebView、没有 CGO。</p>
+            <div class="feature-tags"><span>Vulkan</span><span>Metal</span><span>Direct3D</span><span>Liquid Glass</span><span>0 CGO</span></div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon tile-cyan" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+            </div>
+            <h3>Ghostty 终端核心</h3>
+            <p>内嵌 <code>libghostty-vt</code>，完整支持 Kitty 键盘与图形协议、OSC 7 工作目录追踪、OSC 8 可点击链接、OSC 133 Shell 状态与原生历史搜索。</p>
+            <div class="feature-tags"><span>Kitty 协议</span><span>OSC 7 / 8 / 133</span><span>历史搜索</span></div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon tile-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+            </div>
+            <h3>项目组与智能图标</h3>
+            <p>自动识别 Git 仓库并归组会话；按 OpenCode 风格发现 <code>favicon.*</code>、<code>AppIcon.appiconset</code>、<code>.icns</code> 等图标，缺失时生成主题色字母磁贴。</p>
+            <div class="mini-tiles" aria-hidden="true">
+              <span class="mt mt-1">W</span><span class="mt mt-2">F</span><span class="mt mt-3">S</span><span class="mt mt-4">Q</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon tile-rose" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></svg>
+            </div>
+            <h3>双 Agent 分屏与一键交接</h3>
+            <p><code>Alt+\</code> 开启左右并排分屏，两个 Agent 同时工作。<code>Alt+.</code> 一键把对侧最新终端输出交接给当前 Agent，多窗口焦点切换顺滑。</p>
+            <div class="feature-tags"><span>并排分屏</span><span>输出交接</span><span>多窗口焦点</span></div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon tile-emerald" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 15h18M7 18.5h.01"/></svg>
+            </div>
+            <h3>常驻后台临时终端</h3>
+            <p><code>Alt+T</code> 唤出可折叠的底部 Shell 抽屉。收起后进程继续在后台运行，随时唤回查看，或把输出注入当前 Agent。</p>
+            <div class="feature-tags"><span>Alt+T</span><span>后台保活</span><span>随时唤回</span></div>
+          </article>
+
+          <article class="feature-card span-2 reveal">
+            <div class="feature-split">
+              <div class="feature-main">
+                <div class="feature-icon tile-indigo" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4L12 3Z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></svg>
+                </div>
+                <h3>中文 AGENTS 提示词模板</h3>
+                <p>启动器与活动会话共用一套中文工程规范模板。<code>Alt+J</code> 打开模板浮层，点击即粘贴到当前 CLI 对话，<strong>不会自动回车</strong>，<code>Esc</code> 随时关闭。</p>
+              </div>
+              <div class="template-list" aria-hidden="true">
+                <div class="template-item"><span class="tpl-dot d1"></span>极速轻量<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></div>
+                <div class="template-item"><span class="tpl-dot d2"></span>原生重写<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></div>
+                <div class="template-item"><span class="tpl-dot d3"></span>精简去冗<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></div>
+                <div class="template-item"><span class="tpl-dot d4"></span>视觉打磨<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></div>
+                <div class="template-item"><span class="tpl-dot d5"></span>实测验收<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon tile-pink" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="8.5" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.2" fill="currentColor" stroke="none"/><path d="M8 15c1.2 1.2 2.5 1.8 4 1.8s2.8-.6 4-1.8"/></svg>
+            </div>
+            <h3>主题、紧凑度与品牌同步</h3>
+            <p>12 套浅 / 深 Ghostty 配色成对切换；密度滑块（1%–100%）实时联动侧栏、卡片与工具栏；艺术字、任务栏与 Dock 图标随主题同步。</p>
+            <div class="theme-strip" aria-hidden="true">
+              <span class="sw sw-1"></span><span class="sw sw-2"></span><span class="sw sw-3"></span><span class="sw sw-4"></span><span class="sw sw-5"></span><span class="sw sw-6"></span>
+              <span class="density-mock"><i></i></span>
+            </div>
+          </article>
+
+          <article class="feature-card span-3 reveal">
+            <div class="feature-split split-wide">
+              <div class="feature-main">
+                <div class="feature-icon tile-sky" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+                </div>
+                <h3>100% 无损 CLI 按键透传 + <span class="nowrap">安全外部目录</span></h3>
+                <p><code>Ctrl+*</code>、<code>Esc</code>、<code>Tab</code> 全部直接送给终端内的 Agent；Qcin 自身只使用 <code>Alt+*</code>（macOS 同时支持 ⌘）与原生鼠标 / 菜单交互。外部项目仅记录引用，删除会话只移除 <code>~/QcinSpace</code> 内的元数据指针，<strong>绝不删除项目文件</strong>。</p>
+              </div>
+              <div class="keyflow" aria-hidden="true">
+                <div class="keyflow-keys"><kbd>Ctrl</kbd><kbd>Esc</kbd><kbd>Tab</kbd><span class="keyflow-arrow">→</span><span class="keyflow-target">Agent CLI</span></div>
+                <div class="keyflow-note"><span class="dot-safe"></span>外部目录：仅引用元数据，不触碰项目文件</div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section showcase" id="showcase">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">界面预览</span>
+          <h2>原生 GPU 绘制的每一个像素</h2>
+          <p>点击右上角的太阳 / 月亮切换主题，界面截图会随浅色与深色自动更换。</p>
+        </div>
+
+        <div class="showcase-row reveal">
+          <div class="showcase-copy">
+            <h3>启动器 · 一屏开启会话</h3>
+            <p class="lead">项目名、目录挂载与 Agent 选择集成在一张自适应启动卡片里，输入即开始。</p>
+            <ul class="bullet-list">
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text">内嵌 Pi / Claude / Codex / OpenCode 官方 Logo 与 Harness 配置</span></li>
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text">模板草稿自动追加到输入框，点击或 <code>Ctrl+↵</code> <span class="nowrap">直接启动</span></span></li>
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text">12 套浅 / 深主题成对切换，启动卡片跟随玻璃材质自适应</span></li>
+            </ul>
+            <div class="key-row"><kbd>Alt</kbd><kbd>N</kbd><span class="key-desc">新建草稿</span><kbd>Ctrl</kbd><kbd>↵</kbd><span class="key-desc">启动会话</span></div>
+          </div>
+          <div class="showcase-media">
+            <figure class="shot-frame">
+              <img class="theme-img" src="screenshot.png" data-light-src="screenshot.png" data-dark-src="screenshot-dark.png" alt="Qcin GUI 启动器浅色与深色主题界面" width="1280" height="820" loading="lazy">
+              <figcaption class="shot-caption"><span class="cap-dot"></span>启动器 · Catppuccin Latte / Mocha</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <div class="showcase-row reverse reveal" id="templates">
+          <div class="showcase-copy">
+            <h3>活动会话 · 中文 AGENTS 提示词模板</h3>
+            <p class="lead">在终端会话中随时唤出提示词模板浮层，把工程约束一键粘进对话。</p>
+            <ul class="bullet-list">
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text"><code>Alt+J</code> 打开 / 关闭模板浮层，点击模板即粘贴到当前 CLI 对话</span></li>
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text">插入后不会自动回车，保留<span class="nowrap">检查与编辑空间</span>；<span class="nowrap"><code>Esc</code> 收起</span></span></li>
+              <li><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span class="bullet-text">内置极速轻量、原生重写、精简去冗、视觉打磨、实测验收等模板</span></li>
+            </ul>
+            <div class="key-row"><kbd>Alt</kbd><kbd>J</kbd><span class="key-desc">打开模板</span><kbd>Esc</kbd><span class="key-desc">关闭浮层</span></div>
+          </div>
+          <div class="showcase-media">
+            <figure class="shot-frame light-shot">
+              <img src="screenshot-session.png" alt="Qcin GUI 活动会话界面：终端中运行 Pi Agent，右下角展开中文 AGENTS 提示词模板浮层" width="1280" height="820" loading="lazy">
+              <figcaption class="shot-caption"><span class="cap-dot cap-dot-cyan"></span>活动会话 · 提示词模板浮层</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section shortcuts" aria-labelledby="shortcuts-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">键盘先行</span>
+          <h2 id="shortcuts-title">Qcin 快捷键</h2>
+          <p>Qcin 占用 <code>Alt+*</code>（macOS 同时支持 <code>⌘</code>），<code>Ctrl+*</code>、<code>Esc</code>、<code>Tab</code> 永远透传给终端内的 Agent。</p>
+        </div>
+        <div class="shortcuts-grid">
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>K</kbd><span class="sep">/</span><kbd>P</kbd></span><span class="shortcut-label">命令面板</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>N</kbd></span><span class="shortcut-label">新建会话</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>J</kbd></span><span class="shortcut-label">提示词模板</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>\</kbd></span><span class="shortcut-label">双 Agent 分屏</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>.</kbd></span><span class="shortcut-label">交接对侧输出</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>T</kbd></span><span class="shortcut-label">临时终端</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>F</kbd></span><span class="shortcut-label">历史搜索</span></div>
+          <div class="shortcut reveal"><span class="keys"><kbd>Alt</kbd><kbd>,</kbd></span><span class="shortcut-label">设置</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section start" id="start">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker">快速开始</span>
+          <h2>从源码构建你的原生工作区</h2>
+          <p>需要 Go 1.27.3+ 与至少一个 Coding Agent CLI：<code>pi-pure</code>、<code>claude</code>、<code>codex</code> 或 <code>opencode</code>。</p>
+        </div>
+        <div class="start-grid">
+          <div class="terminal-card reveal">
+            <div class="terminal-head">
+              <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="terminal-title">qcin — zsh</span>
+              <span class="terminal-badge">Go 1.27+</span>
+            </div>
+            <div class="code-group">
+              <div class="code-head">
+                <span>从源码运行</span>
+                <button class="copy-btn" type="button" data-copy="code-run" aria-label="复制从源码运行命令">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span class="copy-label" aria-live="polite">复制</span>
+                </button>
+              </div>
+              <pre id="code-run"><code><span class="c-muted"># 克隆仓库并运行测试</span>
+git clone https://github.com/KFCheems/Qcin.git
+cd Qcin
+go tool mygo vet .
+CGO_ENABLED=0 go test ./...
+go tool mygo build</code></pre>
+            </div>
+            <div class="code-group">
+              <div class="code-head">
+                <span>跨平台打包</span>
+                <button class="copy-btn" type="button" data-copy="code-build" aria-label="复制跨平台打包命令">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span class="copy-label" aria-live="polite">复制</span>
+                </button>
+              </div>
+              <pre id="code-build"><code><span class="c-muted"># 按平台生成原生安装包</span>
+go tool mygo build -platform linux/amd64,linux/arm64
+go tool mygo build -platform darwin/universal
+go tool mygo build -platform windows/amd64</code></pre>
+            </div>
+          </div>
+
+          <aside class="download-card reveal" id="download" aria-labelledby="download-title">
+            <div class="download-head">
+              <span class="download-icon">
+                <img class="theme-img" src="icon.png" data-light-src="icon.png" data-dark-src="icon-dark.png" alt="" width="56" height="56">
+              </span>
+              <div>
+                <h3 id="download-title">下载 Qcin GUI</h3>
+                <p class="version-line"><span class="tag">v0.1.0</span>MIT License · 纯 Go 单二进制</p>
+              </div>
+            </div>
+            <div class="download-actions">
+              <a class="btn btn-primary btn-block" href="https://github.com/KFCheems/Qcin/releases" target="_blank" rel="noopener">
+                前往 GitHub Releases
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+              </a>
+              <a class="btn btn-ghost btn-block" href="https://github.com/KFCheems/Qcin/blob/main/README.md" target="_blank" rel="noopener">
+                阅读 README
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20"/></svg>
+              </a>
+            </div>
+            <ul class="download-notes">
+              <li>推送 <code>v*</code> 标签会触发 GitHub Actions 自动构建 Linux amd64/arm64、macOS 通用包与 Windows amd64 安装包，并上传到 GitHub Release。</li>
+              <li>当前也可直接从源码构建：<code>go tool mygo build</code> 生成当前平台原生应用。</li>
+              <li>旧版 Qcin TUI 完整保留在 <a href="https://github.com/KFCheems/Qcin/tree/legacy/tui">legacy/tui</a> 分支与 <a href="https://github.com/KFCheems/Qcin/tree/legacy-tui-v0.5.28">legacy-tui-v0.5.28</a> 标签，共用同一份 <code>config.toml</code> 与 <code>~/QcinSpace</code> 会话格式。</li>
+            </ul>
+            <div class="req-chips"><span>Go 1.27.3+</span><span>Linux / macOS / Windows</span><span>Vulkan / Metal / Direct3D</span></div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-top">
+      <div class="footer-brand">
+        <img class="theme-img" src="wordmark-light.png" data-light-src="wordmark-light.png" data-dark-src="wordmark-dark.png" alt="Qcin" width="110" height="50">
+        <p>打开即用 · GPU 原生 Coding Agent 工作区</p>
+      </div>
+      <nav class="footer-links" aria-label="页脚链接">
+        <a href="https://github.com/KFCheems/Qcin" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/KFCheems/Qcin/blob/main/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/KFCheems/Qcin/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/KFCheems/Qcin/tree/legacy/tui" target="_blank" rel="noopener">Legacy TUI</a>
+        <a href="https://github.com/KFCheems/Qcin/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </nav>
+    </div>
+    <div class="container footer-bottom">
+      <p>Powered by <a href="https://mygo.run/zh" target="_blank" rel="noopener">MyGo</a> · Terminal core by <a href="https://ghostty.org/" target="_blank" rel="noopener">Ghostty</a> · © 2026 KFCheems · MIT</p>
+      <a class="back-top" href="#top">↑ 回到顶部</a>
+    </div>
+  </footer>
+</body>
+</html>
