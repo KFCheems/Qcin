@@ -107,6 +107,31 @@ func TestHarnessBrandLogosAndStyles(t *testing.T) {
 	}
 }
 
+func TestPromptStarters(t *testing.T) {
+	if len(promptStarters) != 5 {
+		t.Fatalf("expected 5 promptStarters, got %d", len(promptStarters))
+	}
+	seenTints := make(map[[3]uint8]bool)
+	for i, st := range promptStarters {
+		if st.Label == "" || st.Prompt == "" {
+			t.Errorf("promptStarters[%d] missing label or prompt: %+v", i, st)
+		}
+		if st.Icon == nil {
+			t.Errorf("promptStarters[%d] (%q) has nil Icon", i, st.Label)
+		} else if u := st.Icon.Unsupported(); len(u) != 0 {
+			t.Errorf("promptStarters[%d] (%q) has unsupported SVG features: %v", i, st.Label, u)
+		}
+		if !st.Tint.IsSet() {
+			t.Errorf("promptStarters[%d] (%q) missing Tint", i, st.Label)
+		}
+		rgb := [3]uint8{st.Tint.R, st.Tint.G, st.Tint.B}
+		if seenTints[rgb] {
+			t.Errorf("promptStarters[%d] (%q) shares Tint RGB with another starter", i, st.Label)
+		}
+		seenTints[rgb] = true
+	}
+}
+
 func TestGUIPrefsRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "qcin", "gui.json")
 	want := GUIPrefs{Theme: "TokyoNight Day", FontSize: 15, SidebarWidth: 300}
@@ -193,7 +218,7 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 	}
 
 	// 1-click prompt starter chip populates draftPrompt
-	if err := tt.Click("架构评审"); err != nil {
+	if err := tt.Click("极速轻量"); err != nil {
 		t.Fatalf("click prompt starter chip failed: %v", err)
 	}
 	if app.draftPrompt.Peek() == "" {

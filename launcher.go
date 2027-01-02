@@ -17,10 +17,36 @@ type promptStarter struct {
 }
 
 var promptStarters = []promptStarter{
-	{"架构评审", "请先通读项目结构，从架构解耦、性能瓶颈和可维护性给出核心改进建议。", icoLayers, s.Hex("#4F46E5")},
-	{"定位 Bug", "请协助分析并定位当前项目中的异常根因，给出最小且彻底的修复方案。", icoBug, s.Hex("#E11D48")},
-	{"性能优化", "请排查热路径性能与内存开销，优先给出可量化的优化点与实现。", icoGauge, s.Hex("#D97706")},
-	{"编写测试", "请为核心逻辑补齐高覆盖率的单元与边界测试，并运行验证。", icoShieldCheck, s.Hex("#059669")},
+	{
+		"极速轻量",
+		"按极致性能与极简依赖原则审计当前项目：排查热路径 CPU/内存开销、冗余依赖与冷启动瓶颈，给出可量化的轻量化改造方案并直接落地验证。",
+		icoGauge,
+		s.Hex("#D97706"),
+	},
+	{
+		"原生重写",
+		"使用原生编译实现（优先 C `gcc -O2 -s`、Rust 或 Go，不默认用 Python）构建或重写此 CLI/后台服务：保持极少或零外部依赖、极低内存占用，支持按需激活（如 systemd .socket，空闲 0 MB），并编译实测验证。",
+		icoCpu,
+		s.Hex("#0284C7"),
+	},
+	{
+		"精简去冗",
+		"精简当前代码与架构：裁剪过度抽象、冗余样板与非必要框架依赖，保持实现与输出高信噪比、结构直白紧凑，同时确保原有核心行为不回退。",
+		icoScissors,
+		s.Hex("#7C3AED"),
+	},
+	{
+		"视觉打磨",
+		"优化界面信息密度与视觉区分度：用贴切的图标/视觉元素配合关键短文案替代冗长说明，为窗口、容器与按钮建立清晰的色彩层级，并渲染截图实测效果。",
+		icoPalette,
+		s.Hex("#E11D48"),
+	},
+	{
+		"实测验收",
+		"对当前改动执行真实构建、端到端运行与边界测试验收：直接暴露并修复编译、运行、内存或交互缺陷，给出实测命令与客观结果，不做纸面假设。",
+		icoShieldCheck,
+		s.Hex("#059669"),
+	},
 }
 
 func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]string]) {
@@ -474,14 +500,14 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									s.LetterSpacing(0.5),
 									s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textSecondary) }),
 								)
-								ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(5), s.Wrap(true)).Children(func() {
 									for _, st := range promptStarters {
 										item := st
 										ui.ButtonBase().
-											Tooltip("填入模板：" + item.Label).
+											Tooltip(item.Prompt).
 											Style(
 												s.Height(26),
-												s.Padding(0, 10),
+												s.Padding(0, 9),
 												s.Radius(999),
 												s.Align(s.Center),
 												s.BorderWidth(1),
@@ -491,6 +517,14 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 												s.Pressed(s.Scale(0.97), s.Y(0)),
 												s.Dynamic(func() s.Attr {
 													p := a.pal()
+													if a.draftPrompt.Get() == item.Prompt {
+														return s.Of(
+															s.Background(item.Tint.Alpha(0.19)),
+															s.BorderColor(item.Tint.Alpha(0.65)),
+															s.TextColor(item.Tint),
+															s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: item.Tint.Alpha(0.20)}),
+														)
+													}
 													return s.Of(
 														s.Background(item.Tint.Alpha(0.10)),
 														s.BorderColor(item.Tint.Alpha(0.28)),
@@ -504,7 +538,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 												a.draftPrompt.Set(item.Prompt)
 											}).
 											Children(func() {
-												ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+												ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 													ui.Icon(item.Icon).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 													ui.Text(item.Label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
 												})
