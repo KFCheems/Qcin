@@ -2002,6 +2002,8 @@ pub struct RenderState<'a> {
     pub header_urgent_hovered: bool,
     pub header_diff_hovered: bool,
     pub header_queue_hovered: bool,
+    pub header_profile_hovered: bool,
+    pub active_profile: Option<&'a str>,
     pub dormant_wake_hovered: bool,
     pub split_session: Option<usize>,
     pub split_focus_secondary: bool,
@@ -2271,6 +2273,7 @@ pub struct LayoutAreas {
     pub sidebar_help_btn: Rect,
     pub main_pane: Rect,
     pub header_toggle_btn: Rect,
+    pub header_profile_btn: Rect,
     pub header_queue_btn: Rect,
     pub header_diff_btn: Rect,
     pub header_urgent_btn: Rect,
@@ -2477,6 +2480,7 @@ pub fn compute_layout(
         sidebar_help_btn,
         main_pane,
         header_toggle_btn,
+        header_profile_btn: Rect::default(),
         header_queue_btn,
         header_diff_btn,
         header_urgent_btn,
@@ -3738,6 +3742,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                         !state.split_focus_secondary,
                     );
                     areas.header_toggle_btn = left_areas.header_toggle_btn;
+                    areas.header_profile_btn = left_areas.header_profile_btn;
                     areas.header_queue_btn = left_areas.header_queue_btn;
                     areas.header_diff_btn = left_areas.header_diff_btn;
                     areas.header_urgent_btn = left_areas.header_urgent_btn;
@@ -4114,6 +4119,7 @@ pub fn draw(frame: &mut Frame, state: &RenderState) -> LayoutAreas {
                 frame,
                 query,
                 state.profiles,
+                state.active_profile,
                 *selected,
                 *scroll,
                 *saving,
@@ -5579,6 +5585,7 @@ fn draw_session(
     };
 
     // Reset header action buttons and pack ONLY visible buttons cleanly from right to left
+    areas.header_profile_btn = Rect::default();
     areas.header_queue_btn = Rect::default();
     areas.header_diff_btn = Rect::default();
     areas.header_urgent_btn = Rect::default();
@@ -5626,6 +5633,13 @@ fn draw_session(
             unicode_width::UnicodeWidthStr::width(format!(" ⏳{cnt} ").as_str()).max(6) as u16;
         if let Some(r) = alloc_btn(&mut right_x, lbl_w) {
             areas.header_queue_btn = r;
+        }
+    }
+    if let Some(prof) = state.active_profile {
+        let (_, cw) = truncate_display_width(prof, 12);
+        let lbl_w = (cw as u16).saturating_add(4).clamp(6, 16);
+        if let Some(r) = alloc_btn(&mut right_x, lbl_w) {
+            areas.header_profile_btn = r;
         }
     }
 
@@ -5739,6 +5753,28 @@ fn draw_session(
                         .add_modifier(Modifier::BOLD),
                 ))),
                 areas.header_queue_btn,
+            );
+        }
+    }
+
+    if areas.header_profile_btn.width >= 6 {
+        if let Some(prof) = state.active_profile {
+            let max_name = (areas.header_profile_btn.width as usize).saturating_sub(4);
+            let (clipped, _) = truncate_display_width(prof, max_name.max(1));
+            let (p_fg, p_bg) = if state.header_profile_hovered {
+                (pal().fg_on_accent(), pal().accent_cyan)
+            } else {
+                (pal().accent_violet, pal().bg_selected)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" ◈ {clipped} "),
+                    Style::default()
+                        .fg(p_fg)
+                        .bg(p_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                areas.header_profile_btn,
             );
         }
     }
@@ -9223,6 +9259,7 @@ fn draw_workspace_profiles_modal(
     frame: &mut Frame,
     query: &str,
     profiles: &[WorkspaceProfile],
+    active_profile: Option<&str>,
     selected: usize,
     scroll: usize,
     saving: bool,
@@ -9237,7 +9274,7 @@ fn draw_workspace_profiles_modal(
         " ◈ 保存当前工作区阵型快照 · Enter 确认保存 · Esc 取消 ".to_string()
     } else {
         format!(
-            " ◈ 工作区多 Agent 阵型快照 ({}/{}) · Enter 还原 · Alt+S 保存当前 · Alt+U 覆盖 · Del 删除 · Esc 关闭 ",
+            " ◈ 工作区多 Agent 阵型快照 ({}/{}) · Enter/再点还原 · Alt+S 保存 · Alt+U 覆盖 · Del 删除 · Esc 关闭 ",
             filtered.len(),
             profiles.len()
         )
@@ -9310,6 +9347,8 @@ fn draw_workspace_profiles_modal(
     } else {
         for (row_idx, (_, p)) in filtered.iter().enumerate().skip(scroll).take(list_h) {
             let is_sel = row_idx == selected;
+            let is_active = active_profile
+                .is_some_and(|a| a.eq_ignore_ascii_case(&p.name));
             let bg = if is_sel {
                 pal().bg_selected
             } else {
@@ -9318,11 +9357,23 @@ fn draw_workspace_profiles_modal(
             let split_tag = if p.split_session.is_some() { " ⇄" } else { "" };
             let count_tag = format!(" {}会话{}", p.sessions.len(), split_tag);
             let count_w = truncate_display_width(&count_tag, usize::MAX).1;
-            let (name_s, _) = truncate_display_width(&p.name, lw.saturating_sub(count_w + 4));
+            let (name_s, _) = truncate_display_width(&p.name, lw.saturating_sub(count_w + 5));
             list_lines.push(Line::from(vec![
                 Span::styled(
-                    if is_sel { " ▶ " } else { "   " },
-                    Style::default().fg(pal().accent_cyan).bg(bg),
+                    if is_sel {
+                        " ▶ "
+                    } else if is_active {
+                        " ● "
+                    } else {
+                        "   "
+                    },
+                    Style::default()
+                        .fg(if is_active {
+                            pal().status_working
+                        } else {
+                            pal().accent_cyan
+                        })
+                        .bg(bg),
                 ),
                 Span::styled(
                     name_s,

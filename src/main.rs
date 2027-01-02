@@ -13,9 +13,9 @@ mod ui;
 mod updater;
 
 use config::{
-    delete_workspace_profile, filter_workspace_profiles, load_workspace_profiles_from,
-    save_workspace_profiles_to, upsert_workspace_profile, ProfileSessionEntry, UiLayoutState,
-    WorkspaceProfile,
+    delete_workspace_profile, filter_workspace_profiles, find_workspace_profile,
+    load_workspace_profiles_from, save_workspace_profiles_to, upsert_workspace_profile,
+    ProfileLookup, ProfileSessionEntry, UiLayoutState, WorkspaceProfile,
     create_diy_theme_template, cycle_theme_id, file_stamp, format_short_path, next_banner_preset,
     next_wallpaper_opacity, next_wallpaper_preset, normalize_theme_id, prev_banner_preset,
     prev_wallpaper_preset, themes_dir_stamp, CustomThemeConfig, FileStamp, NamingMode,
@@ -342,6 +342,8 @@ struct App {
     header_urgent_hovered: bool,
     header_diff_hovered: bool,
     header_queue_hovered: bool,
+    header_profile_hovered: bool,
+    active_profile: Option<String>,
     dormant_wake_hovered: bool,
     split_session: Option<String>,
     split_focus_secondary: bool,
@@ -454,6 +456,8 @@ impl App {
             header_urgent_hovered: false,
             header_diff_hovered: false,
             header_queue_hovered: false,
+            header_profile_hovered: false,
+            active_profile: None,
             dormant_wake_hovered: false,
             split_session: None,
             split_focus_secondary: false,
@@ -561,9 +565,13 @@ impl App {
     }
 
     fn open_profiles_modal(&mut self) {
+        self.open_profiles_modal_with_query(String::new());
+    }
+
+    fn open_profiles_modal_with_query(&mut self, query: String) {
         self.profiles = load_workspace_profiles_from(&QcinConfig::profiles_path());
         self.modal = ModalState::WorkspaceProfiles {
-            query: String::new(),
+            query,
             selected: 0,
             scroll: 0,
             saving: false,
@@ -573,6 +581,11 @@ impl App {
     }
 
     fn default_profile_name(&self) -> String {
+        if let Some(ref active) = self.active_profile {
+            if !active.trim().is_empty() {
+                return active.clone();
+            }
+        }
         if let Some(idx) = self.active_session_index() {
             if let Some(s) = self.sessions.get(idx) {
                 let t = s.meta.display_title().trim();
@@ -634,6 +647,7 @@ impl App {
             self.set_toast(format!("保存阵型快照失败: {e}"));
             return false;
         }
+        self.active_profile = Some(saved_name.clone());
         self.set_toast(if replaced {
             format!("◈ 已覆盖更新阵型「{saved_name}」（{count} 个会话）")
         } else {
@@ -768,6 +782,7 @@ impl App {
         } else {
             ""
         };
+        self.active_profile = Some(profile.name.clone());
         self.set_toast(format!(
             "◈ 已还原阵型「{}」：{total} 个会话就绪{split_note}{skip_note}",
             profile.name
@@ -776,6 +791,13 @@ impl App {
 
     fn delete_workspace_profile_by_name(&mut self, name: &str) {
         if delete_workspace_profile(&mut self.profiles, name) {
+            if self
+                .active_profile
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(name))
+            {
+                self.active_profile = None;
+            }
             let _ = save_workspace_profiles_to(&QcinConfig::profiles_path(), &self.profiles);
             self.set_toast(format!("已删除阵型快照「{name}」"));
         }
@@ -7116,14 +7138,22 @@ impl App {
                         let row = (mouse.row - r.list.y) as usize;
                         let idx = scroll + row;
                         if idx < len {
-                            self.modal = ModalState::WorkspaceProfiles {
-                                query,
-                                selected: idx,
-                                scroll,
-                                saving,
-                                draft_name,
-                                hover_target,
-                            };
+                            if idx == selected {
+                                if let Some(p) = filtered.get(idx) {
+                                    let cloned = p.clone();
+                                    self.modal = ModalState::None;
+                                    self.apply_workspace_profile(&cloned);
+                                }
+                            } else {
+                                self.modal = ModalState::WorkspaceProfiles {
+                                    query,
+                                    selected: idx,
+                                    scroll,
+                                    saving,
+                                    draft_name,
+                                    hover_target,
+                                };
+                            }
                         }
                     }
                 }
@@ -9111,6 +9141,12 @@ impl App {
                     return;
                 }
                 if let ActiveView::Session(idx) = self.active_view {
+                    if self.active_profile.is_some()
+                        && in_rect(self.last_areas.header_profile_btn, mouse.column, mouse.row)
+                    {
+                        self.open_profiles_modal();
+                        return;
+                    }
                     if in_rect(self.last_areas.header_queue_btn, mouse.column, mouse.row) {
                         let has_q = self
                             .sessions
@@ -9423,6 +9459,9 @@ impl App {
                     .map(|s| self.prompt_queues.pending_count(&s.meta.name) > 0)
                     .unwrap_or(false)
                     && in_rect(self.last_areas.header_queue_btn, mouse.column, mouse.row);
+                self.header_profile_hovered = matches!(self.active_view, ActiveView::Session(_))
+                    && self.active_profile.is_some()
+                    && in_rect(self.last_areas.header_profile_btn, mouse.column, mouse.row);
                 self.split_relay_hovered = self.split_session_index().is_some()
                     && in_rect(self.last_areas.split_relay_btn, mouse.column, mouse.row);
                 self.split_close_hovered = self.split_session_index().is_some()
@@ -10203,6 +10242,61 @@ fn run_cli_wallpaper(args: &[String]) -> io::Result<()> {
     }
 }
 
+fn run_cli_profile(args: &[String]) -> io::Result<()> {
+    let path = QcinConfig::profiles_path();
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    match sub {
+        "list" | "ls" => {
+            let profiles = load_workspace_profiles_from(&path);
+            if profiles.is_empty() {
+                println!("尚无已保存的工作区阵型快照（在 Qcin 内按 Alt+0 后按 Alt+S 保存）");
+                return Ok(());
+            }
+            println!("已保存的工作区阵型快照 ({}):", profiles.len());
+            for p in &profiles {
+                let split_str = match p.split_session.as_deref() {
+                    Some(s) => format!(" · ⇄ 分屏:{s} ({}%/{}%)", p.split_ratio_pct, 100u8.saturating_sub(p.split_ratio_pct)),
+                    None => String::new(),
+                };
+                let harnesses: Vec<&str> = p.sessions.iter().map(|s| s.harness.as_str()).collect();
+                println!(
+                    "  ◈ {:<20} {} 会话 [{}]{}",
+                    p.name,
+                    p.sessions.len(),
+                    harnesses.join(", "),
+                    split_str
+                );
+            }
+            println!("\n启动方式: qcin -P <名称或前缀>");
+            Ok(())
+        }
+        "rm" | "del" | "delete" | "remove" => {
+            let Some(target) = args.get(1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: qcin profile rm <名称>",
+                ));
+            };
+            let mut profiles = load_workspace_profiles_from(&path);
+            if delete_workspace_profile(&mut profiles, target) {
+                save_workspace_profiles_to(&path, &profiles)
+                    .map_err(io::Error::other)?;
+                println!("已删除工作区阵型快照: {target}");
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("未找到阵型快照: {target}"),
+                ))
+            }
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("未知 profile 子命令: {other}（支持: list | rm <name>）"),
+        )),
+    }
+}
+
 fn main() -> io::Result<()> {
     updater::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -10234,6 +10328,9 @@ fn main() -> io::Result<()> {
                 print!("{}", changelog::format_cli_changelog(ver_arg, show_all));
                 return Ok(());
             }
+            "profile" | "profiles" | "pf" => {
+                return run_cli_profile(&args[1..]);
+            }
             _ => {}
         }
     }
@@ -10249,6 +10346,8 @@ fn main() -> io::Result<()> {
                qcin <prompt>                     Auto-name & launch a new session immediately\n\
                qcin --dir <path> | qcin .        Attach & open an existing project directory\n\
                qcin --import <path|session-id>   Import an existing Pi/Codex/Claude conversation\n\
+               qcin -P, --profile [name]         Launch directly into a saved Workspace Profile (or open picker)\n\
+               qcin profile [list|rm <name>]     List or remove saved Workspace Profiles\n\
                qcin up|u|update [--check|-f]     Self-update to latest GitHub Release (SHA-256 verified)\n\
                qcin install                      Install current binary to PATH (~/.local/bin or LocalAppData)\n\
                qcin theme [list|set <id>|init [name]]   Manage built-in & DIY themes\n\
@@ -10321,6 +10420,8 @@ fn main() -> io::Result<()> {
     let mut cli_dir: Option<PathBuf> = None;
     let mut cli_import: Option<String> = None;
     let mut cli_open_import_modal = false;
+    let mut cli_profile: Option<String> = None;
+    let mut cli_open_profile_modal = false;
     let mut cli_harness: Option<String> = None;
     let mut cli_prompt_parts: Vec<String> = Vec::new();
     let mut i = 0;
@@ -10331,6 +10432,15 @@ fn main() -> io::Result<()> {
                     cli_dir = Some(config::expand_tilde(val));
                     i += 2;
                     continue;
+                }
+            }
+            "--profile" | "-P" => {
+                if let Some(val) = args.get(i + 1).filter(|v| !v.starts_with('-')) {
+                    cli_profile = Some(val.clone());
+                    i += 2;
+                    continue;
+                } else {
+                    cli_open_profile_modal = true;
                 }
             }
             "--import" | "-I" => {
@@ -10378,7 +10488,25 @@ fn main() -> io::Result<()> {
     let cache_path = update_check_cache_path();
     let prev_seen_ver = updater::read_last_seen_version(&cache_path);
     let mut app = App::new(cli_harness.clone());
-    if let Some(ref target) = cli_import {
+    if let Some(ref prof_query) = cli_profile {
+        match find_workspace_profile(&app.profiles, prof_query) {
+            ProfileLookup::Found(p) => {
+                let cloned = p.clone();
+                app.apply_workspace_profile(&cloned);
+            }
+            ProfileLookup::Ambiguous(names) => {
+                let joined = names.join(", ");
+                app.open_profiles_modal_with_query(prof_query.clone());
+                app.set_toast(format!("匹配到多个阵型（{joined}），请选择"));
+            }
+            ProfileLookup::NotFound => {
+                app.open_profiles_modal_with_query(prof_query.clone());
+                app.set_toast(format!("未找到阵型快照「{prof_query}」"));
+            }
+        }
+    } else if cli_open_profile_modal {
+        app.open_profiles_modal();
+    } else if let Some(ref target) = cli_import {
         app.import_from_raw_target(target, cli_harness.as_deref(), cli_dir.as_deref());
     } else if cli_open_import_modal {
         app.open_import_modal();
@@ -10815,6 +10943,8 @@ fn main() -> io::Result<()> {
                     header_urgent_hovered: app.header_urgent_hovered,
                     header_diff_hovered: app.header_diff_hovered,
                     header_queue_hovered: app.header_queue_hovered,
+                    header_profile_hovered: app.header_profile_hovered,
+                    active_profile: app.active_profile.as_deref(),
                     dormant_wake_hovered: app.dormant_wake_hovered,
                     split_session: split_idx,
                     split_focus_secondary: app.split_focus_secondary,

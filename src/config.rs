@@ -1129,6 +1129,40 @@ pub fn delete_workspace_profile(profiles: &mut Vec<WorkspaceProfile>, name: &str
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileLookup<'a> {
+    Found(&'a WorkspaceProfile),
+    Ambiguous(Vec<&'a str>),
+    NotFound,
+}
+
+/// Resolve a workspace profile by exact match, case-insensitive exact match, or unique prefix.
+pub fn find_workspace_profile<'a>(
+    profiles: &'a [WorkspaceProfile],
+    query: &str,
+) -> ProfileLookup<'a> {
+    let q = query.trim();
+    if q.is_empty() {
+        return ProfileLookup::NotFound;
+    }
+    if let Some(p) = profiles.iter().find(|p| p.name == q) {
+        return ProfileLookup::Found(p);
+    }
+    let ql = q.to_ascii_lowercase();
+    if let Some(p) = profiles.iter().find(|p| p.name.to_ascii_lowercase() == ql) {
+        return ProfileLookup::Found(p);
+    }
+    let matches: Vec<&WorkspaceProfile> = profiles
+        .iter()
+        .filter(|p| p.name.to_ascii_lowercase().starts_with(&ql))
+        .collect();
+    match matches.len() {
+        0 => ProfileLookup::NotFound,
+        1 => ProfileLookup::Found(matches[0]),
+        _ => ProfileLookup::Ambiguous(matches.into_iter().map(|p| p.name.as_str()).collect()),
+    }
+}
+
 pub fn filter_workspace_profiles<'a>(
     profiles: &'a [WorkspaceProfile],
     query: &str,
@@ -1480,5 +1514,38 @@ body = "检查所有外部输入校验与路径穿越风险。"
         assert!(load_workspace_profiles_from(&path).is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_workspace_profile_supports_exact_ci_and_unique_prefix() {
+        let mk = |name: &str| WorkspaceProfile {
+            name: name.into(),
+            saved_at: 1,
+            sessions: Vec::new(),
+            active_session: None,
+            split_session: None,
+            split_ratio_pct: 50,
+            sidebar_visible: true,
+            sidebar_width: 28,
+        };
+        let list = vec![mk("Rust-Core"), mk("Rust-GUI"), mk("Web-Stack")];
+        assert!(matches!(
+            find_workspace_profile(&list, "Rust-Core"),
+            ProfileLookup::Found(p) if p.name == "Rust-Core"
+        ));
+        assert!(matches!(
+            find_workspace_profile(&list, "web-stack"),
+            ProfileLookup::Found(p) if p.name == "Web-Stack"
+        ));
+        assert!(matches!(
+            find_workspace_profile(&list, "web"),
+            ProfileLookup::Found(p) if p.name == "Web-Stack"
+        ));
+        assert!(matches!(
+            find_workspace_profile(&list, "rust"),
+            ProfileLookup::Ambiguous(v) if v == vec!["Rust-Core", "Rust-GUI"]
+        ));
+        assert_eq!(find_workspace_profile(&list, "nope"), ProfileLookup::NotFound);
+        assert_eq!(find_workspace_profile(&list, "   "), ProfileLookup::NotFound);
     }
 }
