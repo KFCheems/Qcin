@@ -2,7 +2,7 @@
 
 **Pure-Go GPU-Accelerated Coding Agent Workspace** powered by [MyGo](https://mygo.run/zh) Native UI, Ghostty's `libghostty-vt` terminal emulator, and cross-platform Liquid Glass shaders — zero Electron, zero WebView, zero CGO.
 
-Companion native GUI to [KFCheems/Qcin](https://github.com/KFCheems/Qcin) (pure-Rust TUI), sharing the same `~/.config/qcin/config.toml` and `~/QcinSpace` session metadata.
+The active successor to the original pure-Rust Qcin TUI. It shares the same `qcin/config.toml` and `~/QcinSpace` session metadata; the legacy TUI source is preserved on the `legacy/tui` branch and `legacy-tui-v0.5.28` tag of this repository.
 
 ## Highlights
 
