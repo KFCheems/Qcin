@@ -70,9 +70,6 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 					a.iconButton(icoCommand, "打开命令面板", "命令面板 (Alt+K)", false, s.Color{}, func() {
 						a.openCommandPalette()
 					})
-					a.iconButton(icoSettings, "打开设置", "设置 (Alt+,)", false, s.Color{}, func() {
-						a.openSettings()
-					})
 					a.iconButton(icoKeyboard, "打开快捷键面板", "快捷键面板 (Alt+/)", false, s.Color{}, func() {
 						a.helpOpen.Set(true)
 					})
@@ -363,57 +360,12 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 				s.Justify(s.SpaceBetween),
 				s.Gap(a.scaledF(6)),
 			).Children(func() {
-				ui.ButtonBase().
-					Ref(&themeAnchor).
-					Label("切换主题").
-					Tooltip("选择 Ghostty 配色主题（浅色 / 深色）").
-					Style(
-						s.Height(28),
-						s.Padding(0, 10),
-						s.Radius(999),
-						s.Align(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.BorderWidth(1),
-						ui.Animate(trFast),
-						s.Dynamic(func() s.Attr {
-							p := a.pal()
-							if a.themePopoverOpen.Get() {
-								return s.Of(s.Background(p.card), s.BorderColor(p.accentBorder), s.TextColor(p.text), pillShadowFor(p))
-							}
-							return s.Of(
-								s.Background(p.card.Alpha(0.72)),
-								s.BorderColor(p.border),
-								s.TextColor(p.textSecondary),
-								s.Hover(s.Of(s.Background(p.card), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
-							)
-						}),
-					).
-					OnClick(func() {
-						if !a.themePopoverOpen.Peek() {
-							a.themeTabDark.Set(a.pal().dark)
-						}
-						a.themePopoverOpen.Set(!a.themePopoverOpen.Peek())
-					}).
-					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-							ui.Icon(icoPalette).Style(s.Width(12), s.Height(12), s.NoShrink(true))
-							ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-								for i := 0; i < 4; i++ {
-									idx := i
-									ui.Box().Style(
-										s.Width(7),
-										s.Height(7),
-										s.Radius(999),
-										s.Dynamic(func() s.Attr {
-											sw := paletteSwatches(a.themeName.Get())
-											return s.Of(s.Background(sw[idx]), s.BorderWidth(0.5), s.BorderColor(s.RGBA(128, 128, 128, 0.24)))
-										}),
-									)
-								}
-							})
-							ui.Icon(icoChevronUp).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-						})
+				ui.Row().Style(s.Align(s.Center), s.Gap(a.scaledF(4))).Children(func() {
+					a.iconButton(icoSettings, "打开设置", "设置 (Alt+,)", false, s.Color{}, func() {
+						a.openSettings()
 					})
+					a.themePickerButton(&themeAnchor)
+				})
 
 				ui.Row().Style(
 					s.NoShrink(true),
@@ -466,6 +418,60 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 		})
 
 	a.themePickerPopover(themeAnchor)
+}
+
+func (a *qcinApp) themePickerButton(anchor *ui.Element) {
+	ui.ButtonBase().
+		Ref(anchor).
+		Label("切换主题").
+		Tooltip("选择 Ghostty 配色主题（浅色 / 深色）").
+		Style(
+			s.Height(28),
+			s.Padding(0, 10),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.BorderWidth(1),
+			ui.Animate(trFast),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if a.themePopoverOpen.Get() {
+					return s.Of(s.Background(p.card), s.BorderColor(p.accentBorder), s.TextColor(p.text), pillShadowFor(p))
+				}
+				return s.Of(
+					s.Background(p.card.Alpha(0.72)),
+					s.BorderColor(p.border),
+					s.TextColor(p.textSecondary),
+					s.Hover(s.Of(s.Background(p.card), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+				)
+			}),
+		).
+		OnClick(func() {
+			if !a.themePopoverOpen.Peek() {
+				a.themeTabDark.Set(a.pal().dark)
+			}
+			a.themePopoverOpen.Set(!a.themePopoverOpen.Peek())
+		}).
+		Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+				ui.Icon(icoPalette).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+				ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+					for i := 0; i < 4; i++ {
+						idx := i
+						ui.Box().Style(
+							s.Width(7),
+							s.Height(7),
+							s.Radius(999),
+							s.Dynamic(func() s.Attr {
+								sw := paletteSwatches(a.themeName.Get())
+								return s.Of(s.Background(sw[idx]), s.BorderWidth(0.5), s.BorderColor(s.RGBA(128, 128, 128, 0.24)))
+							}),
+						)
+					}
+				})
+				ui.Icon(icoChevronUp).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+			})
+		})
 }
 
 func (a *qcinApp) sidebarSectionLabel(svg *ui.SVG, label string, count func() int) {
