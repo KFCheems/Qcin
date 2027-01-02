@@ -210,8 +210,13 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 	if !tt.HasText("Qcin") {
 		t.Fatalf("expected brand header, got texts: %q", tt.Texts())
 	}
-	if !tt.HasText("启动 Coding Agent") {
-		t.Fatalf("expected draft launcher CTA, got texts: %q", tt.Texts())
+	if _, ok := tt.AccessNamed("启动会话"); !ok {
+		t.Fatalf("expected accessible launch CTA 启动会话")
+	}
+	for _, label := range []string{"新建会话", "挂载目录", "切换分屏", "临时终端"} {
+		if _, ok := tt.AccessNamed(label); !ok {
+			t.Fatalf("expected accessible icon-only button %q", label)
+		}
 	}
 	if !tt.HasText("beta-proj") {
 		t.Fatalf("expected recent external dir quick chip beta-proj")

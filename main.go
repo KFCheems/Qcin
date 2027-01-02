@@ -793,25 +793,6 @@ func statusColor(p uiPalette, st SessionStatus) s.Color {
 	}
 }
 
-func shortHarnessLabel(h string) string {
-	switch h {
-	case "pi":
-		return "pi"
-	case "claude":
-		return "claude"
-	case "codex":
-		return "codex"
-	case "opencode":
-		return "opencode"
-	default:
-		r := []rune(h)
-		if len(r) > 8 {
-			return string(r[:8])
-		}
-		return h
-	}
-}
-
 // ---------- Reusable Zero-Chrome UI Primitives ----------
 
 func (a *qcinApp) iconButton(svg *ui.SVG, label, tooltip string, active bool, hoverColor s.Color, onClick func()) {
@@ -858,16 +839,13 @@ func (a *qcinApp) iconButton(svg *ui.SVG, label, tooltip string, active bool, ho
 	})
 }
 
-func (a *qcinApp) toolbarButton(svg *ui.SVG, label func() string, tooltip string, active func() bool, highlight func() bool, onClick func()) {
-	a.toolbarButtonTinted(svg, label, tooltip, nil, active, highlight, onClick)
-}
-
-func (a *qcinApp) toolbarButtonTinted(svg *ui.SVG, label func() string, tooltip string, iconTint func(uiPalette) s.Color, active func() bool, highlight func() bool, onClick func()) {
+func (a *qcinApp) toolbarIconButton(svg *ui.SVG, label, tooltip string, iconTint func(uiPalette) s.Color, active func() bool, highlight func() bool, onClick func()) {
 	btn := ui.ButtonBase().
+		Label(label).
 		Style(
+			s.Width(30),
 			s.Height(30),
 			s.NoShrink(true),
-			s.Padding(0, 11),
 			s.Radius(999),
 			s.Cursor(s.CursorPointer),
 			s.Align(s.Center),
@@ -875,7 +853,7 @@ func (a *qcinApp) toolbarButtonTinted(svg *ui.SVG, label func() string, tooltip 
 			s.BorderWidth(1),
 			ui.Animate(trFast),
 			s.Hover(s.Y(-0.5)),
-			s.Pressed(s.Scale(0.97), s.Y(0)),
+			s.Pressed(s.Scale(0.94), s.Y(0)),
 			s.Dynamic(func() s.Attr {
 				p := a.pal()
 				if active != nil && active() {
@@ -894,12 +872,16 @@ func (a *qcinApp) toolbarButtonTinted(svg *ui.SVG, label func() string, tooltip 
 						s.Hover(s.Background(p.greenSoft)),
 					)
 				}
+				ic := p.textSecondary
+				if iconTint != nil {
+					ic = iconTint(p)
+				}
 				return s.Of(
 					s.Background(p.card),
 					s.BorderColor(p.border),
-					s.TextColor(p.textSecondary),
+					s.TextColor(ic),
 					pillShadowFor(p),
-					s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong), s.TextColor(p.text))),
+					s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.borderStrong))),
 					s.Pressed(s.Background(p.pressed)),
 				)
 			}),
@@ -909,17 +891,22 @@ func (a *qcinApp) toolbarButtonTinted(svg *ui.SVG, label func() string, tooltip 
 		btn.Tooltip(tooltip)
 	}
 	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-			if svg != nil {
-				icon := ui.Icon(svg).Style(s.Width(13), s.Height(13), s.NoShrink(true))
-				if iconTint != nil {
-					icon.Style(s.Dynamic(func() s.Attr {
-						return s.TextColor(iconTint(a.pal()))
-					}))
-				}
-			}
-			ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
-		})
+		if svg != nil {
+			ui.Icon(svg).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+		}
+		if highlight != nil {
+			ui.Show(highlight, func() {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Top(3),
+					s.Right(3),
+					s.Width(6),
+					s.Height(6),
+					s.Radius(999),
+					s.Dynamic(func() s.Attr { return s.Background(a.pal().green) }),
+				)
+			})
+		}
 	})
 }
 

@@ -102,49 +102,44 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					)
 				})
 
-				ui.Text(func() string {
-					if act := a.findSession(a.activeID.Get()); act != nil {
-						return act.Title.Get()
-					}
-					return "新建会话"
-				}).Style(
-					s.FontSize(14),
-					s.FontWeight(s.Bold),
-					s.MaxLines(1),
-					s.Ellipsis("…"),
-					s.Overflow(s.Clip),
-					s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
-				)
-
-				// Harness pill with bespoke brand logo for active session
 				ui.Show(func() bool { return a.findSession(a.activeID.Get()) != nil }, func() {
+					ui.Text(func() string {
+						if act := a.findSession(a.activeID.Get()); act != nil {
+							return act.Title.Get()
+						}
+						return ""
+					}).Style(
+						s.FontSize(14),
+						s.FontWeight(s.Bold),
+						s.MaxLines(1),
+						s.Ellipsis("…"),
+						s.Overflow(s.Clip),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+					)
+
+					// Pure circular official brand logo badge for active session
 					ui.Box().Style(
+						s.Width(24),
+						s.Height(24),
 						s.NoShrink(true),
-						s.Padding(2, 9),
 						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
 						s.BorderWidth(1),
 						s.Dynamic(func() s.Attr {
 							if act := a.findSession(a.activeID.Get()); act != nil {
 								b := harnessStyle(a.pal(), act.Harness.Get())
-								return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Primary.Alpha(0.28)), s.TextColor(b.Primary))
+								return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Primary.Alpha(0.28)))
 							}
 							return s.Background(s.Transparent)
 						}),
 					).Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.Image(func() ui.ImageSource {
-								if act := a.findSession(a.activeID.Get()); act != nil {
-									return harnessBrandSVG(act.Harness.Get())
-								}
-								return icoBolt
-							}).Fit(ui.Contain).Style(s.Width(12), s.Height(12), s.NoShrink(true))
-							ui.Text(func() string {
-								if act := a.findSession(a.activeID.Get()); act != nil {
-									return harnessStyle(a.pal(), act.Harness.Get()).DisplayName
-								}
-								return ""
-							}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
-						})
+						ui.Image(func() ui.ImageSource {
+							if act := a.findSession(a.activeID.Get()); act != nil {
+								return harnessBrandSVG(act.Harness.Get())
+							}
+							return icoBolt
+						}).Fit(ui.Contain).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 					})
 				})
 
@@ -226,16 +221,17 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 
 			// Right: Command palette trigger + crisp pill toolbar actions
 			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6)).Children(func() {
-				// Command Palette pill trigger (recessed Spotlight well style)
+				// Compact Command Palette pill trigger (icon + Alt+K keycap)
 				ui.ButtonBase().
 					Label("命令面板").
 					Tooltip("打开命令面板 (Alt+K / Alt+P)").
 					Style(
 						s.Height(30),
 						s.NoShrink(true),
-						s.Padding(0, 9),
+						s.Padding(0, 8),
 						s.Radius(999),
 						s.Align(s.Center),
+						s.Justify(s.Center),
 						s.BorderWidth(1),
 						s.Cursor(s.CursorPointer),
 						ui.Animate(trFast),
@@ -251,22 +247,21 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					).
 					OnClick(func() { a.openCommandPalette() }).
 					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 							ui.Icon(icoSearch).Style(
 								s.Width(12),
 								s.Height(12),
 								s.NoShrink(true),
 								s.Dynamic(func() s.Attr { return s.TextColor(a.pal().accent2) }),
 							)
-							ui.Text("命令").Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
 							a.kbdCap("Alt+K")
 						})
 					})
 
 				ui.Show(func() bool { return a.splitID.Get() != "" }, func() {
-					a.toolbarButtonTinted(
+					a.toolbarIconButton(
 						icoRelay,
-						func() string { return "交接" },
+						"交接输出",
 						"交接对侧终端输出 (Alt+.)",
 						func(p uiPalette) s.Color { return p.accent },
 						nil,
@@ -275,14 +270,9 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					)
 				})
 
-				a.toolbarButtonTinted(
+				a.toolbarIconButton(
 					icoSplit,
-					func() string {
-						if a.splitID.Get() != "" {
-							return "关闭分屏"
-						}
-						return "分屏"
-					},
+					"切换分屏",
 					"切换双 Agent 分屏 (Alt+\\)",
 					func(p uiPalette) s.Color { return p.accent },
 					func() bool { return a.splitID.Get() != "" },
@@ -290,9 +280,9 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					func() { a.toggleSplit(ctx) },
 				)
 
-				a.toolbarButtonTinted(
+				a.toolbarIconButton(
 					icoSearch,
-					func() string { return "搜索" },
+					"搜索终端",
 					"终端历史搜索 (Alt+F)",
 					func(p uiPalette) s.Color { return p.accent2 },
 					func() bool { return a.findOpen.Get() },
@@ -300,17 +290,9 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					func() { a.findOpen.Set(!a.findOpen.Peek()) },
 				)
 
-				a.toolbarButtonTinted(
+				a.toolbarIconButton(
 					icoTerminal,
-					func() string {
-						if a.subshellVisible.Get() {
-							return "收起终端"
-						}
-						if a.subshellTerm.Get() != nil {
-							return "后台终端"
-						}
-						return "Shell"
-					},
+					"临时终端",
 					"唤出 / 保活临时终端 (Alt+T)",
 					func(p uiPalette) s.Color { return p.cyan },
 					func() bool { return a.subshellVisible.Get() },
@@ -319,9 +301,9 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 				)
 
 				ui.Show(func() bool { return a.findSession(a.activeID.Get()) != nil }, func() {
-					a.toolbarButtonTinted(
+					a.toolbarIconButton(
 						icoRefresh,
-						func() string { return "重启" },
+						"重启会话",
 						"重启当前聚焦的 Agent 会话 (Alt+R)",
 						func(p uiPalette) s.Color { return p.cyan },
 						nil,
@@ -340,9 +322,9 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 					}
 					return false
 				}, func() {
-					a.toolbarButtonTinted(
+					a.toolbarIconButton(
 						icoMoon,
-						func() string { return "休眠" },
+						"休眠会话",
 						"休眠当前会话以释放进程",
 						func(p uiPalette) s.Color { return p.amber },
 						nil,
@@ -518,32 +500,27 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 						)
 
 						ui.Box().Style(
+							s.Width(22),
+							s.Height(22),
 							s.NoShrink(true),
-							s.Padding(2, 7),
 							s.Radius(999),
+							s.Align(s.Center),
+							s.Justify(s.Center),
 							s.BorderWidth(1),
 							s.Dynamic(func() s.Attr {
 								if sess := a.findSession(idSig.Get()); sess != nil {
 									b := harnessStyle(a.pal(), sess.Harness.Get())
-									return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Primary.Alpha(0.28)), s.TextColor(b.Primary))
+									return s.Of(s.Background(b.SoftBg), s.BorderColor(b.Primary.Alpha(0.28)))
 								}
 								return s.Background(s.Transparent)
 							}),
 						).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-								ui.Image(func() ui.ImageSource {
-									if sess := a.findSession(idSig.Get()); sess != nil {
-										return harnessBrandSVG(sess.Harness.Get())
-									}
-									return icoBolt
-								}).Fit(ui.Contain).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-								ui.Text(func() string {
-									if sess := a.findSession(idSig.Get()); sess != nil {
-										return harnessStyle(a.pal(), sess.Harness.Get()).DisplayName
-									}
-									return ""
-								}).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.NoWrap(true))
-							})
+							ui.Image(func() ui.ImageSource {
+								if sess := a.findSession(idSig.Get()); sess != nil {
+									return harnessBrandSVG(sess.Harness.Get())
+								}
+								return icoBolt
+							}).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.NoShrink(true))
 						})
 
 						ui.Show(func() bool {
@@ -716,30 +693,17 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 						)
 						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Justify(s.Center)).Children(func() {
 							ui.Box().Style(
-								s.Padding(2, 8),
+								s.Width(22),
+								s.Height(22),
 								s.Radius(999),
+								s.Align(s.Center),
+								s.Justify(s.Center),
 								s.Dynamic(func() s.Attr {
 									p := a.pal()
 									return s.Of(s.Background(p.badgeBg), s.TextColor(p.textMuted))
 								}),
-							).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-									ui.Icon(icoMoon).Style(s.Width(10), s.Height(10))
-									ui.Text("休眠中").Style(s.FontSize(10), s.FontWeight(s.Semibold))
-								})
-							})
-							ui.Box().Style(
-								s.Padding(2, 8),
-								s.Radius(999),
-								s.Dynamic(func() s.Attr {
-									b := harnessStyle(a.pal(), sess.Harness.Get())
-									return s.Of(s.Background(b.SoftBg), s.TextColor(b.Primary))
-								}),
-							).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-									ui.Image(func() ui.ImageSource { return harnessBrandSVG(sess.Harness.Get()) }).Fit(ui.Contain).Style(s.Width(11), s.Height(11), s.NoShrink(true))
-									ui.Text(func() string { return harnessStyle(a.pal(), sess.Harness.Get()).DisplayName }).Style(s.FontSize(10), s.FontWeight(s.Semibold))
-								})
+							).Tooltip("会话休眠中").Children(func() {
+								ui.Icon(icoMoon).Style(s.Width(11), s.Height(11))
 							})
 							ui.Show(func() bool { return sess.GitBranch.Get() != "" }, func() {
 								ui.Row().Style(
@@ -775,16 +739,18 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 
 					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.PaddingTop(6), s.Wrap(true)).Children(func() {
 						ui.ButtonBase().
+							Label("继续会话").
+							Tooltip("唤醒并继续会话").
 							Style(
+								s.Width(64),
 								s.Height(38),
-								s.Padding(0, 18),
 								s.Radius(999),
 								s.Align(s.Center),
 								s.Justify(s.Center),
 								s.Cursor(s.CursorPointer),
 								ui.Animate(trFast),
 								s.Hover(s.Y(-0.8)),
-								s.Pressed(s.Scale(0.98), s.Y(0)),
+								s.Pressed(s.Scale(0.96), s.Y(0)),
 								s.Dynamic(func() s.Attr {
 									p := a.pal()
 									return s.Of(
@@ -800,17 +766,15 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 								}
 							}).
 							Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.Icon(icoPlay).Style(s.Width(13), s.Height(13), s.NoShrink(true))
-									ui.Text("唤醒并继续会话").Style(s.FontSize(12), s.FontWeight(s.Bold), s.NoWrap(true))
-								})
+								ui.Icon(icoPlay).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 							})
 
 						ui.ButtonBase().
+							Label("全新启动").
 							Tooltip("不带 resume 参数启动全新 CLI 进程").
 							Style(
+								s.Width(38),
 								s.Height(38),
-								s.Padding(0, 14),
 								s.Radius(999),
 								s.Align(s.Center),
 								s.Justify(s.Center),
@@ -834,7 +798,7 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 								}
 							}).
 							Children(func() {
-								ui.Text("全新启动").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+								ui.Icon(icoRefresh).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 							})
 					})
 				})
@@ -880,17 +844,17 @@ func (a *qcinApp) subshellDrawerView(ctx *ui.Context) {
 				).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Box().Style(
-							s.Padding(3, 9),
+							s.Width(24),
+							s.Height(24),
 							s.Radius(999),
+							s.Align(s.Center),
+							s.Justify(s.Center),
 							s.Dynamic(func() s.Attr {
 								p := a.pal()
 								return s.Of(s.Background(p.cyanSoft), s.TextColor(p.cyan))
 							}),
-						).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-								ui.Icon(icoTerminal).Style(s.Width(11), s.Height(11))
-								ui.Text("后台终端").Style(s.FontSize(10), s.FontWeight(s.Bold))
-							})
+						).Tooltip("后台临时终端").Children(func() {
+							ui.Icon(icoTerminal).Style(s.Width(12), s.Height(12))
 						})
 						ui.ButtonBase().
 							Tooltip("点击复制终端目录").
@@ -914,13 +878,13 @@ func (a *qcinApp) subshellDrawerView(ctx *ui.Context) {
 					})
 
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						a.toolbarButton(icoSend, func() string { return "注入 Agent" }, "将最新终端输出粘贴至当前 Agent（不自动回车）", func() bool { return true }, nil, func() {
+						a.toolbarIconButton(icoSend, "注入 Agent", "将最新终端输出粘贴至当前 Agent（不自动回车）", func(p uiPalette) s.Color { return p.accent }, func() bool { return true }, nil, func() {
 							a.injectSubshellToAgent()
 						})
-						a.toolbarButton(icoChevronDown, func() string { return "转后台" }, "隐藏终端但保持进程运行 (Alt+T)", nil, nil, func() {
+						a.toolbarIconButton(icoChevronDown, "转后台", "隐藏终端但保持进程运行 (Alt+T)", nil, nil, nil, func() {
 							a.toggleSubshell(ctx)
 						})
-						a.toolbarButton(icoClose, func() string { return "结束" }, "终止临时终端进程", nil, nil, func() {
+						a.toolbarIconButton(icoClose, "结束终端", "终止临时终端进程", func(p uiPalette) s.Color { return p.danger }, nil, nil, func() {
 							a.killSubshell()
 						})
 					})
@@ -1025,7 +989,7 @@ func (a *qcinApp) statusRailView() {
 					})
 				})
 			}, func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Tooltip("Ctrl+* / Esc / Tab 全量透传 CLI · 拖入文件夹即可挂载").Children(func() {
 					ui.Box().Style(
 						s.Width(7),
 						s.Height(7),
@@ -1033,12 +997,20 @@ func (a *qcinApp) statusRailView() {
 						s.Radius(999),
 						s.Dynamic(func() s.Attr { return s.Background(a.pal().green) }),
 					)
-					ui.Text("Ctrl+* / Esc / Tab 全量透传 CLI · 拖入文件夹即可挂载").Style(
-						s.FontSize(11),
-						s.MaxLines(1),
-						s.Ellipsis("…"),
-						s.Overflow(s.Clip),
+					a.kbdCap("Ctrl+*")
+					a.kbdCap("Esc")
+					a.kbdCap("Tab")
+					ui.Icon(icoArrowRight).Style(
+						s.Width(11),
+						s.Height(11),
+						s.NoShrink(true),
 						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+					)
+					ui.Icon(icoTerminal).Style(
+						s.Width(12),
+						s.Height(12),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(a.pal().cyan) }),
 					)
 				})
 			})
@@ -1048,26 +1020,49 @@ func (a *qcinApp) statusRailView() {
 		ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Show(func() bool { return a.splitID.Get() != "" }, func() {
 				ui.Box().Style(
-					s.Padding(3, 9),
+					s.Height(24),
+					s.Padding(0, 8),
 					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.Dynamic(func() s.Attr {
 						p := a.pal()
 						if a.splitFocused.Get() {
-							return s.Of(s.Background(p.cyanSoft), s.TextColor(p.cyan))
+							return s.Of(s.Background(p.cyanSoft), s.BorderWidth(1), s.BorderColor(p.cyan.Alpha(0.35)))
 						}
-						return s.Of(s.Background(p.accentSoft), s.TextColor(p.accentHover))
+						return s.Of(s.Background(p.accentSoft), s.BorderWidth(1), s.BorderColor(p.accentBorder))
 					}),
-				).Children(func() {
-					ui.Text(func() string {
-						if a.splitFocused.Get() {
-							return "右窗格聚焦"
-						}
-						return "左窗格聚焦"
-					}).Style(
-						s.FontSize(10),
-						s.FontWeight(s.Semibold),
-						s.NoWrap(true),
-					)
+				).Tooltip(func() string {
+					return "按 Alt+\\ 切换聚焦窗格"
+				}()).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+						// Left mini-pane
+						ui.Box().Style(
+							s.Width(11),
+							s.Height(10),
+							s.Radius(3),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								if !a.splitFocused.Get() {
+									return s.Background(p.accent)
+								}
+								return s.Background(p.borderStrong.Alpha(0.40))
+							}),
+						)
+						// Right mini-pane
+						ui.Box().Style(
+							s.Width(11),
+							s.Height(10),
+							s.Radius(3),
+							s.Dynamic(func() s.Attr {
+								p := a.pal()
+								if a.splitFocused.Get() {
+									return s.Background(p.cyan)
+								}
+								return s.Background(p.borderStrong.Alpha(0.40))
+							}),
+						)
+					})
 				})
 			})
 

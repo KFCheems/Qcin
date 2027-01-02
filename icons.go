@@ -40,6 +40,7 @@ var (
 	icoKeyboard    = parseIcon(`<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/>`)
 	icoPlay        = parseIcon(`<polygon points="6 3 20 12 6 21 6 3"/>`)
 	icoGitBranch   = parseIcon(`<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>`)
+	icoArrowRight  = parseIcon(`<path d="M5 12h14m-6-6 6 6-6 6"/>`)
 	icoChevronDown = parseIcon(`<path d="m6 9 6 6 6-6"/>`)
 	icoChevronUp   = parseIcon(`<path d="m18 15-6-6-6 6"/>`)
 	icoSend        = parseIcon(`<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>`)
