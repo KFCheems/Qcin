@@ -2,6 +2,8 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
@@ -19,34 +21,63 @@ type promptStarter struct {
 var promptStarters = []promptStarter{
 	{
 		"极速轻量",
-		"按极致性能与极简依赖原则审计当前项目：排查热路径 CPU/内存开销、冗余依赖与冷启动瓶颈，给出可量化的轻量化改造方案并直接落地验证。",
+		"始终把极致性能、轻量设计与最少依赖置于便利之上：审计当前实现的热路径、内存占用与冷启动开销，移除冗余依赖与不必要的开销，给出可量化的轻量化方案并直接实施验证。",
 		icoGauge,
 		s.Hex("#D97706"),
 	},
 	{
 		"原生重写",
-		"使用原生编译实现（优先 C `gcc -O2 -s`、Rust 或 Go，不默认用 Python）构建或重写此 CLI/后台服务：保持极少或零外部依赖、极低内存占用，支持按需激活（如 systemd .socket，空闲 0 MB），并编译实测验证。",
+		"不要默认使用 Python 实现守护进程、服务、CLI 工具或性能敏感组件；优先采用原生编译实现（C `gcc -O2 -s`、Rust、Go），保持极少或零外部依赖与极小内存占用，并尽可能按需激活（例如 `systemd .socket`，空闲 0 MB）。",
 		icoCpu,
 		s.Hex("#0284C7"),
 	},
 	{
 		"精简去冗",
-		"精简当前代码与架构：裁剪过度抽象、冗余样板与非必要框架依赖，保持实现与输出高信噪比、结构直白紧凑，同时确保原有核心行为不回退。",
+		"保持代码、架构、界面与输出简洁且高信噪比：避免臃肿抽象、不必要的框架与重复样板，裁剪冗余实现与说明，同时不破坏原有核心行为。",
 		icoScissors,
 		s.Hex("#7C3AED"),
 	},
 	{
 		"视觉打磨",
-		"优化界面信息密度与视觉区分度：用贴切的图标/视觉元素配合关键短文案替代冗长说明，为窗口、容器与按钮建立清晰的色彩层级，并渲染截图实测效果。",
+		"优化界面呈现：凡是直观可辨之处，直接用自解释的图标或视觉元素替代文字标签与标题；文本确有必要时配合贴切的视觉元素而非解释性文案，并为不同窗口、容器与按钮使用有区分度的颜色来区分元素。",
 		icoPalette,
 		s.Hex("#E11D48"),
 	},
 	{
 		"实测验收",
-		"对当前改动执行真实构建、端到端运行与边界测试验收：直接暴露并修复编译、运行、内存或交互缺陷，给出实测命令与客观结果，不做纸面假设。",
+		"用真实构建与真实运行验证所有改动：直接编译、执行并测试关键路径与边界情况，以实测命令与客观结果为准暴露并修复问题，不做纸面推断或未经运行的假设。",
 		icoShieldCheck,
 		s.Hex("#059669"),
 	},
+}
+
+// appendPromptTemplate appends tmpl to draft separated by a blank line and
+// avoids duplicating a template that is already present.
+func appendPromptTemplate(draft, tmpl string) string {
+	if strings.Contains(draft, tmpl) {
+		return draft
+	}
+	base := strings.TrimRightFunc(draft, unicode.IsSpace)
+	if strings.TrimSpace(base) == "" {
+		return tmpl
+	}
+	return base + "\n\n" + tmpl
+}
+
+// promptPreview returns a single-line truncated preview of a template prompt.
+func promptPreview(text string, maxRunes int) string {
+	line := strings.TrimSpace(text)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if maxRunes <= 0 {
+		return line
+	}
+	r := []rune(line)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes]) + "…"
+	}
+	return line
 }
 
 func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]string]) {
@@ -170,6 +201,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									modeHint = "paste"
 								}
 								ui.ButtonBase().
+									KeepFocus().
 									Label("CLI "+name).
 									Tooltip(hc.Cmd+" · "+modeHint).
 									Style(
@@ -312,6 +344,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									ui.For(recentDirs, func(d string) string { return d }, func(dir string) {
 										d := dir
 										ui.ButtonBase().
+											KeepFocus().
 											Tooltip(shortPath(d)).
 											Style(
 												s.Height(a.scaledF(22)),
@@ -350,6 +383,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 								for _, st := range promptStarters {
 									item := st
 									ui.ButtonBase().
+										KeepFocus().
 										Label(item.Label).
 										Tooltip(item.Prompt).
 										Style(
@@ -367,7 +401,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 												if p.dark {
 													tint = tint.Mix(s.Hex("#FFFFFF"), 0.30)
 												}
-												if a.draftPrompt.Get() == item.Prompt {
+												if strings.Contains(a.draftPrompt.Get(), item.Prompt) {
 													return s.Of(
 														s.Background(tint.Alpha(0.20)),
 														s.TextColor(tint),
@@ -384,7 +418,7 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 											}),
 										).
 										OnClick(func() {
-											a.draftPrompt.Set(item.Prompt)
+											a.draftPrompt.Set(appendPromptTemplate(a.draftPrompt.Peek(), item.Prompt))
 										}).
 										Children(func() {
 											ui.Icon(item.Icon).Style(s.Width(12), s.Height(12), s.NoShrink(true))
@@ -510,5 +544,204 @@ func (a *qcinApp) shortcutHint(key, label string) {
 			s.FontSize(11),
 			s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
 		)
+	})
+}
+
+func (a *qcinApp) togglePromptMenu() {
+	sess := a.focusedSession()
+	if sess == nil || sess.Term.Peek() == nil {
+		if a.promptMenuOpen.Peek() {
+			a.promptMenuOpen.Set(false)
+		}
+		return
+	}
+	a.promptMenuOpen.Set(!a.promptMenuOpen.Peek())
+}
+
+func (a *qcinApp) insertPromptTemplate(item promptStarter) {
+	a.promptMenuOpen.Set(false)
+	sess := a.focusedSession()
+	if sess == nil {
+		a.notify("未找到聚焦的会话，无法插入模板「" + item.Label + "」")
+		return
+	}
+	term := sess.Term.Peek()
+	if term == nil {
+		a.notify("当前会话终端未运行，无法插入模板「" + item.Label + "」")
+		return
+	}
+	term.Paste(item.Prompt)
+	a.notify("已插入模板「" + item.Label + "」到当前对话（未自动回车）")
+}
+
+func (a *qcinApp) promptMenuTrigger(anchor *ui.Element) {
+	ui.ButtonBase().
+		Ref(anchor).
+		KeepFocus().
+		Label("提示词模板").
+		Tooltip("提示词模板快速插入 (Alt+J)").
+		Style(
+			s.Width(a.scaledF(34)),
+			s.Height(a.scaledF(34)),
+			s.NoShrink(true),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.BorderWidth(1),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(trFast),
+			s.Hover(s.Y(-1)),
+			s.Pressed(s.Scale(0.94), s.Y(0)),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if a.promptMenuOpen.Get() {
+					return s.Of(
+						s.Background(p.accentSoft),
+						s.BorderColor(p.accentBorder),
+						s.TextColor(p.accentHover),
+						pillShadowFor(p),
+					)
+				}
+				return s.Of(
+					s.Background(p.card.Alpha(0.88)),
+					s.BorderColor(p.border),
+					s.TextColor(p.textSecondary),
+					pillShadowFor(p),
+					s.Hover(s.Of(s.Background(p.elevated), s.BorderColor(p.accentBorder), s.TextColor(p.accentHover))),
+				)
+			}),
+		).
+		OnClick(func() { a.promptMenuOpen.Set(!a.promptMenuOpen.Peek()) }).
+		Children(func() {
+			ui.Icon(icoSparkles).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+		})
+}
+
+func (a *qcinApp) promptTemplatePopover(anchor ui.Element) {
+	ui.PopoverBase(anchor, a.promptMenuOpen, func(panel ui.Element) {
+		panel.
+			Label("选择提示词模板").
+			MaterialFunc(func() ui.Material {
+				p := a.pal()
+				return glass.Glass{Style: glass.Regular, Clarity: 0.28, Tint: p.modalGlassTint}
+			}).
+			Style(
+				s.Width(340),
+				s.Padding(8),
+				s.Radius(20),
+				s.Gap(3),
+				s.BorderWidth(1),
+				ui.Animate(trPopover),
+				s.Enter(s.Opacity(0), s.Scale(0.95), s.Y(6)),
+				s.Exit(s.Opacity(0), s.Scale(0.96), s.Y(4)),
+				s.Dynamic(func() s.Attr {
+					p := a.pal()
+					return s.Of(
+						modalShadowFor(p),
+						ui.BorderGradient(ui.LinearGradient{From: p.borderTopLight, To: p.borderStrong, Angle: 180}),
+					)
+				}),
+			).
+			Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8, 5, 8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icoSparkles).Style(
+							s.Width(12),
+							s.Height(12),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().accentHover) }),
+						)
+						ui.Text("提示词模板").Style(
+							s.FontSize(10),
+							s.FontWeight(s.Bold),
+							s.LetterSpacing(0.5),
+							s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+						)
+					})
+					a.kbdCap("Alt+J")
+				})
+
+				ui.ScrollView().Style(
+					s.Width(s.Fill),
+					s.MinHeight(0),
+					s.MaxHeight(288),
+				).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						for _, st := range promptStarters {
+							item := st
+							ui.ButtonBase().
+								KeepFocus().
+								Label("模板 "+item.Label).
+								Tooltip(item.Prompt).
+								Style(
+									s.Width(s.Fill),
+									s.Justify(s.Start),
+									s.Padding(7, 8),
+									s.Radius(14),
+									s.Gap(9),
+									s.BorderWidth(1),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(trFast),
+									s.Pressed(s.Scale(0.99)),
+									s.Dynamic(func() s.Attr {
+										p := a.pal()
+										return s.Of(
+											s.Background(s.Transparent),
+											s.BorderColor(s.Transparent),
+											s.Hover(s.Of(s.Background(p.hover), s.BorderColor(p.border))),
+										)
+									}),
+								).
+								OnClick(func() { a.insertPromptTemplate(item) }).
+								Children(func() {
+									ui.Box().Style(
+										s.Width(28),
+										s.Height(28),
+										s.NoShrink(true),
+										s.Radius(999),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Dynamic(func() s.Attr {
+											p := a.pal()
+											tint := item.Tint
+											if p.dark {
+												tint = tint.Mix(s.Hex("#FFFFFF"), 0.30)
+											}
+											return s.Of(s.Background(tint.Alpha(0.16)), s.TextColor(tint))
+										}),
+									).Children(func() {
+										ui.Icon(item.Icon).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+									})
+
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Text(item.Label).Style(
+											s.FontSize(12),
+											s.FontWeight(s.Semibold),
+											s.NoWrap(true),
+											s.Dynamic(func() s.Attr { return s.TextColor(a.pal().text) }),
+										)
+										ui.Text(promptPreview(item.Prompt, 26)).Style(
+											s.FontSize(10),
+											s.MaxLines(1),
+											s.Ellipsis("…"),
+											s.Overflow(s.Clip),
+											s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+										)
+									})
+
+									ui.Icon(icoArrowRight).Style(
+										s.Width(12),
+										s.Height(12),
+										s.NoShrink(true),
+										s.Dynamic(func() s.Attr { return s.TextColor(a.pal().textMuted) }),
+									)
+								})
+						}
+					})
+				})
+			})
+	}, ui.Placement{
+		Side:   ui.SideTop,
+		Align:  s.End,
+		Offset: 8,
 	})
 }

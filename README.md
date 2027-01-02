@@ -37,6 +37,7 @@
 - **项目组与智能项目图标**：自动识别 Git 仓库并把同一项目的会话归组；参考 OpenCode 的图标发现顺序，支持 `resources/icon.png`、`favicon.*`、`apple-touch-icon.png`、`.icns`、`.ico`、`AppIcon.appiconset`、Icon Composer 及项目同名 Logo，缺失时生成主题色字母磁贴。
 - **双 Agent 并排分屏**：`Alt+\` 开启左右分屏，`Alt+.` 一键把对侧最新终端输出交接给当前 Agent，支持多窗口焦点切换。
 - **常驻后台临时终端**：`Alt+T` 唤出可折叠的底部 Shell 抽屉，隐藏后进程保持后台运行，随时唤回或注入 Agent。
+- **提示词模板一键插入**：启动器模板会追加到草稿；活动会话右下角或 `Alt+J` 可打开模板浮层，点击即粘贴到当前 CLI 对话（不自动回车）。
 - **浅色 / 深色主题**：12 套 Ghostty 配色成对切换（Catppuccin Latte/Mocha、Claude Light/Dark、Rose Pine Dawn/Rose Pine、TokyoNight Day/TokyoNight、Apple System Colors Light/Dark、Nord Light/Nord），窗口、任务栏、Dock、品牌艺术字与 OpenCode 图标同步适配。
 - **壁纸、字体与紧凑度可调**：启动卡片按内容自适应；设置面板支持终端字号与「界面紧凑度」滑块（1%–100%），实时联动侧栏、项目组、会话行、启动卡片与工作区工具栏，并持久化保存。
 - **100% 无损 CLI 按键透传**：`Ctrl+*`、`Esc`、`Tab` 全部直接送给 Pi / Claude / Codex / OpenCode；Qcin 自身使用 `Alt+*`（macOS 同时支持 `⌘`）与原生鼠标/菜单交互。
@@ -98,6 +99,7 @@ go tool mygo build -platform windows/amd64
 | `Alt+[` / `Alt+]` | 切换分屏左右窗格焦点 |
 | `Alt+.` | 将分屏对侧最新终端输出交接给当前 Agent |
 | `Alt+T` | 唤出 / 后台保活临时终端 |
+| `Alt+J` | 打开 / 关闭提示词模板快速插入 |
 | `Alt+F` | 搜索当前终端历史 |
 | `Alt+R` | 重启当前聚焦的 Agent 会话 |
 | `Alt+=` / `Alt+-` / `Alt+0` | 放大 / 缩小 / 重置终端字号 |

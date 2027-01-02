@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -317,6 +318,364 @@ func TestPromptStarters(t *testing.T) {
 			t.Errorf("promptStarters[%d] (%q) shares Tint RGB with another starter", i, st.Label)
 		}
 		seenTints[rgb] = true
+	}
+}
+
+func TestPromptTemplateLauncherAppendAndFocus(t *testing.T) {
+	cfg := defaultQcinConfig()
+	cfg.WorkspaceDir = t.TempDir()
+	app := newQcinApp(cfg)
+	ext := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{
+		Name: "beta", Title: "Beta Agent", Harness: "claude",
+		CustomPath: "/tmp/beta-proj", LastActiveAt: time.Now().Unix() - 10,
+	})
+	app.sessions.Set([]*Session{ext})
+
+	tt := ui.NewTester(app.view, 1280, 820)
+
+	if err := tt.Focus("启动会话"); err != nil {
+		t.Fatalf("focus launch button failed: %v", err)
+	}
+
+	// Harness selector and recent directory chips keep keyboard focus too.
+	if err := tt.Click("CLI claude"); err != nil {
+		t.Fatalf("click harness selector failed: %v", err)
+	}
+	if !tt.Focused("启动会话") {
+		t.Fatal("harness selector click stole keyboard focus")
+	}
+	if err := tt.Click("beta-proj"); err != nil {
+		t.Fatalf("click recent directory chip failed: %v", err)
+	}
+	if app.draftDir.Peek() != "/tmp/beta-proj" {
+		t.Fatalf("expected recent directory selected, got %q", app.draftDir.Peek())
+	}
+	if !tt.Focused("启动会话") {
+		t.Fatal("recent directory chip click stole keyboard focus")
+	}
+
+	// One click populates an empty draft.
+	if err := tt.Click("极速轻量"); err != nil {
+		t.Fatalf("click first prompt starter failed: %v", err)
+	}
+	if got := app.draftPrompt.Peek(); got != promptStarters[0].Prompt {
+		t.Fatalf("expected first template in empty draft, got %q", got)
+	}
+	if !tt.Focused("启动会话") {
+		t.Fatal("prompt starter click stole keyboard focus")
+	}
+
+	// Another click appends with a blank line instead of replacing.
+	if err := tt.Click("原生重写"); err != nil {
+		t.Fatalf("click second prompt starter failed: %v", err)
+	}
+	want := promptStarters[0].Prompt + "\n\n" + promptStarters[1].Prompt
+	if got := app.draftPrompt.Peek(); got != want {
+		t.Fatalf("expected appended prompt, got %q want %q", got, want)
+	}
+
+	// Clicking an already-inserted template does not duplicate it.
+	if err := tt.Click("极速轻量"); err != nil {
+		t.Fatalf("click duplicate prompt starter failed: %v", err)
+	}
+	if got := app.draftPrompt.Peek(); got != want {
+		t.Fatalf("duplicate template changed draft: got %q want %q", got, want)
+	}
+
+	// Existing user draft text is preserved and extended.
+	app.draftPrompt.Set("保留草稿")
+	tt.Frame()
+	if err := tt.Click("精简去冗"); err != nil {
+		t.Fatalf("click prompt starter with existing draft failed: %v", err)
+	}
+	want = "保留草稿\n\n" + promptStarters[2].Prompt
+	if got := app.draftPrompt.Peek(); got != want {
+		t.Fatalf("expected appended custom draft, got %q want %q", got, want)
+	}
+	if !tt.Focused("启动会话") {
+		t.Fatal("prompt starter click moved keyboard focus")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestPromptTemplatePopoverHeadlessNilSafe(t *testing.T) {
+	cfg := defaultQcinConfig()
+	cfg.WorkspaceDir = t.TempDir()
+	app := newQcinApp(cfg)
+
+	s1 := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{Name: "alpha", Title: "Alpha Agent", Harness: "pi", LastActiveAt: time.Now().Unix()})
+	app.sessions.Set([]*Session{s1})
+	app.activeID.Set(s1.ID)
+	app.promptMenuOpen.Set(true)
+
+	tt := ui.NewTester(func() {
+		var anchor ui.Element
+		ui.Column().Style(s.Width(200), s.Height(120), s.Gap(8)).Children(func() {
+			ui.ButtonBase().Label("焦点锚点").OnClick(func() {}).Children(func() {
+				ui.Text("…")
+			})
+			app.promptMenuTrigger(&anchor)
+		})
+		app.promptTemplatePopover(anchor)
+	}, 800, 600)
+
+	if err := tt.Focus("焦点锚点"); err != nil {
+		t.Fatalf("focus anchor button failed: %v", err)
+	}
+	for _, st := range promptStarters {
+		if _, ok := tt.AccessNamed("模板 " + st.Label); !ok {
+			t.Fatalf("expected prompt template row %q", "模板 "+st.Label)
+		}
+	}
+	if !tt.HasText(promptPreview(promptStarters[0].Prompt, 26)) {
+		t.Fatalf("expected truncated prompt preview in popover")
+	}
+
+	// No live terminal: click is nil-safe, closes the popover and does not panic.
+	if err := tt.Click("模板 原生重写"); err != nil {
+		t.Fatalf("click prompt template row failed: %v", err)
+	}
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("expected prompt template popover to close after row click")
+	}
+	if !tt.Focused("焦点锚点") {
+		t.Fatal("template row click stole keyboard focus from the previous control")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestPromptMenuClosesOnScopeChange(t *testing.T) {
+	cfg := defaultQcinConfig()
+	cfg.WorkspaceDir = t.TempDir()
+	app := newQcinApp(cfg)
+
+	now := time.Now().Unix()
+	s1 := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{Name: "alpha", Title: "Alpha Agent", Harness: "pi", LastActiveAt: now})
+	s2 := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{Name: "beta", Title: "Beta Agent", Harness: "claude", LastActiveAt: now - 10})
+	app.sessions.Set([]*Session{s1, s2})
+	app.activeID.Set(s1.ID)
+
+	tt := ui.NewTester(app.view, 1280, 820)
+
+	// Dormant session (no live terminal) must not show the floating trigger.
+	if _, ok := tt.AccessNamed("提示词模板"); ok {
+		t.Fatal("dormant session should not expose prompt template trigger")
+	}
+
+	// Alt+J must leave the menu closed for a dormant session without a terminal.
+	tt.Key(ui.Alt, ui.KeyJ)
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("Alt+J should not open prompt menu for a dormant session")
+	}
+
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	app.activeID.Set("")
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when active session goes to launcher")
+	}
+
+	app.activeID.Set(s1.ID)
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	app.activeID.Set(s2.ID)
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when active session switches")
+	}
+
+	app.activeID.Set(s1.ID)
+	app.splitID.Set(s2.ID)
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	app.splitFocused.Set(true)
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when split focus changes")
+	}
+
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	app.splitID.Set("")
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when split closes")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestPromptMenuClosesWhenTerminalGoesDormant(t *testing.T) {
+	cfg := defaultQcinConfig()
+	cfg.WorkspaceDir = t.TempDir()
+	app := newQcinApp(cfg)
+
+	s1 := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{Name: "alpha", Title: "Alpha Agent", Harness: "pi", LastActiveAt: time.Now().Unix()})
+	s1.Term.Set(&terminal.Terminal{})
+	app.sessions.Set([]*Session{s1})
+	app.activeID.Set(s1.ID)
+
+	tt := ui.NewTester(func() {
+		app.watchPromptMenuScope()
+	}, 100, 100)
+
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	if !app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should stay open while focused terminal stays live")
+	}
+
+	s1.Term.Set(nil)
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when focused terminal goes dormant")
+	}
+
+	s1.Term.Set(&terminal.Terminal{})
+	app.promptMenuOpen.Set(true)
+	tt.Frame()
+	s1.Term.Set(&terminal.Terminal{})
+	tt.Frame()
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("prompt menu should close when focused terminal target changes")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestAppShortcutDispatcher(t *testing.T) {
+	cfg := defaultQcinConfig()
+	cfg.WorkspaceDir = t.TempDir()
+	app := newQcinApp(cfg)
+
+	s1 := newSessionFromMeta(cfg.WorkspaceDir, SessionMeta{Name: "alpha", Title: "Alpha Agent", Harness: "pi", LastActiveAt: time.Now().Unix()})
+	s1.Term.Set(&terminal.Terminal{})
+	app.sessions.Set([]*Session{s1})
+	app.activeID.Set(s1.ID)
+
+	if app.handleAppShortcut(ui.Ctrl, ui.KeyJ) {
+		t.Fatal("Ctrl+J must pass through to the CLI")
+	}
+	if app.handleAppShortcut(ui.Alt, ui.KeyZ) {
+		t.Fatal("unrelated Alt+Z must pass through to the CLI")
+	}
+	if app.handleAppShortcut(ui.Alt|ui.Shift, ui.KeyJ) {
+		t.Fatal("Alt+Shift+J must not trigger reserved app shortcut")
+	}
+	if app.handleAppShortcut(0, ui.KeyEscape) {
+		t.Fatal("Escape must pass through when prompt menu is closed")
+	}
+	if app.handleAppShortcut(ui.Ctrl, ui.KeyEscape) {
+		t.Fatal("Ctrl+Escape must pass through to the CLI")
+	}
+	if !app.handleAppShortcut(ui.Alt, ui.KeyJ) {
+		t.Fatal("Alt+J should be handled")
+	}
+	if !app.promptMenuOpen.Peek() {
+		t.Fatal("Alt+J dispatcher should toggle prompt menu")
+	}
+	if app.handleAppShortcut(ui.Ctrl, ui.KeyEscape) {
+		t.Fatal("Ctrl+Escape must not be consumed while prompt menu is open")
+	}
+	if !app.promptMenuOpen.Peek() {
+		t.Fatal("Ctrl+Escape should not close prompt menu")
+	}
+	if !app.handleAppShortcut(0, ui.KeyEscape) {
+		t.Fatal("plain Escape should be consumed while prompt menu is open")
+	}
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("plain Escape should close prompt menu")
+	}
+	if app.handleAppShortcut(0, ui.KeyEscape) {
+		t.Fatal("plain Escape must pass through after prompt menu closes")
+	}
+	if !app.handleAppShortcut(ui.Alt, ui.KeyB) {
+		t.Fatal("Alt+B should be handled")
+	}
+	if app.sidebarOpen.Peek() {
+		t.Fatal("Alt+B dispatcher should toggle sidebar")
+	}
+	if !app.handleAppShortcut(ui.Alt, ui.KeyK) {
+		t.Fatal("Alt+K should be handled")
+	}
+	if !app.cmdOpen.Peek() {
+		t.Fatal("Alt+K dispatcher should open command palette")
+	}
+
+	app.activeID.Set("")
+	app.promptMenuOpen.Set(false)
+	if !app.handleAppShortcut(ui.Alt, ui.KeyJ) {
+		t.Fatal("Alt+J should still be consumed as a reserved shortcut")
+	}
+	if app.promptMenuOpen.Peek() {
+		t.Fatal("Alt+J should be a no-op without an active session")
+	}
+}
+
+func TestAppendPromptTemplate(t *testing.T) {
+	tmpl := promptStarters[0].Prompt
+	other := promptStarters[1].Prompt
+	cases := []struct {
+		name  string
+		draft string
+		tmpl  string
+		want  string
+	}{
+		{"empty", "", tmpl, tmpl},
+		{"whitespace only", " \n\t\n", tmpl, tmpl},
+		{"normal append", "现有草稿", tmpl, "现有草稿\n\n" + tmpl},
+		{"trailing newline trimmed", "保留草稿\n\n", tmpl, "保留草稿\n\n" + tmpl},
+		{"duplicate unchanged", "前缀\n\n" + tmpl + "\n\n", tmpl, "前缀\n\n" + tmpl + "\n\n"},
+		{"different template appended", tmpl, other, tmpl + "\n\n" + other},
+	}
+	for _, tc := range cases {
+		if got := appendPromptTemplate(tc.draft, tc.tmpl); got != tc.want {
+			t.Errorf("%s: appendPromptTemplate(%q, %q) = %q, want %q", tc.name, tc.draft, tc.tmpl, got, tc.want)
+		}
+	}
+}
+
+func TestPromptPreview(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		maxRunes int
+		want     string
+	}{
+		{"first line", "第一行\n第二行", 20, "第一行"},
+		{"leading newlines", "\n\n  实际内容\n后续", 20, "实际内容"},
+		{"cjk emoji boundary", "你好世界😀abc", 5, "你好世界😀…"},
+		{"max zero returns full line", "第一行\n第二行", 0, "第一行"},
+		{"negative max returns full line", "第一行\n第二行", -1, "第一行"},
+		{"trim empty", " \n\t", 20, ""},
+	}
+	for _, tc := range cases {
+		if got := promptPreview(tc.text, tc.maxRunes); got != tc.want {
+			t.Errorf("%s: promptPreview(%q, %d) = %q, want %q", tc.name, tc.text, tc.maxRunes, got, tc.want)
+		}
 	}
 }
 

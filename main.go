@@ -79,6 +79,7 @@ type qcinApp struct {
 	cmdQuery         *ui.Signal[string]
 	cmdIndex         *ui.Signal[int]
 	themePopoverOpen *ui.Signal[bool]
+	promptMenuOpen   *ui.Signal[bool]
 	settingsOpen     *ui.Signal[bool]
 	collapsedProject *ui.Signal[[]string]
 	fileDragHover    *ui.Signal[bool]
@@ -145,6 +146,7 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		cmdQuery:         ui.NewSignal(""),
 		cmdIndex:         ui.NewSignal(0),
 		themePopoverOpen: ui.NewSignal(false),
+		promptMenuOpen:   ui.NewSignal(false),
 		settingsOpen:     ui.NewSignal(false),
 		collapsedProject: ui.NewSignalFunc([]string{}, slices.Equal),
 		fileDragHover:    ui.NewSignal(false),
@@ -399,6 +401,7 @@ func (a *qcinApp) sessionHooks(ctx *ui.Context, initialPrompt string, resume boo
 			})
 			return true
 		},
+		OnKey: a.handleAppShortcut,
 		BuildContextMenu: func(sess *Session, m *ui.Menu) {
 			a.buildSessionMenu(ctx, sess, m)
 		},
@@ -729,6 +732,7 @@ func (a *qcinApp) toggleSubshell(ctx *ui.Context) {
 		ShellIntegration: true,
 		Font:             terminal.Font{Size: a.fontSize.Peek()},
 		Padding:          terminal.Padding{X: 12, Y: 8},
+		OnKey:            a.handleAppShortcut,
 		OnExit: func(_ int) {
 			if ctx == nil {
 				return
@@ -1089,6 +1093,137 @@ func (a *qcinApp) windowControlButton(svg *ui.SVG, label, tooltip string, isMaxT
 	})
 }
 
+// ---------- App shortcuts ----------
+
+var appNumberKeys = []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+
+var appShortcutKeys = []ui.Key{
+	ui.KeyB, ui.KeyN, ui.KeyT, ui.KeyBackslash, ui.KeyF,
+	ui.KeyPeriod, ui.KeyJ, ui.KeySlash, ui.KeyComma,
+	ui.KeyUp, ui.KeyDown, ui.KeyR, ui.KeyK, ui.KeyP,
+	ui.KeyBracketLeft, ui.KeyBracketRight,
+	ui.KeyEqual, ui.KeyMinus, ui.Key0,
+	ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9,
+}
+
+// appShortcutModsMatch accepts only the exact reserved app modifiers, keeping
+// Ctrl+*, Esc, Tab and unknown modifier combos free for the CLI.
+func appShortcutModsMatch(mods ui.Modifiers) bool {
+	if mods == ui.Alt {
+		return true
+	}
+	return runtime.GOOS == "darwin" && mods == ui.Super
+}
+
+// handleAppShortcut is shared by terminal Options.OnKey and window shortcuts so
+// the exact same reserved keys work whether a terminal or the launcher has focus.
+func (a *qcinApp) handleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
+	if mods == 0 && key == ui.KeyEscape {
+		if a.promptMenuOpen.Peek() {
+			a.promptMenuOpen.Set(false)
+			return true
+		}
+		return false
+	}
+	if !appShortcutModsMatch(mods) {
+		return false
+	}
+	return a.dispatchAppShortcut(key)
+}
+
+func (a *qcinApp) dispatchAppShortcut(key ui.Key) bool {
+	ctx := a.uiCtx
+	switch key {
+	case ui.KeyB:
+		a.sidebarOpen.Set(!a.sidebarOpen.Peek())
+	case ui.KeyN:
+		a.activeID.Set("")
+	case ui.KeyT:
+		a.toggleSubshell(ctx)
+	case ui.KeyBackslash:
+		a.toggleSplit(ctx)
+	case ui.KeyF:
+		a.findOpen.Set(!a.findOpen.Peek())
+	case ui.KeyPeriod:
+		a.relaySplitOutput()
+	case ui.KeyJ:
+		a.togglePromptMenu()
+	case ui.KeySlash:
+		a.helpOpen.Set(!a.helpOpen.Peek())
+	case ui.KeyComma:
+		a.toggleSettings()
+	case ui.KeyUp:
+		a.stepSession(ctx, -1)
+	case ui.KeyDown:
+		a.stepSession(ctx, 1)
+	case ui.KeyR:
+		if focused := a.focusedSession(); focused != nil {
+			a.restartSession(ctx, focused)
+		}
+	case ui.KeyK, ui.KeyP:
+		a.openCommandPalette()
+	case ui.KeyBracketLeft:
+		a.focusSplitPane(false)
+	case ui.KeyBracketRight:
+		a.focusSplitPane(true)
+	case ui.KeyEqual:
+		a.adjustFontSize(1)
+	case ui.KeyMinus:
+		a.adjustFontSize(-1)
+	case ui.Key0:
+		a.setFontSize(defaultTermFontSize)
+	case ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9:
+		if idx := slices.Index(appNumberKeys, key); idx >= 0 {
+			a.selectByIndex(ctx, idx)
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+type promptScope struct {
+	activeID     string
+	splitID      string
+	splitFocused bool
+	focusedID    string
+	focusedTerm  *terminal.Terminal
+}
+
+func (a *qcinApp) promptMenuScope() promptScope {
+	activeID := a.activeID.Get()
+	splitID := a.splitID.Get()
+	splitFocused := a.splitFocused.Get()
+	focusedID := activeID
+	if splitID != "" && splitFocused {
+		focusedID = splitID
+	}
+	var focusedTerm *terminal.Terminal
+	if focusedID != "" {
+		for _, sess := range a.sessions.Get() {
+			if sess.ID == focusedID {
+				focusedTerm = sess.Term.Get()
+				break
+			}
+		}
+	}
+	return promptScope{
+		activeID:     activeID,
+		splitID:      splitID,
+		splitFocused: splitFocused,
+		focusedID:    focusedID,
+		focusedTerm:  focusedTerm,
+	}
+}
+
+func (a *qcinApp) watchPromptMenuScope() {
+	ui.Watch(a.promptMenuScope, func(cur, prev promptScope) {
+		if cur != prev {
+			a.promptMenuOpen.Set(false)
+		}
+	})
+}
+
 // ---------- Native GPU View ----------
 
 func (a *qcinApp) view() {
@@ -1111,33 +1246,13 @@ func (a *qcinApp) view() {
 	}
 
 	// Window shortcuts: Qcin strictly uses Alt+* so 100% of Ctrl+*, Esc, Tab pass through to the CLI.
-	bindAppShortcut(ui.KeyB, func() { a.sidebarOpen.Set(!a.sidebarOpen.Peek()) })
-	bindAppShortcut(ui.KeyN, func() { a.activeID.Set("") })
-	bindAppShortcut(ui.KeyT, func() { a.toggleSubshell(ctx) })
-	bindAppShortcut(ui.KeyBackslash, func() { a.toggleSplit(ctx) })
-	bindAppShortcut(ui.KeyF, func() { a.findOpen.Set(!a.findOpen.Peek()) })
-	bindAppShortcut(ui.KeyPeriod, func() { a.relaySplitOutput() })
-	bindAppShortcut(ui.KeySlash, func() { a.helpOpen.Set(!a.helpOpen.Peek()) })
-	bindAppShortcut(ui.KeyComma, func() { a.toggleSettings() })
-	bindAppShortcut(ui.KeyUp, func() { a.stepSession(ctx, -1) })
-	bindAppShortcut(ui.KeyDown, func() { a.stepSession(ctx, 1) })
-	bindAppShortcut(ui.KeyR, func() {
-		if focused := a.focusedSession(); focused != nil {
-			a.restartSession(ctx, focused)
-		}
-	})
-	bindAppShortcut(ui.KeyK, func() { a.openCommandPalette() })
-	bindAppShortcut(ui.KeyP, func() { a.openCommandPalette() })
-	bindAppShortcut(ui.KeyBracketLeft, func() { a.focusSplitPane(false) })
-	bindAppShortcut(ui.KeyBracketRight, func() { a.focusSplitPane(true) })
-	bindAppShortcut(ui.KeyEqual, func() { a.adjustFontSize(1) })
-	bindAppShortcut(ui.KeyMinus, func() { a.adjustFontSize(-1) })
-	bindAppShortcut(ui.Key0, func() { a.setFontSize(defaultTermFontSize) })
-	numKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-	for i, k := range numKeys {
-		idx := i
-		bindAppShortcut(k, func() { a.selectByIndex(ctx, idx) })
+	for _, key := range appShortcutKeys {
+		k := key
+		bindAppShortcut(k, func() { a.dispatchAppShortcut(k) })
 	}
+
+	// Close prompt-template state whenever the active/focused session scope changes.
+	a.watchPromptMenuScope()
 
 	// Reactive FindBar wiring -> active Ghostty terminal search
 	type findScope struct {
@@ -1373,6 +1488,9 @@ func main() {
 					}},
 					{Label: "Toggle Subshell", Accelerator: appMenuAccelerator("Alt+T"), Click: func(*mygo.MenuItem, *mygo.Window) {
 						app.toggleSubshell(app.uiCtx)
+					}},
+					{Label: "Prompt Templates", Accelerator: appMenuAccelerator("Alt+J"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						app.dispatchAppShortcut(ui.KeyJ)
 					}},
 					mygo.Separator(),
 					{Label: "Zoom In", Accelerator: appMenuAccelerator("Alt+="), Click: func(*mygo.MenuItem, *mygo.Window) {

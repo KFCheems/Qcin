@@ -100,6 +100,7 @@ type SessionStartHooks struct {
 	OnAttention      func(sess *Session, reason string)
 	OnSearch         func(sess *Session, st terminal.SearchStatus)
 	OnZoom           func(z terminal.Zoom) bool
+	OnKey            func(mods ui.Modifiers, key ui.Key) bool
 	BuildContextMenu func(sess *Session, m *ui.Menu)
 }
 
@@ -353,6 +354,7 @@ func (s *Session) Start(ctx *ui.Context, hooks SessionStartHooks) error {
 		Font:             terminal.Font{Size: fontSize},
 		Padding:          terminal.Padding{X: 14, Y: 10},
 		MinimumContrast:  1.25,
+		OnKey:            hooks.OnKey,
 		OnTitle: func(title string) {
 			if ctx == nil {
 				return

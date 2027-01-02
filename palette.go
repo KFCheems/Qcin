@@ -133,6 +133,15 @@ func (a *qcinApp) buildCommandEntries(ctx *ui.Context, query string) []cmdEntry 
 			Run:      func() { a.findOpen.Set(true) },
 		},
 		{
+			ID:       "act:prompts",
+			Group:    "操作",
+			Title:    "打开 / 关闭提示词模板",
+			Subtitle: "快速插入中文工程约束模板到当前对话",
+			Shortcut: "Alt+J",
+			Icon:     icoSparkles,
+			Run:      func() { a.togglePromptMenu() },
+		},
+		{
 			ID:       "act:sidebar",
 			Group:    "操作",
 			Title:    "折叠 / 展开左侧边栏",
@@ -1255,6 +1264,7 @@ func (a *qcinApp) helpDialogView() {
 				{"Alt+[ / ]", "在分屏左右窗格间切换焦点"},
 				{"Alt+.", "分屏一键交接对侧 Agent 最新输出"},
 				{"Alt+T", "唤出 / 后台保活临时终端抽屉"},
+				{"Alt+J", "打开 / 关闭提示词模板快速插入"},
 				{"Alt+F", "在当前终端历史中搜索（Ghostty 引擎）"},
 				{"Alt+R", "重启当前聚焦的 Agent 会话"},
 				{"Alt+= / - / 0", "放大 / 缩小 / 重置终端字体大小"},

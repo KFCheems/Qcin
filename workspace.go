@@ -387,7 +387,13 @@ func (a *qcinApp) terminalStageView(ctx *ui.Context) {
 	})
 }
 
+type terminalPromptScope struct {
+	focused bool
+	live    bool
+}
+
 func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSecondary bool) {
+	var termEl ui.Element
 	ui.Column().
 		Style(
 			s.Width(s.Fill),
@@ -583,17 +589,65 @@ func (a *qcinApp) terminalPane(ctx *ui.Context, idSig *ui.Signal[string], isSeco
 			ui.DynamicOn(func() string { return idSig.Get() }, func(id string) {
 				sess := a.findSession(id)
 				if sess == nil {
+					termEl = ui.Element{}
 					return
 				}
 				ui.DynamicOn(func() *terminal.Terminal { return sess.Term.Get() }, func(t *terminal.Terminal) {
 					if t == nil {
+						termEl = ui.Element{}
 						a.dormantSessionCard(ctx, sess)
 						return
 					}
-					terminal.View(t).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
+					termEl = terminal.View(t).
+						OnFocus(func(on bool) {
+							if !on {
+								return
+							}
+							if a.splitID.Peek() == "" || a.splitFocused.Peek() != isSecondary {
+								if a.splitFocused.Peek() != isSecondary {
+									a.splitFocused.Set(isSecondary)
+								}
+							}
+						}).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+					if a.splitID.Peek() == "" || a.splitFocused.Peek() == isSecondary {
+						termEl.Focus()
+					}
 				})
 			})
+
+			// Floating prompt-template trigger: only on the focused pane with a live terminal.
+			ui.DynamicOn(func() terminalPromptScope {
+				focused := a.splitID.Get() == "" || a.splitFocused.Get() == isSecondary
+				live := false
+				if sess := a.findSession(idSig.Get()); sess != nil {
+					live = sess.Term.Get() != nil
+				}
+				return terminalPromptScope{focused: focused, live: live}
+			}, func(scope terminalPromptScope) {
+				if !scope.focused || !scope.live {
+					return
+				}
+				var anchor ui.Element
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Right(a.scaledF(14)),
+					s.Bottom(a.scaledF(14)),
+				).Children(func() {
+					a.promptMenuTrigger(&anchor)
+				})
+				a.promptTemplatePopover(anchor)
+			})
 		})
+
+	ui.Watch(func() bool {
+		return a.splitID.Get() == "" || a.splitFocused.Get() == isSecondary
+	}, func(focused, _ bool) {
+		if !focused || !termEl.Valid() || termEl.Focused() {
+			return
+		}
+		termEl.Focus()
+	})
 }
 
 func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
