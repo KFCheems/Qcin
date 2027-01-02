@@ -917,13 +917,11 @@ func (a *qcinApp) renameDialogView() {
 						s.Radius(999),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.BorderWidth(1),
 						s.Cursor(s.CursorPointer),
 						s.Dynamic(func() s.Attr {
 							p := a.pal()
 							return s.Of(
 								ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-								s.BorderColor(p.borderTopLight),
 								s.TextColor(p.accentText),
 								s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Color: p.btnShadow}),
 							)
@@ -1176,13 +1174,11 @@ func (a *qcinApp) helpDialogView() {
 						s.Radius(999),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.BorderWidth(1),
 						s.Cursor(s.CursorPointer),
 						s.Dynamic(func() s.Attr {
 							p := a.pal()
 							return s.Of(
 								ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-								s.BorderColor(p.borderTopLight),
 								s.TextColor(p.accentText),
 								s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Color: p.btnShadow}),
 							)

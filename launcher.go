@@ -125,12 +125,10 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									s.Radius(16),
 									s.Align(s.Center),
 									s.Justify(s.Center),
-									s.BorderWidth(1),
 									s.Dynamic(func() s.Attr {
 										p := a.pal()
 										return s.Of(
 											ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-											s.BorderColor(p.borderTopLight),
 											s.TextColor(p.accentText),
 											s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: p.btnShadow}),
 										)
@@ -568,7 +566,6 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 									s.Radius(999),
 									s.Align(s.Center),
 									s.Justify(s.Center),
-									s.BorderWidth(1),
 									s.Cursor(s.CursorPointer),
 									ui.Animate(trFast),
 									s.Hover(s.Y(-1)),
@@ -577,7 +574,6 @@ func (a *qcinApp) draftLauncherView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 										p := a.pal()
 										return s.Of(
 											ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-											s.BorderColor(p.borderTopLight),
 											s.TextColor(p.accentText),
 											s.Shadow(s.BoxShadow{Y: 5, Blur: 18, Color: p.btnShadow}),
 										)

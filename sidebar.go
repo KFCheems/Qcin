@@ -57,12 +57,10 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 						s.Radius(12),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.BorderWidth(1),
 						s.Dynamic(func() s.Attr {
 							p := a.pal()
 							return s.Of(
 								ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-								s.BorderColor(p.borderTopLight),
 								s.TextColor(p.accentText),
 								s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: p.btnShadow}),
 							)
@@ -117,7 +115,6 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 							s.Radius(999),
 							s.Align(s.Center),
 							s.Justify(s.Center),
-							s.BorderWidth(1),
 							s.Cursor(s.CursorPointer),
 							ui.Animate(trFast),
 							s.Hover(s.Y(-0.8)),
@@ -126,7 +123,6 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 								p := a.pal()
 								return s.Of(
 									ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-									s.BorderColor(p.borderTopLight),
 									s.TextColor(p.accentText),
 									s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Color: p.btnShadow}),
 								)

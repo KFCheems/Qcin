@@ -682,12 +682,10 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 						s.Radius(18),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.BorderWidth(1),
 						s.Dynamic(func() s.Attr {
 							b := harnessStyle(a.pal(), sess.Harness.Get())
 							return s.Of(
 								ui.GradientFill(ui.LinearGradient{From: b.Primary, To: b.Primary2, Angle: 135, Oklab: true}),
-								s.BorderColor(s.RGBA(255, 255, 255, 0.55)),
 								s.TextColor(s.Hex("#FFFFFF")),
 								s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: b.Primary.Alpha(0.34)}),
 							)
@@ -774,7 +772,6 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 								s.Radius(999),
 								s.Align(s.Center),
 								s.Justify(s.Center),
-								s.BorderWidth(1),
 								s.Cursor(s.CursorPointer),
 								ui.Animate(trFast),
 								s.Hover(s.Y(-0.8)),
@@ -783,7 +780,6 @@ func (a *qcinApp) dormantSessionCard(ctx *ui.Context, sess *Session) {
 									p := a.pal()
 									return s.Of(
 										ui.GradientFill(ui.LinearGradient{From: p.btnFrom, To: p.btnTo, Angle: 135, Oklab: true}),
-										s.BorderColor(p.borderTopLight),
 										s.TextColor(p.accentText),
 										s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: p.btnShadow}),
 									)
