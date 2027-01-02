@@ -40,8 +40,8 @@ func (a *qcinApp) sidebarView(ctx *ui.Context, filtered *ui.Memo[[]*Session]) {
 			}),
 		).
 		Children(func() {
-			// Brand Header (50px fixed height, rounded & airy)
-			ui.Row().Style(
+			// Brand Header (50px fixed height, draggable frameless title area)
+			ui.Row().DragWindow().Style(
 				s.Width(s.Fill),
 				s.Height(50),
 				s.NoShrink(true),

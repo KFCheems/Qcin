@@ -65,6 +65,7 @@ func (a *qcinApp) mainWorkspaceView(ctx *ui.Context, recentDirs *ui.Memo[[]strin
 
 func (a *qcinApp) headerBarView(ctx *ui.Context) {
 	ui.Row().
+		DragWindow().
 		Style(
 			s.Width(s.Fill),
 			s.Height(48),
@@ -353,6 +354,28 @@ func (a *qcinApp) headerBarView(ctx *ui.Context) {
 							}
 						},
 					)
+				})
+
+				// Circular integrated frameless window controls
+				ui.Box().Style(
+					s.Width(1),
+					s.Height(16),
+					s.NoShrink(true),
+					s.Margin(0, 4),
+					s.Dynamic(func() s.Attr { return s.Background(a.pal().borderStrong.Alpha(0.65)) }),
+				)
+				a.windowControlButton(icoMinus, "最小化窗口", "最小化", false, func() {
+					a.minimizeWindow()
+				})
+				a.windowControlButton(
+					icoMaximize,
+					"最大化窗口",
+					"最大化 / 还原窗口",
+					true,
+					func() { a.toggleMaximizeWindow() },
+				)
+				a.windowControlButton(icoClose, "关闭窗口", "关闭", false, func() {
+					a.closeWindow()
 				})
 			})
 		})

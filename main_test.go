@@ -316,6 +316,26 @@ func TestQcinGUIViewHeadlessInteractionsAndSignals(t *testing.T) {
 		t.Fatalf("expected help modal closed")
 	}
 
+	// Integrated frameless window controls are present and nil-safe when headless
+	if _, ok := tt.AccessNamed("最小化窗口"); !ok {
+		t.Fatalf("expected minimize control in header, texts: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessNamed("最大化窗口"); !ok {
+		t.Fatalf("expected maximize control in header, texts: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessNamed("关闭窗口"); !ok {
+		t.Fatalf("expected close control in header, texts: %q", tt.Texts())
+	}
+	if err := tt.Click("最小化窗口"); err != nil {
+		t.Fatalf("click minimize failed: %v", err)
+	}
+	if err := tt.Click("最大化窗口"); err != nil {
+		t.Fatalf("click maximize failed: %v", err)
+	}
+	if err := tt.Click("关闭窗口"); err != nil {
+		t.Fatalf("click close failed: %v", err)
+	}
+
 	// Verify zero MyGo signal reactivity mistakes
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked signal reads: %v", u)

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,8 @@ type qcinApp struct {
 	fileDragHover    *ui.Signal[bool]
 
 	uiCtx       *ui.Context
+	win         *mygo.Window
+	maximized   *ui.Signal[bool]
 	hydrateOnce sync.Once
 
 	syncingSearch bool
@@ -134,6 +137,7 @@ func newQcinApp(cfg QcinConfig) *qcinApp {
 		cmdIndex:         ui.NewSignal(0),
 		themePopoverOpen: ui.NewSignal(false),
 		fileDragHover:    ui.NewSignal(false),
+		maximized:        ui.NewSignal(false),
 	}
 }
 
@@ -184,6 +188,31 @@ func (a *qcinApp) focusedSession() *Session {
 func (a *qcinApp) notify(msg string) {
 	if a.uiCtx != nil {
 		a.uiCtx.Toast(msg)
+	}
+}
+
+func (a *qcinApp) minimizeWindow() {
+	if a.win != nil {
+		a.win.Minimize()
+	}
+}
+
+func (a *qcinApp) toggleMaximizeWindow() {
+	if a.win == nil {
+		return
+	}
+	if a.win.IsMaximized() {
+		a.win.Unmaximize()
+		a.maximized.Set(false)
+	} else {
+		a.win.Maximize()
+		a.maximized.Set(true)
+	}
+}
+
+func (a *qcinApp) closeWindow() {
+	if a.win != nil {
+		a.win.Close()
 	}
 }
 
@@ -925,6 +954,60 @@ func (a *qcinApp) rowActionIcon(svg *ui.SVG, label string, hoverColor func(uiPal
 		})
 }
 
+func (a *qcinApp) windowControlButton(svg *ui.SVG, label, tooltip string, isMaxToggle bool, onClick func()) {
+	btn := ui.ButtonBase().
+		Label(label).
+		Style(
+			s.Width(28),
+			s.Height(28),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(999),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(trFast),
+			s.Pressed(s.Scale(0.92)),
+			s.Dynamic(func() s.Attr {
+				p := a.pal()
+				if label == "关闭窗口" {
+					return s.Of(
+						s.Background(s.Transparent),
+						s.TextColor(p.textMuted),
+						s.BorderWidth(1),
+						s.BorderColor(s.Transparent),
+						s.Hover(s.Of(s.Background(p.dangerSoft), s.TextColor(p.danger), s.BorderColor(p.danger.Alpha(0.35)))),
+					)
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(p.textMuted),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+					s.Hover(s.Of(s.Background(p.card), s.TextColor(p.text), s.BorderColor(p.border))),
+				)
+			}),
+		).
+		OnClick(onClick)
+	if isMaxToggle {
+		btn.MaximizeButton()
+	}
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(func() {
+		if isMaxToggle {
+			ui.Icon(func() *ui.SVG {
+				if a.maximized.Get() {
+					return icoRestore
+				}
+				return icoMaximize
+			}).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+			return
+		}
+		ui.Icon(svg).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+	})
+}
+
 // ---------- Native GPU View ----------
 
 func (a *qcinApp) view() {
@@ -1095,7 +1178,17 @@ func (a *qcinApp) view() {
 				s.Height(s.Fill),
 				s.Dynamic(func() s.Attr {
 					p := a.pal()
-					return s.Of(s.Background(p.frameBg), s.TextColor(p.text))
+					if a.maximized.Get() {
+						return s.Of(s.Background(p.frameBg), s.TextColor(p.text), s.Radius(0))
+					}
+					return s.Of(
+						s.Background(p.frameBg),
+						s.TextColor(p.text),
+						s.Radius(20),
+						s.Overflow(s.Clip),
+						s.BorderWidth(1),
+						s.BorderColor(p.borderStrong.Alpha(0.75)),
+					)
 				}),
 			).
 			OnFileDragHover(func(over bool) {
@@ -1211,17 +1304,27 @@ func main() {
 			},
 			{Role: mygo.RoleWindowMenu},
 		})
-		mygo.App.SetMenu(menu)
+		if runtime.GOOS == "darwin" {
+			mygo.App.SetMenu(menu)
+		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Qcin GUI",
-			Width:     1280,
-			Height:    820,
-			MinWidth:  820,
-			MinHeight: 540,
-			StateKey:  "qcin-gui-main",
-			Content:   ui.View(app.view),
+			Title:             "Qcin GUI",
+			Width:             1280,
+			Height:            820,
+			MinWidth:          820,
+			MinHeight:         540,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			AutoHideMenuBar:   true,
+			Transparent:       true,
+			CornerRadius:      20,
+			StateKey:          "qcin-gui-main",
+			Content:           ui.View(app.view),
 		})
+		app.win = win
+		win.OnMaximize(func() { app.maximized.Set(true) })
+		win.OnUnmaximize(func() { app.maximized.Set(false) })
 		win.OnClose(func(_ *mygo.CloseEvent) {
 			app.persistPrefs()
 			app.closeAllTerminals()
